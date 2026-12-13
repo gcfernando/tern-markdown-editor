@@ -211,11 +211,21 @@ public sealed class SettingsWindow : Window
         aiSection.Children.Add(aiCards);
         sections.Children.Add(aiSection);
         var integrationStatus = MessageTones.Follow(GuideParts.Body(WindowsFileAssociations.CurrentRegistration()));
-        var register = new Button { Content = "Register this copy with Windows", IsEnabled = OperatingSystem.IsWindows() };
+        var register = new Button { Content = "Register and open Default apps", IsEnabled = OperatingSystem.IsWindows() };
         register.Click += (_, _) =>
         {
-            try { WindowsFileAssociations.RegisterCurrentCopy(); integrationStatus.Text = "Registered this copy. Your default app was kept.\n" + WindowsFileAssociations.CurrentRegistration(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { integrationStatus.Text = "Could not register Tern: " + Tern.App.Shell.UserProblem.Plain(ex); }
+            try { WindowsFileAssociations.RegisterCurrentCopy(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                integrationStatus.Text = "Could not register Tern: " + Tern.App.Shell.UserProblem.Plain(ex);
+                return;
+            }
+            var settingsUri = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
+                ? "ms-settings:defaultapps?registeredAppUser=Tern" : "ms-settings:defaultapps";
+            var error = new SystemLauncher().TryOpenFile(settingsUri);
+            integrationStatus.Text = error is null
+                ? "Registered this copy. In Windows Default apps, select .md and choose Tern."
+                : "Registered this copy. Open Windows Settings → Apps → Default apps, select .md and choose Tern.";
         };
         var unregister = new Button { Content = "Remove Explorer integration", IsEnabled = OperatingSystem.IsWindows() };
         unregister.Click += (_, _) =>
@@ -225,7 +235,7 @@ public sealed class SettingsWindow : Window
         };
         windowsSection.Children.Add(GuideParts.Vertical(GuideParts.Title("Windows integration"), GuideParts.Card(GuideParts.Vertical(
             GuideParts.Body("Open Markdown files from any Explorer folder"),
-            GuideParts.Caption("Adds Open with Tern for .md files and makes this copy available in Open with. Your current default app stays unchanged. Moving this EXE or portable folder requires re-registration."),
+            GuideParts.Caption("Register this copy to add Open with Tern to Explorer. To open .md files with a double-click, select .md and choose Tern in Windows Default apps. Register again if you move this copy."),
             GuideParts.Caption("Remove Explorer integration removes Tern's registration for this user immediately. It does not change your default app or another application's registration."),
             integrationStatus, GuideParts.ButtonRow(register, unregister)))));
         sections.Children.Add(windowsSection);
