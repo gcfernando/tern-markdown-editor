@@ -1,6 +1,8 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Tern.App.Settings;
 using Tern.Desktop.Views;
@@ -38,6 +40,36 @@ public sealed class DialogFooterTests
             var guidance = Assert.Single(window.GetVisualDescendants().OfType<GuidanceStrip>());
             Assert.Contains("choose Print", guidance.Message);
             Assert.DoesNotContain("Review this screen", guidance.Message);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Short_dialog_keeps_guidance_available_and_restores_inline_text_after_resize()
+    {
+        using var fixture = new DesktopFixture();
+        fixture.Shell.Settings.UiScale = 1;
+        fixture.Window.ApplySettings();
+        var window = new AboutWindow { Width = 360, Height = 360 };
+        try
+        {
+            window.Show(fixture.Window);
+            window.UpdateLayout();
+            var strip = Assert.Single(window.GetVisualDescendants().OfType<GuidanceStrip>());
+            var compact = Assert.Single(strip.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Show guidance"));
+            Assert.True(compact.IsEffectivelyVisible);
+            var flyout = Assert.IsType<Flyout>(compact.Flyout);
+            Assert.Equal(strip.Message, Assert.IsType<TextBlock>(flyout.Content).Text);
+            Assert.True(Assert.Single(strip.GetVisualDescendants().OfType<Button>(),
+                button => AutomationProperties.GetName(button) == "Learn more about this screen").IsEffectivelyVisible);
+            window.Width = 800;
+            window.Height = 650;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.False(compact.IsEffectivelyVisible, $"Client size {window.ClientSize}, scaled threshold {GuideParts.Scaled(480)}");
+            Assert.True(Assert.Single(strip.GetVisualDescendants().OfType<TextBlock>(),
+                text => AutomationProperties.GetName(text) == "Next step guidance").IsEffectivelyVisible);
         }
         finally { window.Close(); }
     }
@@ -86,6 +118,8 @@ public sealed class DialogFooterTests
             {
                 window.Show(f.Window); window.UpdateLayout();
                 var buttons = window.GetVisualDescendants().OfType<Button>().ToArray();
+                var accents = buttons.Where(b => b.Classes.Contains("accent")).ToArray();
+                Assert.True(accents.Length == 1, $"{window.GetType().Name}: {string.Join(", ", accents.Select(b => b.Content))}");
                 var accent = Assert.Single(buttons, b => b.Classes.Contains("accent"));
                 Assert.True(accent.IsDefault);
                 Assert.DoesNotContain("danger", accent.Classes);

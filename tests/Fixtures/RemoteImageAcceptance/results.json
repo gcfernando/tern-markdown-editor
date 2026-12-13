@@ -1,0 +1,12 @@
+{
+  "urls": [
+    {
+      "destination": "https://img.shields.io/badge/Python-Object_Model-3776AB?style=for-the-badge&logo=python",
+      "result": {
+        "Status": "Pass",
+        "BytePath": "python-object-model.svg",
+        "Sha256": "40AC5D50714206472D0CA2D8A15D4A996F70B40F941E25305D18BFC33024BE2C"
+      }
+    }
+  ]
+}

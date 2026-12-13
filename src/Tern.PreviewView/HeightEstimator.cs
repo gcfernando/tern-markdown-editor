@@ -24,16 +24,23 @@ internal static class HeightEstimator
         switch (node)
         {
             case ParagraphNode paragraph:
-                return Lines(Length(paragraph.Inlines), width, font) * font * 1.4;
+                return paragraph.ReadingParts is { Count: > 0 } parts
+                    ? (parts[0].IsLimited ? font * 6 : Lines(parts[0].DisplayLength, width, font) * font * 1.4) + font * 7
+                    : Lines(Length(paragraph.Inlines), width, font) * font * 1.4;
             case ListNode list:
                 {
                     double total = 0;
-                    foreach (var item in list.Items)
+                    var paged = list.Items.Count > PagedBlockView.Threshold;
+                    var count = paged ? Math.Min(list.Items.Count, PagedBlockView.MaximumPageSize) : list.Items.Count;
+                    for (var index = 0; index < count; index++)
                     {
-                        total += Blocks(item.Blocks, width - (font * 1.7), font) + 4;
+                        var item = list.Items[index];
+                        total += item.Source.EndOffset - item.Source.StartOffset > BlockFactory.MaximumInlineSourceLength
+                            ? font * 6
+                            : Blocks(item.Blocks, width - (font * 1.7), font) + 4;
                     }
 
-                    return total;
+                    return total + (paged ? font * 7 : 0);
                 }
 
             case BlockQuoteNode quote:
@@ -43,7 +50,18 @@ internal static class HeightEstimator
             case CodeBlockNode code:
                 return (Math.Min(CountLines(code.Code), 1500) * font * 1.25) + 48;
             case TableNode table:
-                return ((table.Body.Count + (table.Header is null ? 0 : 1)) * ((font * 1.4) + 14)) + 2;
+                {
+                    var columns = table.ColumnCount >= 0 ? table.ColumnCount
+                        : Math.Max(table.Alignments.Count, Math.Max(table.Header?.Cells.Count ?? 0,
+                            table.Body.Count == 0 ? 0 : table.Body.Max(row => row.Cells.Count)));
+                    if (columns > BlockFactory.MaximumTableColumns) return font * 6;
+                    var paged = table.Body.Count > PagedBlockView.Threshold
+                        || (long)(table.Body.Count + (table.Header is null ? 0 : 1)) * columns > BlockFactory.MaximumTableCellsPerPart;
+                    var rows = paged ? Math.Min(table.Body.Count,
+                        Math.Clamp(BlockFactory.MaximumTableCellsPerPart / Math.Max(columns, 1), 1, PagedBlockView.MaximumPageSize))
+                        : table.Body.Count;
+                    return ((rows + (table.Header is null ? 0 : 1)) * ((font * 1.4) + 14)) + 2 + (paged ? font * 7 : 0);
+                }
             case FootnoteSectionNode section:
                 return section.Items.Sum(i => Blocks(i.Blocks, width - 30, font) + 6) + 40;
             case MathBlockNode:
@@ -51,7 +69,8 @@ internal static class HeightEstimator
             case DiagramNode diagram:
                 return Math.Min(CountLines(diagram.DiagramSource) * 34, 600) + 60;
             case HtmlSafeBlockNode html:
-                return Math.Max(font * 1.4, Lines(html.Html.Length / 2, width, font) * font * 1.4);
+                return html.Pieces.Count > BlockFactory.MaximumHtmlPieces || html.Html.Length > BlockFactory.MaximumHtmlLength
+                    ? font * 6 : Math.Max(font * 1.4, Lines(html.Html.Length / 2, width, font) * font * 1.4);
             case DetailsNode details:
                 return (font * 1.4) + (details.IsOpen ? Blocks(details.Blocks, width - 18, font) : 0);
             case FrontMatterNode front:
@@ -66,12 +85,10 @@ internal static class HeightEstimator
     private static double Blocks(IReadOnlyList<BlockNode> blocks, double width, double font)
     {
         double total = 0;
-        foreach (var block in blocks)
-        {
-            total += Estimate(block, width, font);
-        }
-
-        return total;
+        var paged = blocks.Count > PagedBlockView.Threshold;
+        var count = paged ? Math.Min(blocks.Count, PagedBlockView.MaximumPageSize) : blocks.Count;
+        for (var index = 0; index < count; index++) total += Estimate(blocks[index], width, font);
+        return total + (paged ? font * 7 : 0);
     }
 
     private static double Lines(int characters, double width, double font) =>

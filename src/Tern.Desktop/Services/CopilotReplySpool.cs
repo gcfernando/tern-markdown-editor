@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using AIConfig = Tern.App.AI.AIConfig;
 
 namespace Tern.Desktop.Services;
 
@@ -7,6 +8,7 @@ namespace Tern.Desktop.Services;
 internal sealed class CopilotReplySpool : Stream
 {
     private readonly FileStream _storage;
+    private readonly int _blockSize = AIConfig.Limit("copilot.replyChunkBytes");
     private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
     private readonly AesGcm _cipher;
     private byte[] _plain = [];
@@ -17,7 +19,7 @@ internal sealed class CopilotReplySpool : Stream
     {
         FilePath = Path.Combine(Path.GetTempPath(), "Tern-Copilot-Reply-" + Guid.NewGuid().ToString("N") + ".tmp");
         _cipher = new AesGcm(_key, 16);
-        _storage = new FileStream(FilePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65_536,
+        _storage = new FileStream(FilePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, _blockSize,
             FileOptions.Asynchronous | FileOptions.DeleteOnClose | FileOptions.SequentialScan);
     }
 
@@ -34,7 +36,7 @@ internal sealed class CopilotReplySpool : Stream
         while (!buffer.IsEmpty)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var count = Math.Min(buffer.Length, 65_536);
+            var count = Math.Min(buffer.Length, _blockSize);
             var nonce = RandomNumberGenerator.GetBytes(12);
             var tag = new byte[16];
             var encrypted = new byte[count];
@@ -61,14 +63,14 @@ internal sealed class CopilotReplySpool : Stream
             if (first == 0) return 0;
             await _storage.ReadExactlyAsync(header.AsMemory(first), cancellationToken).ConfigureAwait(false);
             var count = BinaryPrimitives.ReadInt32LittleEndian(header);
-            if (count is < 1 or > 65_536) throw new IOException("The private AI reply could not be read.");
+            if (count < 1 || count > _blockSize) throw new IOException(AIConfig.Message("err.replyRead"));
             var nonce = new byte[12]; var tag = new byte[16]; var encrypted = new byte[count];
             await _storage.ReadExactlyAsync(nonce, cancellationToken).ConfigureAwait(false);
             await _storage.ReadExactlyAsync(tag, cancellationToken).ConfigureAwait(false);
             await _storage.ReadExactlyAsync(encrypted, cancellationToken).ConfigureAwait(false);
             _plain = new byte[count];
             try { _cipher.Decrypt(nonce, encrypted, tag, _plain); }
-            catch (CryptographicException) { throw new IOException("The private AI reply could not be unlocked."); }
+            catch (CryptographicException) { throw new IOException(AIConfig.Message("err.replyUnlock")); }
             _at = 0;
         }
         var length = Math.Min(buffer.Length, _plain.Length - _at);
@@ -91,19 +93,19 @@ internal sealed class CopilotReplySpool : Stream
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _cipher.Dispose(); _storage.Dispose(); CryptographicOperations.ZeroMemory(_plain); CryptographicOperations.ZeroMemory(_key); }
+        if (disposing)
+        {
+            CryptographicOperations.ZeroMemory(_plain);
+            CryptographicOperations.ZeroMemory(_key);
+            _cipher.Dispose();
+            _storage.Dispose();
+        }
         base.Dispose(disposing);
     }
 
     public override async ValueTask DisposeAsync()
     {
         try { await _storage.DisposeAsync().ConfigureAwait(false); }
-        finally
-        {
-            _cipher.Dispose();
-            CryptographicOperations.ZeroMemory(_plain);
-            CryptographicOperations.ZeroMemory(_key);
-            GC.SuppressFinalize(this);
-        }
+        finally { await base.DisposeAsync().ConfigureAwait(false); }
     }
 }

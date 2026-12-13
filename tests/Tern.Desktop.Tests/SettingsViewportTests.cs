@@ -35,12 +35,14 @@ public sealed class SettingsViewportTests
         var content = Assert.Single(scrolls, s => AutomationProperties.GetName(s) == "Settings content viewport");
         var sidebar = Assert.Single(scrolls, s => AutomationProperties.GetName(s) == "Settings category viewport");
         var choice = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(), c => AutomationProperties.GetName(c) == "Choose settings category");
-        var done = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == "Close settings");
+        var done = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == "Apply settings and close");
         var doneTop = done.TranslatePoint(default, window)!.Value.Y;
         Assert.True(content.Viewport.Width > 300);
-        Assert.True(content.Viewport.Height > 60);
+        var layout = Assert.IsType<Grid>(window.Content);
+        Assert.True(content.Viewport.Height > 60,
+            $"Settings viewport height was {content.Viewport.Height}; window={window.ClientSize}, scale={scale}; rows={string.Join(", ", layout.RowDefinitions.Select(row => row.ActualHeight))}; footer={layout.Children[3].Bounds.Height}.");
         Assert.True(content.TranslatePoint(default, window)!.Value.Y + content.Bounds.Height <= doneTop);
-        foreach (var button in window.GetVisualDescendants().OfType<Button>().Where(b => AutomationProperties.GetName(b) is "Close settings" or "Configure AI connections"))
+        foreach (var button in window.GetVisualDescendants().OfType<Button>().Where(b => AutomationProperties.GetName(b) is "Apply settings and close" or "Configure AI connections"))
         {
             var point = button.TranslatePoint(default, window)!.Value;
             Assert.InRange(point.X, 0, window.ClientSize.Width - button.Bounds.Width);
@@ -86,7 +88,7 @@ public sealed class SettingsViewportTests
         Pump(window);
         var status = Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(), t => AutomationProperties.GetName(t) == "Settings result count");
         Assert.StartsWith("2 settings", status.Text);
-        Assert.Contains("Apply or Done commits changes; Cancel discards pending changes", status.Text);
+        Assert.Contains("Apply saves and closes; Cancel closes without saving", status.Text);
         Assert.True(Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == "Help for Wrap long lines").IsEffectivelyVisible);
         Assert.True(Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == "Help for Show Source column ruler").IsEffectivelyVisible);
         var folder = Path.Combine(Screenshots.Folder, "settings-viewport");

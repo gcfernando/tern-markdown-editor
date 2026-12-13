@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <None Include="Fixtures\**" CopyToOutputDirectory="PreserveNewest" LinkBase="Fixtures" />
+    <Compile Include="..\Tern.Filesystem.Tests\FileContentStampTests.cs" Link="Filesystem\FileContentStampTests.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -20,6 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Tern.RecoveryCrashHost\Tern.RecoveryCrashHost.csproj" />
     <ProjectReference Include="..\..\src\Tern.Domain\Tern.Domain.csproj" />
     <ProjectReference Include="..\..\src\Tern.Filesystem\Tern.Filesystem.csproj" />
     <ProjectReference Include="..\..\src\Tern.Recovery\Tern.Recovery.csproj" />

@@ -13,6 +13,7 @@ public sealed class OverlayStore
     private readonly Dictionary<string, OverlayDocument> _documents = new(WorkspacePaths.Comparer);
     private readonly string _root;
     private readonly MarkdownProfile _profile;
+    private long _revision;
 
     public OverlayStore(string root, MarkdownProfile profile = MarkdownProfile.Extended)
     {
@@ -32,7 +33,9 @@ public sealed class OverlayStore
     }
 
     /// <summary>Replaces the buffer for <paramref name="path"/>. Cheap: the text is analysed lazily, on the first query that needs it.</summary>
-    public void Set(string path, string text)
+    public void Set(string path, string text) => Set(path, text, null);
+
+    internal void Set(string path, string text, Func<MarkdownAnalysis?>? tryGetAnalysis)
     {
         var full = WorkspacePaths.Normalize(path);
         if (!WorkspacePaths.IsUnder(_root, full))
@@ -44,7 +47,9 @@ public sealed class OverlayStore
         var profile = _profile;
         lock (_gate)
         {
-            _documents[relative] = new OverlayDocument(relative, new Lazy<ExtractedDocument>(() => MarkdownTextExtractor.Extract(relative, text, profile)));
+            _documents[relative] = new OverlayDocument(relative, new Lazy<ExtractedDocument>(() =>
+                MarkdownTextExtractor.Extract(relative, text, profile, tryGetAnalysis?.Invoke(), CancellationToken.None)));
+            _revision++;
         }
     }
 
@@ -58,7 +63,7 @@ public sealed class OverlayStore
 
         lock (_gate)
         {
-            _documents.Remove(WorkspacePaths.GetRelative(_root, full));
+            if (_documents.Remove(WorkspacePaths.GetRelative(_root, full))) _revision++;
         }
     }
 
@@ -66,7 +71,17 @@ public sealed class OverlayStore
     {
         lock (_gate)
         {
+            if (_documents.Count > 0) _revision++;
             _documents.Clear();
+        }
+    }
+
+    /// <summary>Invalidates paged queries when workspace membership changes without changing buffer text.</summary>
+    public void InvalidateMembership()
+    {
+        lock (_gate)
+        {
+            _revision++;
         }
     }
 
@@ -79,10 +94,16 @@ public sealed class OverlayStore
         }
     }
 
-    internal IReadOnlyList<OverlayDocument> Snapshot()
+    internal long Revision
+    {
+        get { lock (_gate) return _revision; }
+    }
+
+    internal IReadOnlyList<OverlayDocument> Snapshot(out long revision)
     {
         lock (_gate)
         {
+            revision = _revision;
             return [.. _documents.Values];
         }
     }

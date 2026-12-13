@@ -12,11 +12,14 @@ using Tern.App.Settings;
 using Tern.App.Shell;
 using Tern.Desktop.Themes;
 using Tern.Desktop.Views;
+using Tern.Workspaces;
 
 namespace Tern.Desktop.Tests;
 
 public class WindowTests
 {
+    private static readonly string[] ExpectedTitles = ["New document", "New document"];
+
     [AvaloniaFact]
     public async Task Double_clicking_empty_tab_bar_opens_a_blank_document()
     {
@@ -33,6 +36,9 @@ public class WindowTests
         Assert.Equal("Keep this tab", first.CurrentText);
         Assert.Equal("New document", f.Shell.ActiveTab!.DisplayName);
         Assert.Empty(f.Shell.ActiveTab.CurrentText);
+        await Settle();
+        var titles = f.Window.TabStrip.GetVisualDescendants().OfType<TextBlock>().Where(t => t.Name == "TabTitleText").Select(t => t.Text ?? "").ToArray();
+        Assert.Equal(ExpectedTitles, titles);
     }
 
     private const string Sample = "---\ntitle: Sample\ntags: [alpha, beta]\n---\n\n# Heading One\n\nSome **bold** text and a [link](https://example.com).\n\n## Second\n\n- [ ] open task\n- [x] done task\n\n```csharp\nvar x = 1;\n```\n";
@@ -137,6 +143,12 @@ public class WindowTests
 
         boundary.HandleUiException(new OperationCanceledException(), out var cancelledHandled);
         Assert.True(cancelledHandled);
+        Assert.Null(f.Shell.Banner);
+
+        var exhausted = System.Runtime.InteropServices.Marshal.GetExceptionForHR(unchecked((int)0x8007000E), new IntPtr(-1))!;
+        Assert.IsType<OutOfMemoryException>(exhausted);
+        boundary.HandleUiException(new AggregateException(new InvalidOperationException(), exhausted), out var fatalHandled);
+        Assert.False(fatalHandled);
         Assert.Null(f.Shell.Banner);
 
         boundary.HandleUiException(new InvalidOperationException("ui"), out var handled);
@@ -575,91 +587,6 @@ public class WindowTests
     }
 
     [AvaloniaFact]
-    public async Task Saved_history_restores_a_separate_unsaved_copy()
-    {
-        using var f = new DesktopFixture();
-        var path = await f.WriteAsync("history.md", "# Original\n");
-        var original = await f.Shell.OpenFileAsync(path);
-        original!.ApplyEdits([new Tern.Domain.Text.TextEdit(0, 0, "First save\n")]);
-        Assert.True(await f.Shell.SaveTabAsync(original));
-        original.ApplyEdits([new Tern.Domain.Text.TextEdit(0, 0, "Second save\n")]);
-        Assert.True(await f.Shell.SaveTabAsync(original));
-        var versions = await f.Shell.HistoryStore.ReadAsync(path);
-        Assert.Equal(3, versions.Count); // B-06: includes the original on-disk version kept at the first save
-        var showing = f.Window.RunCommandAsync(CommandIds.ShowHistory);
-        await Settle();
-        var history = Assert.Single(f.Window.OwnedWindows.OfType<HistoryWindow>());
-        var list = Assert.Single(history.GetVisualDescendants().OfType<ListBox>());
-        list.SelectedIndex = 1;
-        var diff = Assert.Single(history.GetVisualDescendants().OfType<DiffView>());
-        Assert.Equal(versions[1].Text, diff.LeftSource);
-        Assert.Equal(original.CurrentText, diff.RightSource);
-        Assert.Single(history.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Next change"));
-        var openCopy = Assert.Single(history.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Open as copy"));
-        openCopy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await showing;
-        Assert.NotSame(original, f.Shell.ActiveTab);
-        Assert.True(f.Shell.ActiveTab!.IsUntitled);
-        Assert.True(f.Shell.ActiveTab.IsDirty);
-        Assert.Equal(versions[1].Text, f.Shell.ActiveTab.CurrentText);
-        Assert.Equal(versions[0].Text, await File.ReadAllTextAsync(path));
-        Assert.Equal("Version opened as unsaved copy; original unchanged",
-            Assert.Single(f.Shell.Activities.Items, item => item.Kind == "Reviewing version history").Phase);
-    }
-
-    [AvaloniaFact]
-    public async Task History_replace_puts_the_version_into_the_open_document_as_one_undo_step_and_recovered_drafts_have_history()
-    {
-        using var f = new DesktopFixture();
-        var path = await f.WriteAsync("replace.md", "# One\n");
-        var tab = (await f.Shell.OpenFileAsync(path))!;
-        tab.ApplyEdits([new Tern.Domain.Text.TextEdit(0, 0, "Two\n")]);
-        Assert.True(await f.Shell.SaveTabAsync(tab));
-        var oldest = (await f.Shell.HistoryStore.ReadAsync(path)).Last().Text;
-        var edited = tab.CurrentText;
-
-        var showing = f.Window.RunCommandAsync(CommandIds.ShowHistory);
-        await Settle();
-        var history = Assert.Single(f.Window.OwnedWindows.OfType<HistoryWindow>());
-        var list = Assert.Single(history.GetVisualDescendants().OfType<ListBox>());
-        list.SelectedIndex = list.ItemCount - 1;
-        var replace = Assert.Single(history.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Replace current document"));
-        replace.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-        await showing;
-        Assert.Same(tab, f.Shell.ActiveTab);
-        Assert.Equal(oldest, tab.CurrentText);
-        Assert.True(tab.IsDirty);
-        Assert.Equal(edited, await File.ReadAllTextAsync(path));
-        Assert.Equal("Version applied to buffer; not saved; Undo available",
-            Assert.Single(f.Shell.Activities.Items, item => item.Kind == "Reviewing version history").Phase);
-        f.Window.EditorControl.Document.UndoStack.Undo();
-        Assert.Equal(edited, tab.CurrentText);
-
-        var recovered = await f.Shell.RestoreRecoveryAsync(new Tern.Recovery.RecoveryRecord(
-            Guid.NewGuid(), path, "replace.md", 1, DateTime.UtcNow, null, Tern.Domain.Text.TextFileFormat.NewFileDefault, "draft"));
-        Assert.True(Tern.App.Commands.DocumentCommandPolicy.CanExecute(CommandIds.ShowHistory, f.Shell.GetCommandContext()));
-        Assert.Equal(Path.GetDirectoryName(path), f.Shell.SaveFolder(recovered));
-    }
-
-    [AvaloniaFact]
-    public async Task Empty_history_shows_save_instructions_without_comparison_panes()
-    {
-        using var f = new DesktopFixture();
-        await f.Shell.OpenFileAsync(await f.WriteAsync("new-history.md", "# New"));
-        var showing = f.Window.RunCommandAsync(CommandIds.ShowHistory);
-        await Settle();
-        var history = Assert.Single(f.Window.OwnedWindows.OfType<HistoryWindow>());
-        Assert.Contains(history.GetVisualDescendants().OfType<TextBlock>(), block => block.Text == "No earlier versions yet");
-        Assert.Contains(history.GetVisualDescendants().OfType<TextBlock>(), block => block.Text?.Contains("Save this file in Tern") == true);
-        Assert.Empty(history.GetVisualDescendants().OfType<TextBox>());
-        Assert.Empty(history.GetVisualDescendants().OfType<ListBox>());
-        history.Close();
-        await showing;
-        Assert.Equal(Tern.App.Shell.ActivityState.Canceled,
-            Assert.Single(f.Shell.Activities.Items, item => item.Kind == "Reviewing version history").State);
-    }
-
-    [AvaloniaFact]
     public async Task Links_search_matches_labels_and_destinations_and_restores_the_full_list()
     {
         using var f = new DesktopFixture();
@@ -690,6 +617,98 @@ public class WindowTests
         Assert.True(f.Window.LinkList.IsKeyboardFocusWithin);
         Assert.Equal(3, f.Window.EditorControl.TextArea.Caret.Line);
         Save(f.Window, "tern-inspector-links.png");
+    }
+
+    [AvaloniaFact]
+    public async Task Link_selection_survives_analysis_and_filtering_but_not_removal()
+    {
+        using var f = new DesktopFixture();
+        var tab = (await f.Shell.OpenFileAsync(await f.WriteAsync("selection.md",
+            "# Links\n\n[First](first.md)\n\n[Chosen](missing.md)\n")))!;
+        f.Window.InspectorContent.SelectedIndex = 1;
+        await Settle();
+        var list = f.Window.LinkList;
+        var search = f.Window.FindControl<TextBox>("LinksSearchBox")!;
+        list.SelectedItem = list.Items.OfType<Tern.Desktop.ViewModels.LinkRowView>().Single(row => row.Text == "Chosen");
+        Assert.Contains("missing.md", f.Window.LinkDetails.Text);
+
+        tab.ApplyEdits([Tern.Domain.Text.TextEdit.Insert(0, "Unrelated text\n\n")]);
+        await Settle();
+        var moved = Assert.IsType<Tern.Desktop.ViewModels.LinkRowView>(list.SelectedItem);
+        Assert.Equal("Chosen", moved.Text);
+        Assert.Equal(7, moved.Line);
+        Assert.Contains("line 7", f.Window.LinkDetails.Text);
+
+        search.Text = "first";
+        await Settle();
+        Assert.Null(list.SelectedItem);
+        Assert.Contains("hidden by the search", f.Window.LinkDetails.Text);
+        search.Text = "";
+        await Settle();
+        Assert.Equal("Chosen", Assert.IsType<Tern.Desktop.ViewModels.LinkRowView>(list.SelectedItem).Text);
+
+        const string selected = "[Chosen](missing.md)";
+        var start = tab.CurrentText.IndexOf(selected, StringComparison.Ordinal);
+        tab.ApplyEdits([Tern.Domain.Text.TextEdit.Delete(start, selected.Length)]);
+        await Settle();
+        Assert.Null(list.SelectedItem);
+        Assert.Contains("changed or was removed", f.Window.LinkDetails.Text);
+        Assert.False(f.Window.RepairLinkButton.IsEnabled);
+    }
+
+    [AvaloniaFact]
+    public async Task Link_selection_remains_visible_but_inert_while_analysis_is_pending()
+    {
+        using var f = new DesktopFixture();
+        var tab = (await f.Shell.OpenFileAsync(await f.WriteAsync("selection.md", "[Chosen](missing.md)\n")))!;
+        f.Window.InspectorContent.SelectedIndex = 1;
+        await Settle();
+        var list = f.Window.LinkList;
+        var selected = Assert.Single(list.Items.OfType<Tern.Desktop.ViewModels.LinkRowView>());
+        list.SelectedItem = selected;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var reservation = await WorkspaceAnalysisBudget.AcquireAsync(WorkspaceAnalysisBudget.CapacityBytes, timeout.Token);
+
+        tab.ApplyEdits([Tern.Domain.Text.TextEdit.Insert(0, "Unrelated\n\n")]);
+        Assert.Same(selected, list.SelectedItem);
+        Assert.Contains("previous", f.Window.LinkDetails.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.False(f.Window.RepairLinkButton.IsEnabled);
+        Assert.Contains("previous", f.Window.FindControl<TextBlock>("LinksCount")!.Text, StringComparison.OrdinalIgnoreCase);
+        reservation.Dispose();
+        for (var i = 0; i < 200 && tab.AnalysisRevision != tab.Session.Revision; i++)
+        { await Task.Delay(10); Dispatcher.UIThread.RunJobs(); }
+        Assert.Equal(tab.Session.Revision, tab.AnalysisRevision);
+        Assert.Equal("Chosen", Assert.IsType<Tern.Desktop.ViewModels.LinkRowView>(list.SelectedItem).Text);
+        Assert.Contains("line 3", f.Window.LinkDetails.Text);
+    }
+
+    [AvaloniaFact]
+    public async Task Repair_uses_the_selected_occurrence_and_refuses_ambiguous_or_stale_rows()
+    {
+        using var f = new DesktopFixture();
+        const string original = "[Same](missing.md) [Same](missing.md)\n";
+        var path = await f.WriteAsync("duplicates.md", original);
+        var target = await f.WriteAsync("correct.md", "# Target\n");
+        Assert.True(await f.Shell.OpenWorkspaceAsync(f.Docs));
+        var tab = (await f.Shell.OpenFileAsync(path))!;
+        f.Window.InspectorContent.SelectedIndex = 1;
+        await Settle();
+        var rows = f.Window.LinkList.Items.OfType<Tern.Desktop.ViewModels.LinkRowView>().ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.NotEqual(rows[0].Source!.Range, rows[1].Source!.Range);
+
+        await f.Window.RepairLinkAsync(tab, new Tern.Desktop.ViewModels.LinkRowView("Same", "missing.md", 1, true, false), target);
+        Assert.Equal(original, tab.CurrentText);
+        Assert.Contains("ambiguous", f.Shell.StatusMessage);
+
+        await f.Window.RepairLinkAsync(tab, rows[1], target);
+        Assert.Equal("[Same](missing.md) [Same](correct.md)\n", tab.CurrentText);
+        Assert.Equal(original, await File.ReadAllTextAsync(path));
+        f.Window.EditorControl.Document.UndoStack.Undo();
+        Assert.Equal(original, tab.CurrentText);
+        await f.Window.RepairLinkAsync(tab, rows[0], target);
+        Assert.Equal(original, tab.CurrentText);
+        Assert.Contains("changed", f.Shell.StatusMessage);
     }
 
     [AvaloniaFact]

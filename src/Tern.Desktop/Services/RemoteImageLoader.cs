@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -9,20 +10,74 @@ using SkiaSharp;
 
 namespace Tern.Desktop.Services;
 
-/// <summary>Fetches original remote image bytes afresh for each display request.
-/// No cookies, credentials, proxies or automatic redirects are used. No image bytes are persisted or reused between requests.</summary>
+/// <summary>Fetches validated remote images without cookies, credentials, proxies or automatic redirects.
+/// Explicitly fresh responses may be reused in bounded, document-session memory; bytes are never persisted.</summary>
 public sealed class RemoteImageLoader : IDisposable
 {
     internal const int MaxImageBytes = 16 * 1024 * 1024;
+    internal const int MaxCachedBytes = 32 * 1024 * 1024;
+    internal const int MaxCachedEntries = 128;
+    private const int MaxSharedRequests = 64;
     private const int MaxSvgBytes = 1024 * 1024;
     private const long MaxImagePixels = 16_000_000;
     private readonly HttpClient _http;
     private readonly Func<string, CancellationToken, Task<IPAddress[]>> _resolve;
     private readonly TimeSpan _timeout;
     private readonly SemaphoreSlim _downloads = new(4, 4);
-
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly CancellationToken _lifetimeToken;
+    private readonly object _cacheGate = new();
+    private readonly Dictionary<CacheKey, CacheEntry> _cache = [];
+    private readonly LinkedList<CacheKey> _lru = [];
+    private readonly Dictionary<CacheKey, SharedRequest> _shared = [];
+    private readonly HashSet<RemoteImageSession> _sessions = [];
+    private int _cachedBytes;
     private int _disposed;
+
+    private readonly record struct CacheKey(RemoteImageSession Session, string Address);
+    private sealed record CacheEntry(byte[] Bytes, long FreshUntil, LinkedListNode<CacheKey> Node);
+    private readonly record struct FetchResult(byte[]? Bytes, long FreshUntil);
+    private sealed class SharedRequest(CancellationToken lifetime)
+    {
+        public readonly CancellationTokenSource Cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        public readonly TaskCompletionSource<FetchResult> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Waiters;
+    }
+
+    internal sealed class RemoteImageSession : IDisposable
+    {
+        private readonly RemoteImageLoader _owner;
+        private readonly string _documentKey;
+        private readonly CancellationTokenSource _lifetime = new();
+        private readonly CancellationToken _lifetimeToken;
+        private int _closed;
+
+        internal RemoteImageSession(RemoteImageLoader owner, string documentKey)
+        {
+            _owner = owner;
+            _documentKey = documentKey;
+            _lifetimeToken = _lifetime.Token;
+        }
+
+        internal string DocumentKey => _documentKey;
+        internal bool IsClosed => Volatile.Read(ref _closed) != 0;
+        internal CancellationToken Lifetime => _lifetimeToken;
+        internal Task<byte[]?> LoadAsync(string destination, CancellationToken token) => _owner.LoadForSessionAsync(this, destination, token);
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+            try { _lifetime.Cancel(); }
+            finally
+            {
+                _owner.CloseSession(this);
+                _lifetime.Dispose();
+            }
+        }
+    }
+
+    internal int CachedByteCount { get { lock (_cacheGate) return _cachedBytes; } }
+    internal int CachedEntryCount { get { lock (_cacheGate) return _cache.Count; } }
+    internal int SharedRequestCount { get { lock (_cacheGate) return _shared.Count; } }
 
     public RemoteImageLoader() : this(null, null) { }
 
@@ -32,10 +87,9 @@ public sealed class RemoteImageLoader : IDisposable
     internal RemoteImageLoader(HttpMessageHandler? transport,
         Func<string, CancellationToken, Task<IPAddress[]>>? resolver, TimeSpan? timeout = null)
     {
-
+        _lifetimeToken = _lifetime.Token;
         _resolve = resolver ?? ((host, token) => Dns.GetHostAddressesAsync(host, token));
         _timeout = timeout ?? TimeSpan.FromSeconds(15);
-
 
         transport ??= new SocketsHttpHandler
         {
@@ -62,11 +116,193 @@ public sealed class RemoteImageLoader : IDisposable
     public async Task<byte[]?> LoadForDocumentAsync(string documentKey, string destination, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (Volatile.Read(ref _disposed) != 0 || AccessAllowed?.Invoke(documentKey) == false || !TryDestination(destination, out var original)) return null;
+        if (Volatile.Read(ref _disposed) != 0 || !Allowed(documentKey) || !TryDestination(destination, out var original)) return null;
+        return (await FetchAsync(documentKey, original, reusable: false, cancellationToken).ConfigureAwait(false)).Bytes;
+    }
+
+    internal RemoteImageSession OpenSession(string documentKey)
+    {
+        lock (_cacheGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            var session = new RemoteImageSession(this, documentKey);
+            _sessions.Add(session);
+            return session;
+        }
+    }
+
+    internal void RevokeDisallowed()
+    {
+        RemoteImageSession[] revoked;
+        lock (_cacheGate) revoked = _sessions.Where(session => !Allowed(session.DocumentKey)).ToArray();
+        foreach (var session in revoked) session.Dispose();
+    }
+
+    private void CloseSession(RemoteImageSession session)
+    {
+        ClearSessions(candidate => ReferenceEquals(candidate, session));
+        lock (_cacheGate) _sessions.Remove(session);
+    }
+
+    private bool Allowed(string documentKey) => AccessAllowed?.Invoke(documentKey) != false;
+
+    private async Task<byte[]?> LoadForSessionAsync(RemoteImageSession session, string destination, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (session.IsClosed || Volatile.Read(ref _disposed) != 0 || !TryDestination(destination, out var original)) return null;
+        if (!Allowed(session.DocumentKey))
+        {
+            ClearSessions(candidate => ReferenceEquals(candidate, session));
+            return null;
+        }
+        var key = new CacheKey(session, original.AbsoluteUri);
+        SharedRequest? request = null;
+        byte[]? cached = null;
+        var owner = false;
+        lock (_cacheGate)
+        {
+            if (session.IsClosed || _disposed != 0 || !Allowed(session.DocumentKey)) return null;
+            if (_cache.TryGetValue(key, out var entry))
+            {
+                if (entry.FreshUntil > Stopwatch.GetTimestamp())
+                {
+                    _lru.Remove(entry.Node);
+                    _lru.AddFirst(entry.Node);
+                    cached = entry.Bytes;
+                }
+                else RemoveCacheEntry(key);
+            }
+            if (cached is null)
+            {
+                if (!_shared.TryGetValue(key, out request) && _shared.Count < MaxSharedRequests)
+                {
+                    request = new SharedRequest(_lifetimeToken);
+                    _shared.Add(key, request);
+                    owner = true;
+                }
+                if (request is not null) request.Waiters++;
+            }
+        }
+        if (cached is not null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var copy = (byte[])cached.Clone();
+            cancellationToken.ThrowIfCancellationRequested();
+            return !session.IsClosed && Allowed(session.DocumentKey) ? copy : null;
+        }
+        if (request is null)
+            return await FetchForSessionWithoutReuseAsync(session, original, cancellationToken).ConfigureAwait(false);
+        if (owner) _ = CompleteSharedAsync(key, original, request);
+        try
+        {
+            var result = await request.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (session.IsClosed || !Allowed(session.DocumentKey)) return null;
+            // A no-store/no-cache response cannot satisfy a second request.
+            if (!owner && result.Bytes is not null && result.FreshUntil <= Stopwatch.GetTimestamp())
+                return await FetchForSessionWithoutReuseAsync(session, original, cancellationToken).ConfigureAwait(false);
+            var copy = result.Bytes is null ? null : (byte[])result.Bytes.Clone();
+            cancellationToken.ThrowIfCancellationRequested();
+            return !session.IsClosed && Allowed(session.DocumentKey) ? copy : null;
+        }
+        finally
+        {
+            var cancel = false;
+            lock (_cacheGate)
+            {
+                request.Waiters--;
+                if (request.Waiters == 0 && _shared.TryGetValue(key, out var current) && ReferenceEquals(current, request))
+                {
+                    _shared.Remove(key);
+                    cancel = true;
+                }
+            }
+            if (cancel) CancelShared(request);
+        }
+    }
+
+    private async Task<byte[]?> FetchForSessionWithoutReuseAsync(RemoteImageSession session, Uri original, CancellationToken cancellationToken)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, session.Lifetime);
+        try
+        {
+            var result = await FetchAsync(session.DocumentKey, original, reusable: false, lifetime.Token).ConfigureAwait(false);
+            return !session.IsClosed && Allowed(session.DocumentKey) ? result.Bytes : null;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && session.IsClosed) { return null; }
+    }
+
+    private async Task CompleteSharedAsync(CacheKey key, Uri original, SharedRequest request)
+    {
+        FetchResult result = default;
+        Exception? error = null;
+        try { result = await FetchAsync(key.Session.DocumentKey, original, reusable: true, request.Cancellation.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (request.Cancellation.IsCancellationRequested) { }
+        catch (Exception ex) { error = ex; }
+        lock (_cacheGate)
+        {
+            if (_shared.TryGetValue(key, out var current) && ReferenceEquals(current, request))
+            {
+                _shared.Remove(key);
+                if (result.Bytes is { } bytes && result.FreshUntil > Stopwatch.GetTimestamp()
+                    && !key.Session.IsClosed && _disposed == 0 && Allowed(key.Session.DocumentKey))
+                    AddCacheEntry(key, bytes, result.FreshUntil);
+            }
+            else result = default;
+        }
+        if (error is null) request.Completion.TrySetResult(result);
+        else
+        {
+            Trace.TraceError("Remote image request failed unexpectedly: {0}", error.GetType().Name);
+            request.Completion.TrySetException(error);
+            _ = request.Completion.Task.Exception;
+        }
+        request.Cancellation.Dispose();
+    }
+
+    private void AddCacheEntry(CacheKey key, byte[] bytes, long freshUntil)
+    {
+        while (_cache.Count >= MaxCachedEntries || _cachedBytes + bytes.Length > MaxCachedBytes)
+            RemoveCacheEntry(_lru.Last!.Value);
+        var node = _lru.AddFirst(key);
+        _cache.Add(key, new CacheEntry(bytes, freshUntil, node));
+        _cachedBytes += bytes.Length;
+    }
+
+    private void RemoveCacheEntry(CacheKey key)
+    {
+        if (!_cache.Remove(key, out var entry)) return;
+        _lru.Remove(entry.Node);
+        _cachedBytes -= entry.Bytes.Length;
+    }
+
+    private void ClearSessions(Func<RemoteImageSession, bool> predicate)
+    {
+        SharedRequest[] pending;
+        lock (_cacheGate)
+        {
+            foreach (var key in _cache.Keys.Where(key => predicate(key.Session)).ToArray()) RemoveCacheEntry(key);
+            var keys = _shared.Keys.Where(key => predicate(key.Session)).ToArray();
+            pending = keys.Select(key => _shared[key]).ToArray();
+            foreach (var key in keys) _shared.Remove(key);
+        }
+        foreach (var request in pending) CancelShared(request);
+    }
+
+    private static void CancelShared(SharedRequest request)
+    {
+        // Completion can dispose the source between removing a request and canceling it.
+        try { request.Cancellation.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task<FetchResult> FetchAsync(string documentKey, Uri original, bool reusable, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !Allowed(documentKey)) return default;
         var entered = false;
         try
         {
-            using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeToken);
             requestLifetime.CancelAfter(_timeout);
             var token = requestLifetime.Token;
             await _downloads.WaitAsync(token).ConfigureAwait(false);
@@ -74,22 +310,23 @@ public sealed class RemoteImageLoader : IDisposable
             var current = original;
             for (var redirects = 0; redirects <= 3; redirects++)
             {
-                if (AccessAllowed?.Invoke(documentKey) == false) return null;
+                if (!Allowed(documentKey)) return default;
                 await ResolvePublicAsync(current.IdnHost, token).ConfigureAwait(false);
-                if (AccessAllowed?.Invoke(documentKey) == false) return null;
+                if (!Allowed(documentKey)) return default;
                 using var request = new HttpRequestMessage(HttpMethod.Get, current);
                 request.Headers.Accept.ParseAdd("image/*");
-                request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true, NoStore = true };
+                if (!reusable) request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true, NoStore = true };
                 request.Headers.UserAgent.ParseAdd("Tern/1.0");
                 using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
                 if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or HttpStatusCode.SeeOther
                     or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
                 {
                     if (redirects == 3 || response.Headers.Location is not { } location
-                        || !Uri.TryCreate(current, location, out var redirected) || !TryDestination(redirected.AbsoluteUri, out current)) return null;
+                        || !Uri.TryCreate(current, location, out var redirected) || !TryDestination(redirected.AbsoluteUri, out current)) return default;
                     continue;
                 }
-                if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaxImageBytes) return null;
+                if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaxImageBytes) return default;
+                var freshUntil = reusable && redirects == 0 ? FreshUntil(response) : 0;
                 await using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
                 using var output = new MemoryStream();
                 var buffer = new byte[64 * 1024];
@@ -98,14 +335,14 @@ public sealed class RemoteImageLoader : IDisposable
                     var read = await input.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, MaxImageBytes + 1 - (int)output.Length)), token).ConfigureAwait(false);
                     if (read == 0) break;
                     output.Write(buffer, 0, read);
-                    if (output.Length > MaxImageBytes) return null;
+                    if (output.Length > MaxImageBytes) return default;
                 }
                 var bytes = output.ToArray();
                 token.ThrowIfCancellationRequested();
-                if (!IsImage(bytes)) return null;
+                if (!IsImage(bytes)) return default;
                 token.ThrowIfCancellationRequested();
 
-                return AccessAllowed?.Invoke(documentKey) == false ? null : bytes;
+                return Allowed(documentKey) ? new FetchResult(bytes, freshUntil) : default;
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
@@ -113,7 +350,25 @@ public sealed class RemoteImageLoader : IDisposable
             or ArgumentException or InvalidOperationException or NotSupportedException) { }
         finally { if (entered) _downloads.Release(); }
         cancellationToken.ThrowIfCancellationRequested();
-        return null;
+        return default;
+    }
+
+    private static long FreshUntil(HttpResponseMessage response)
+    {
+        var policy = response.Headers.CacheControl;
+        if (policy?.MaxAge is not { } maxAge || maxAge <= TimeSpan.Zero || policy.NoStore || policy.NoCache
+            || response.Headers.Vary.Count != 0 || response.Headers.Pragma.Any(value => value.Name.Equals("no-cache", StringComparison.OrdinalIgnoreCase)))
+            return 0;
+        var age = response.Headers.Age ?? TimeSpan.Zero;
+        if (response.Headers.Date is { } date)
+        {
+            var apparent = DateTimeOffset.UtcNow - date;
+            if (apparent > age) age = apparent;
+        }
+        var remaining = maxAge - age;
+        if (remaining <= TimeSpan.Zero) return 0;
+        remaining = TimeSpan.FromSeconds(Math.Min(120, remaining.TotalSeconds));
+        return Stopwatch.GetTimestamp() + (long)(remaining.TotalSeconds * Stopwatch.Frequency);
     }
 
     private static bool TryDestination(string destination, out Uri result)
@@ -258,6 +513,9 @@ public sealed class RemoteImageLoader : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        RemoteImageSession[] sessions;
+        lock (_cacheGate) sessions = [.. _sessions];
+        foreach (var session in sessions) session.Dispose();
         _lifetime.Cancel();
         _http.Dispose();
         _lifetime.Dispose();

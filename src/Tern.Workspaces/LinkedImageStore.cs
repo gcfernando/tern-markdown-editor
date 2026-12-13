@@ -36,6 +36,45 @@ public sealed class LinkedImageStore
 
     public string? LastSaveError { get; private set; }
 
+    /// <summary>Copies the recorded grants for worker-side identity checks without accessing storage.</summary>
+    public LinkedImageSnapshot Capture()
+    {
+        var entries = new Dictionary<string, LinkedImageSnapshot.Entry>(WorkspacePaths.Comparer);
+        foreach (var (path, files) in _files)
+            entries[path] = CaptureEntry(path, files);
+        return new LinkedImageSnapshot(entries);
+    }
+
+    /// <summary>Copies one note's grants without accessing storage.</summary>
+    public LinkedImageSnapshot Capture(string path)
+    {
+        var key = Path.GetFullPath(path);
+        var entries = new Dictionary<string, LinkedImageSnapshot.Entry>(WorkspacePaths.Comparer);
+        if (_files.TryGetValue(key, out var files)) entries[key] = CaptureEntry(key, files);
+        return new LinkedImageSnapshot(entries);
+    }
+
+    private LinkedImageSnapshot.Entry CaptureEntry(string path, string[] files) =>
+        new(Array.AsReadOnly(files.ToArray()), files, _stamps.TryGetValue(path, out var stamp) ? stamp : null);
+
+    /// <summary>Checks whether a captured note grant and its recorded identity are still current.</summary>
+    public bool IsCurrent(LinkedImageSnapshot snapshot, string path)
+    {
+        var key = Path.GetFullPath(path);
+        if (!snapshot.TryGetEntry(key, out var entry)) return !_files.ContainsKey(key);
+        if (!_files.TryGetValue(key, out var files) || !ReferenceEquals(entry!.Token, files)) return false;
+        return _stamps.TryGetValue(key, out var stamp) ? entry.Stamp == stamp : entry.Stamp is null;
+    }
+
+    /// <summary>Records a legacy grant's identity only if that grant has not changed since capture.</summary>
+    public void Observe(LinkedImageSnapshot snapshot, string path, long stamp)
+    {
+        var key = Path.GetFullPath(path);
+        if (snapshot.TryGetToken(key, out var token) && _files.TryGetValue(key, out var current)
+            && ReferenceEquals(token, current) && !_stamps.ContainsKey(key))
+            _stamps[key] = stamp;
+    }
+
     public IReadOnlyList<string> Get(string path)
     {
         var key = Path.GetFullPath(path);
@@ -44,6 +83,35 @@ public sealed class LinkedImageStore
         if (current is null) return files;
         if (!_stamps.TryGetValue(key, out var stamp)) { _stamps[key] = current.Value; return files; }
         return stamp == current.Value ? files : [];
+    }
+
+    /// <summary>An immutable view of linked-image grants; identity probing occurs only in <see cref="Lookup"/>.</summary>
+    public sealed class LinkedImageSnapshot
+    {
+        internal sealed record Entry(IReadOnlyList<string> Files, string[] Token, long? Stamp);
+        private readonly Dictionary<string, Entry> _entries;
+
+        internal LinkedImageSnapshot(Dictionary<string, Entry> entries) => _entries = entries;
+
+        public bool HasImages(string path) => _entries.TryGetValue(Path.GetFullPath(path), out var entry) && entry.Files.Count > 0;
+
+        public (IReadOnlyList<string> Files, long? ObservedStamp) Lookup(string path)
+        {
+            var key = Path.GetFullPath(path);
+            if (!_entries.TryGetValue(key, out var entry)) return ([], null);
+            var current = Tern.Filesystem.FileIdentity.TryGetCreationTicks(key);
+            if (current is null) return (entry.Files, null);
+            if (entry.Stamp is null) return (entry.Files, current);
+            return entry.Stamp == current ? (entry.Files, null) : ([], null);
+        }
+
+        internal bool TryGetToken(string path, out string[]? token)
+        {
+            token = _entries.TryGetValue(path, out var entry) ? entry.Token : null;
+            return token is not null;
+        }
+
+        internal bool TryGetEntry(string path, out Entry? entry) => _entries.TryGetValue(path, out entry);
     }
 
     public bool Save(string path, IReadOnlyList<string> files)

@@ -5,6 +5,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="AI\ai-config.default.json" LogicalName="Tern.AI.DefaultConfiguration.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Tern.Domain\Tern.Domain.csproj" />
     <ProjectReference Include="..\Tern.Filesystem\Tern.Filesystem.csproj" />
     <ProjectReference Include="..\Tern.Recovery\Tern.Recovery.csproj" />

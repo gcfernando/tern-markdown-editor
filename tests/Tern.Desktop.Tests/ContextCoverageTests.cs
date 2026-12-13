@@ -17,6 +17,31 @@ namespace Tern.Desktop.Tests;
 public sealed class ContextCoverageTests
 {
     [AvaloniaFact]
+    public async Task Recent_reveal_opens_the_clicked_local_file_without_switching_tabs()
+    {
+        using var f = new DesktopFixture();
+        var target = await f.WriteAsync("target.md", "Target");
+        var other = await f.WriteAsync("other.md", "Other");
+        await f.Shell.OpenFileAsync(target);
+        var active = await f.Shell.OpenFileAsync(other);
+        await f.Window.ShowNavAsync("Recent");
+        var row = await f.WaitForReferenceAsync(target);
+        Pump(f);
+
+        var list = f.Window.FindControl<ListBox>("SideList")!;
+        var container = Assert.IsType<ListBoxItem>(list.ContainerFromItem(row));
+        RightClick(f, container, new Point(2, container.Bounds.Height / 2));
+        var menu = OpenMenu(f);
+        var reveal = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Header, "Reveal in File Explorer"));
+        Assert.True(reveal.IsEnabled);
+        reveal.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+
+        Assert.Equal([target], f.Launcher.Revealed);
+        Assert.Same(active, f.Shell.ActiveTab);
+        menu.Close();
+    }
+
+    [AvaloniaFact]
     public async Task Closed_online_entry_is_file_scoped_and_background_close_all_never_fetches_it()
     {
         using var f = new DesktopFixture();
@@ -35,8 +60,8 @@ public sealed class ContextCoverageTests
         Assert.False(Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Tag, "tab.close")).IsEnabled);
         Assert.DoesNotContain(menu.Items.OfType<MenuItem>(), item => item.Tag is "tab.closeRight" or "tab.closeOthers" or "tab.closeAll");
         var actions = menu.Items.OfType<Control>().Where(control => control.IsVisible).ToArray();
-        Assert.IsType<Separator>(actions[^2]);
-        Assert.Contains("Recycle Bin", Assert.IsType<MenuItem>(actions[^1]).Header?.ToString());
+        Assert.IsType<Separator>(actions[^3]);
+        Assert.Contains("Forget recent entry", Assert.IsType<MenuItem>(actions[^1]).Header?.ToString());
         Assert.All(menu.Items.OfType<MenuItem>().Where(item => item.Header?.ToString() is "Rename…" or "Reveal in File Explorer"),
             item => Assert.False(item.IsEnabled));
         menu.Close(); Pump(f);

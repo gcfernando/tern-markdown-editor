@@ -24,6 +24,7 @@ internal sealed class FindMatchRenderer : IBackgroundRenderer
         var fill = PreviewTheme.Resolve(textView, PreviewKeys.FindMatch);
         var otherFill = PreviewTheme.Resolve(textView, PreviewKeys.FindMatchOther);
         var pen = new Pen(PreviewTheme.Resolve(textView, PreviewKeys.FindMatchOutline), 2);
+        var otherPen = new Pen(PreviewTheme.Resolve(textView, PreviewKeys.FindMatchOtherOutline), 2);
         foreach (var match in Matches)
         {
             if (match.Start > last) break;
@@ -32,7 +33,11 @@ internal sealed class FindMatchRenderer : IBackgroundRenderer
             var geometry = new BackgroundGeometryBuilder { AlignToWholePixels = true, CornerRadius = 2 };
             geometry.AddSegment(textView, new SimpleSegment(match.Start, match.Length));
             if (geometry.CreateGeometry() is { } outline)
-                drawingContext.DrawGeometry(active ? fill : otherFill, active ? pen : null, outline);
+            {
+                using (drawingContext.PushOpacity(active ? .4 : .25))
+                    drawingContext.DrawGeometry(active ? fill : otherFill, null, outline);
+                drawingContext.DrawGeometry(null, active ? pen : otherPen, outline);
+            }
         }
     }
 }

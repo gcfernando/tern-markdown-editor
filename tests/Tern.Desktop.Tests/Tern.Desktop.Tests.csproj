@@ -26,4 +26,8 @@
     <ProjectReference Include="..\..\src\Tern.Desktop\Tern.Desktop.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Tern.Export.Tests\TestSupport.cs" Link="PdfTestSupport.cs" />
+  </ItemGroup>
+
 </Project>

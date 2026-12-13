@@ -12,12 +12,24 @@ public partial class MainWindow
     private void UpdateProtection(DocumentTab? tab)
     {
         DocumentProblem.IsVisible = false;
+        RetryRestoredDocumentButton.IsVisible = false;
+        DocumentProblemDetails.IsVisible = true;
         if (tab is null) return;
         var state = DocumentProtection.For(tab, _shell.ActiveDocumentState, _shell.IsPrivateDocument(tab));
         StatusSaved.Text = state.Label;
         StatusSaved[!TextBlock.ForegroundProperty] = this.GetResourceObservable(state.Severity switch
         { ActivitySeverity.Error => "Tern.Danger", ActivitySeverity.Warning => "Tern.Warning", ActivitySeverity.Success => "Tern.Success", _ => "Tern.Muted" }).ToBinding();
         ToolTip.SetTip(StatusSaved, state.Details);
+        if (tab.IsContentPending)
+        {
+            DocumentProblem.IsVisible = true;
+            DocumentProblemDetails.IsVisible = false;
+            ChangedOnDiskActions.IsVisible = false;
+            RetryRestoredDocumentButton.IsVisible = !tab.IsLoadingContent;
+            DocumentProblemText.Text = tab.IsLoadingContent ? "Loading the restored document…"
+                : tab.ContentLoadError ?? "This restored document has not loaded.";
+            return;
+        }
         DocumentProblem.IsVisible = state.Severity is ActivitySeverity.Error or ActivitySeverity.Warning;
         var changed = _shell.ActiveDocumentState == DocumentState.ChangedOnDisk;
         ChangedOnDiskActions.IsVisible = changed;
@@ -31,6 +43,13 @@ public partial class MainWindow
             ChangedCompareButton.IsVisible = tab.IsDirty && tab.Conflict?.DiskNotLossless != true;
             ChangedKeepMineButton.IsVisible = tab.IsDirty;
         }
+    }
+
+    private async void OnRetryRestoredDocumentClick(object? sender, RoutedEventArgs e)
+    {
+        if (_shown is not { IsContentPending: true } tab) return;
+        try { await _shell.LoadRestoredTabAsync(tab, allowOnlineOnly: true); }
+        catch (Exception ex) { _shell.ReportUnexpectedError("load the restored document", ex); }
     }
 
     private async void OnChangedCompareClick(object? sender, RoutedEventArgs e)
@@ -58,11 +77,12 @@ public partial class MainWindow
     {
         if (_shown is not { } tab) return;
         var state = DocumentProtection.For(tab, _shell.ActiveDocumentState, _shell.IsPrivateDocument(tab));
-        var details = new TextBox { Text = state.Details + $"\n{tab.Analysis?.WordCount ?? 0:N0} words · Markdown profile: {tab.Profile.DisplayName()}" + (tab.SourceUrl is null ? "" : "\n" + (tab.IsCachedSource ? "Cached copy. " : "") + "Edits never update the source website.\n" + string.Join("\n", tab.SourceWarnings)), IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap, MaxHeight = 260 };
+        var words = CurrentDocumentAnalysis(tab) is { } analysis ? $"{analysis.WordCount:N0} words" : "Word count unavailable";
+        var details = new TextBox { Text = state.Details + $"\n{words} · Markdown profile: {tab.Profile.DisplayName()}" + (tab.SourceUrl is null ? "" : "\n" + (tab.IsCachedSource ? "Cached copy. " : "") + "Edits never update the source website.\n" + string.Join("\n", tab.SourceWarnings)), IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap, MaxHeight = 260 };
         var close = new Button { Content = "Close" };
         close.Click += (_, _) => HideOverlay();
         var retry = new Button { Content = "Retry save", IsEnabled = !tab.IsReadOnly && !_shell.IsBusy };
-        var copy = new Button { Content = "Save as…", IsEnabled = !_shell.IsBusy };
+        var copy = new Button { Content = "Save as…", IsEnabled = !tab.IsContentPending && !_shell.IsBusy };
         var recovery = new Button { Content = "Retry recovery checkpoint", IsVisible = tab.RecoveryError is not null && !_shell.IsPrivateDocument(tab), IsEnabled = !_shell.IsBusy };
         recovery.Click += async (_, _) => { if (!_shell.Tabs.Contains(tab) || _shell.IsBusy) return; HideOverlay(); await _shell.RetryRecoveryAsync(tab); };
         retry.Click += async (_, _) => { if (!_shell.Tabs.Contains(tab) || _shell.IsBusy) return; HideOverlay(); await _shell.SaveTabAsync(tab); };
@@ -82,11 +102,16 @@ public partial class MainWindow
             if (window.DownloadRequested) await DownloadUrlDocumentAsync(result);
             else await OpenUrlDocumentAsync(result, DuplicateOpenBehavior.Ask);
         };
-        var panel = new StackPanel { Margin = new Thickness(20), [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding(), Children =
+        var body = new StackPanel { [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding(), Children =
         { new TextBlock { Text = tab.DisplayName + " · " + state.Label, TextWrapping = Avalonia.Media.TextWrapping.Wrap }, details,
-          GuideParts.Actions(retry, close, recovery, copy, latest, profile) } };
+          GuideParts.ButtonRow(recovery, copy, latest, profile) } };
+        var scroll = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        var actions = GuideParts.Actions(retry, close);
+        var panel = new Grid { Margin = new Thickness(20), RowDefinitions = new("*,Auto"),
+            [!Grid.RowSpacingProperty] = GuideParts.Space(12).ToBinding(), Children = { scroll, actions } };
+        Grid.SetRow(actions, 1);
         ShowOverlay(new Border { MaxWidth = 640, MaxHeight = Math.Max(160, Bounds.Height - 100), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-            Classes = { "card" }, Child = new ScrollViewer { Content = panel, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled } });
+            Classes = { "card" }, Child = panel });
         close.Focus();
     }
 }

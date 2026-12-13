@@ -5,11 +5,15 @@ public sealed class LineIndex
 {
     private readonly List<int> _starts = [0];
 
-    public LineIndex(string text)
+    public LineIndex(string text) : this(text, CancellationToken.None) { }
+
+    public LineIndex(string text, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Length = text.Length;
         for (var i = 0; i < text.Length; i++)
         {
+            if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
             var c = text[i];
             if (c == '\r')
             {
@@ -25,6 +29,7 @@ public sealed class LineIndex
                 _starts.Add(i + 1);
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     public int Length { get; }

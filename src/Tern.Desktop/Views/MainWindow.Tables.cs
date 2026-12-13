@@ -53,7 +53,7 @@ public partial class MainWindow
         Editor.ContextMenu = context;
     }
 
-    private TableInfo? CurrentTable() => _shown?.Analysis is { } analysis
+    private TableInfo? CurrentTable() => _shown is { } tab && CurrentDocumentAnalysis(tab) is { } analysis
         && Editor.Document is { } document && Editor.CaretOffset <= document.TextLength
             ? TableEditor.FindAt(analysis, Editor.CaretOffset) : null;
 
@@ -107,7 +107,10 @@ public partial class MainWindow
 
     private bool IsListSelection()
     {
+        if (_shown is not { } tab) return false;
         var text = Editor.Document.Text;
+        var analysis = CurrentDocumentAnalysis(tab);
+        if (analysis is null && !HasNoPossibleFenceBefore(text, Editor.SelectionStart + Editor.SelectionLength)) return false;
         var lines = new LineIndex(text);
         var first = lines.LineOf(Editor.SelectionStart);
         var last = lines.LineOf(Editor.SelectionStart + Math.Max(0, Editor.SelectionLength - 1));
@@ -115,7 +118,7 @@ public partial class MainWindow
         for (var line = first; line <= last; line++)
         {
             var start = lines.LineStart(line);
-            if (_shown?.Analysis?.CodeBlocks.Any(block => block.Range.Contains(start)) == true) return false;
+            if (analysis?.CodeBlocks.Any(block => block.Range.Contains(start)) == true) return false;
             var value = text[start..lines.LineEnd(text, line)].TrimStart(' ', '\t');
             if (value.Length == 0) continue;
             var marker = value[0] is '-' or '+' or '*' ? 1 : 0;

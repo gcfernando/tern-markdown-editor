@@ -1,8 +1,15 @@
+using Avalonia.Automation;
+using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Tern.App.Commands;
+using Tern.App.Settings;
 using Tern.Domain.Text;
+using Tern.Rendering.Preview;
 
 namespace Tern.Desktop.Tests;
 
@@ -91,6 +98,80 @@ public sealed class ReadingNavigationTests
         Assert.InRange(f.Window.PreviewControl.TopSourceLine, 1, 3);
         Assert.Equal(revision, tab.Session.Revision);
         Assert.Equal(expectedDirty, tab.IsDirty);
+    }
+
+    [AvaloniaFact]
+    public async Task Bounded_reading_block_copies_current_source_and_opens_the_editor()
+    {
+        using var f = new DesktopFixture();
+        var source = "# Tasks\r\n\r\n" + string.Join("\r\n", Enumerable.Range(1, 150).Select(i => $"- [ ] Task {i}"));
+        var tab = f.Shell.NewDocument(source);
+        await f.Window.RunCommandAsync(CommandIds.ViewReading);
+        await f.Window.RebuildPreviewAsync();
+        await Settle(f);
+        var list = Assert.Single(f.Window.PreviewControl.Document!.Blocks.OfType<ListNode>());
+        var expected = source.Substring(list.Source.StartOffset, list.Source.EndOffset - list.Source.StartOffset);
+        var clipboard = Assert.IsAssignableFrom<IClipboard>(f.Window.Clipboard);
+        await clipboard.SetTextAsync("not the source");
+        Click(f, "Copy complete list source");
+        await WaitForClipboard(clipboard, expected);
+        Assert.Equal(expected, await clipboard.TryGetTextAsync());
+        Assert.Equal(ViewMode.Reading, f.Shell.ViewMode);
+        Assert.Equal(source, tab.CurrentText);
+
+        Click(f, "Edit complete list source");
+        await Settle(f);
+        Assert.Equal(ViewMode.Source, f.Shell.ViewMode);
+        Assert.True(f.Window.EditorHost.IsVisible);
+        Assert.Equal(list.Source.StartLine, f.Window.EditorControl.Document.GetLineByOffset(f.Window.EditorControl.CaretOffset).LineNumber);
+        Assert.Equal(source, tab.CurrentText);
+    }
+
+    [AvaloniaFact]
+    public async Task Bounded_source_copy_refuses_a_stale_preview_and_a_change_during_copy()
+    {
+        using var f = new DesktopFixture();
+        var source = string.Join("\n", Enumerable.Range(1, 500).Select(i => $"- Item {i}"));
+        var tab = f.Shell.NewDocument(source);
+        await f.Window.RunCommandAsync(CommandIds.ViewReading);
+        await f.Window.RebuildPreviewAsync();
+        await Settle(f);
+        var clipboard = Assert.IsAssignableFrom<IClipboard>(f.Window.Clipboard);
+        await clipboard.SetTextAsync("sentinel");
+        Click(f, "Copy complete list source");
+        tab.ApplyEdits([TextEdit.Insert(0, "Intro\n\n")]);
+        await Settle(f);
+        Assert.Equal("sentinel", await clipboard.TryGetTextAsync());
+
+        // The old control can still be visible while the next preview is pending.
+        if (f.Window.PreviewControl.Document?.FindBlockAtLine(1) is ListNode)
+        {
+            Click(f, "Copy complete list source");
+            Assert.Equal("sentinel", await clipboard.TryGetTextAsync());
+        }
+        await f.Window.RebuildPreviewAsync();
+        await Settle(f);
+        Click(f, "Copy complete list source");
+        await WaitForClipboard(clipboard, source);
+        Assert.Equal(source, await clipboard.TryGetTextAsync());
+    }
+
+    private static void Click(DesktopFixture f, string name)
+    {
+        var button = Assert.Single(f.Window.PreviewControl.GetVisualDescendants().OfType<Button>(),
+            b => AutomationProperties.GetName(b) == name);
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    private static async Task WaitForClipboard(IClipboard clipboard, string expected)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if (await clipboard.TryGetTextAsync() == expected) return;
+            Dispatcher.UIThread.RunJobs();
+            await Task.Delay(20);
+        }
+        throw new TimeoutException("The block source was not copied.");
     }
 
     private static async Task Settle(DesktopFixture f)

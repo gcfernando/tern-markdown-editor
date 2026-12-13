@@ -1,3 +1,4 @@
+using Tern.App.AI;
 using System.Text.Json;
 using Avalonia.Controls;
 using Tern.App;
@@ -50,14 +51,38 @@ internal sealed partial class KnowledgeAssistantPanel
         var reader = NewReader(model, current);
         reader.AdoptSourceMaterial(material, CachedNotes);
         var issues = new List<string>();
-        foreach (var prompt in KnowledgeReportChecks.Plan(report, reader.Limit))
+        var checks = KnowledgeReportChecks.Plan(report, reader.Limit);
+        var parallel = AIConcurrency.Normalize(model.ParallelParts);
+        // Oversized evidence uses the reader's shared reduction cache. Independent checks
+        // that already fit can run together using the selected connection's concurrency.
+        if (parallel > 1 && checks.Count > 1 && checks.All(prompt => prompt(material).CharacterCount <= reader.Limit))
         {
-            int Room() => reader.Limit - prompt("").CharacterCount;
-            var (reply, _) = await reader.WriteRequestAsync(question, prompt, material, Room, token);
-            token.ThrowIfCancellationRequested();
-            if (!current()) throw new InvalidOperationException("The report or its notes changed. Your existing draft is kept.");
-            issues.AddRange(KnowledgeReportBuilder.ReadUnsupported(AIWorkspaceService.RestoreNoteText(reply)));
+            foreach (var batch in checks.Chunk(parallel))
+            {
+                var results = await Task.WhenAll(batch.Select(prompt =>
+                {
+                    var independent = NewReader(model, current);
+                    independent.AdoptSourceMaterial(material, CachedNotes);
+                    return CheckAsync(independent, prompt);
+                }));
+                foreach (var result in results) issues.AddRange(result);
+            }
         }
+        else
+        {
+            foreach (var prompt in checks) issues.AddRange(await CheckAsync(reader, prompt));
+        }
+
+        async Task<IReadOnlyList<string>> CheckAsync(KnowledgeReader source, Func<string, AIRequest> prompt)
+        {
+            token.ThrowIfCancellationRequested();
+            int Room() => source.Limit - prompt("").CharacterCount;
+            var (reply, _) = await source.WriteRequestAsync(question, prompt, material, Room, token);
+            token.ThrowIfCancellationRequested();
+            if (!current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.theReportOrItsNotesChangedYourExistingDraftIs"));
+            return KnowledgeReportBuilder.ReadUnsupported(reply);
+        }
+
         var remaining = issues.Distinct(StringComparer.Ordinal).ToArray();
         var witness = remaining.Length == 0 ? new ExploreReportCheckWitness(_taskId, KnowledgeCheckedContent.ReportKey(report), _contentSourceKey, KnowledgeCheckedContent.CheckPolicyVersion) : null;
         return (remaining, reader.LowerLimitAdvice, witness);
@@ -66,19 +91,19 @@ internal sealed partial class KnowledgeAssistantPanel
     private async Task CorrectReportAsync(CancellationToken token)
     {
         if (_draft is null || !IssuesMatchReport() || Scope is not { } root || Model is not { } model || !CanTransmit(model)
-            || _conversation.Turns.LastOrDefault() is not { } turn)
-            throw new InvalidOperationException("Check the current report first so AI can correct its exact issues.");
+            || _conversation.LastTurn is not { } turn)
+            throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.checkTheCurrentReportFirstSoAiCanCorrectIts"));
         CaptureReportEdits();
         var original = _draft;
         var issues = _reportIssues.ToArray();
         var taskId = _taskId; var generation = _generation; var revision = _reportEditRevision;
         bool SameDraft() => !_disposed && _taskId == taskId && _generation == generation && revision == _reportEditRevision && ScopeCurrent(root)
-            && ReferenceEquals(_conversation.Turns.LastOrDefault(), turn);
+            && ReferenceEquals(_conversation.LastTurn, turn);
         bool Current() => SameDraft() && Model == model && CanTransmit(model) && !token.IsCancellationRequested;
         void RequireCurrent()
         {
             token.ThrowIfCancellationRequested();
-            if (!Current()) throw new InvalidOperationException("The report, notes or AI connection changed. Your existing draft is kept. Review it before correcting again.");
+            if (!Current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.theReportNotesOrAiConnectionChangedYourExistingDraft"));
         }
         async Task<string> Ask(AIRequest request, CancellationToken stepToken)
         {
@@ -86,10 +111,10 @@ internal sealed partial class KnowledgeAssistantPanel
             RequireCurrent();
             var prepared = _ai.PrepareNoteText(model.Id, request);
             if (_ai.WritingValidationError(model.Id, prepared) is { } error) throw new InvalidOperationException(error);
-            var reply = await _ai.SendWritingAsync(model.Id, prepared, Current, stepToken, skipCopilotCheck: true);
+            var reply = await _ai.SendWritingAsync(model.Id, prepared, Current, stepToken);
             await ValidateTaskEvidenceAsync(stepToken);
             RequireCurrent();
-            return AIWorkspaceService.RestoreNoteText(reply);
+            return model.TextPolicy.Restore(reply);
         }
         try
         {
@@ -106,12 +131,12 @@ internal sealed partial class KnowledgeAssistantPanel
                 var revised = await KnowledgeReportRevision.WriteAsync(original.Report, issues, admitted, NewReader(model, Current), token);
                 material = revised.Material;
                 candidate = await KnowledgeReportSections.ReadAsync(revised.Reply, turn.Question, material, admitted, original.Report.PreparedBy,
-                    DateTimeOffset.Now, _ai.SendCharactersFor(model.Id), Ask, token);
+                    DateTimeOffset.Now, _ai.SendCharactersFor(model.Id), Ask, token, _ai.RequestGate(model.Id));
             }
             catch (AIReplyIncompleteException)
             {
                 candidate = await KnowledgeReportSections.CompleteAsync(turn.Question, material, admitted, original.Report.PreparedBy,
-                    DateTimeOffset.Now, _ai.SendCharactersFor(model.Id), Ask, token);
+                    DateTimeOffset.Now, _ai.SendCharactersFor(model.Id), Ask, token, _ai.RequestGate(model.Id));
             }
             candidate = candidate with { Report = candidate.Report with { Coverage = _reportCoverage,
                 Missing = candidate.Report.Missing.Concat(original.Report.Missing.Where(item => item.Item == "Some long notes were only partly read"

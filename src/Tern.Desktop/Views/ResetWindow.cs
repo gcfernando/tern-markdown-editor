@@ -12,9 +12,10 @@ public sealed class ResetWindow : Window
     public ResetWindow(ShellViewModel shell)
     {
         DialogParts.Setup(this, "Reset Tern", 760, 680, DialogGuidance.Reset);
-        MinWidth = 480;
-        MinHeight = 420;
-        var recent = true; var preferences = false; var session = false; var caches = false; var remote = false;
+        MinWidth = GuideParts.Scaled(480);
+        MinHeight = GuideParts.Scaled(420);
+        var recent = true; var preferences = false; var session = false; var caches = false; var remote = false; var windowSizes = false;
+        var resetting = false;
         var status = MessageTones.Follow(GuideParts.Caption(""));
         AutomationProperties.SetName(status, "Reset selection status");
         var reset = new Button { Content = "Reset selected" };
@@ -22,28 +23,72 @@ public sealed class ResetWindow : Window
         reset.Classes.Add("danger");
         var cancel = new Button { Content = "Cancel", IsCancel = true };
         cancel.Click += (_, _) => Close();
+        Closing += (_, e) => { if (resetting) e.Cancel = true; };
         void Update()
         {
-            var count = (recent ? 1 : 0) + (preferences ? 1 : 0) + (session ? 1 : 0) + (caches ? 1 : 0) + (remote ? 1 : 0);
+            var count = (recent ? 1 : 0) + (preferences ? 1 : 0) + (session ? 1 : 0) + (caches ? 1 : 0) + (remote ? 1 : 0) + (windowSizes ? 1 : 0);
             status.Text = $"{count} categories selected. Your documents and open drafts are preserved.";
             var hasCachedTabs = shell.Tabs.Any(t => (t.ResourceDocumentPath ?? t.FilePath) is { } path && path.StartsWith(Path.GetFullPath(Path.Combine(shell.Paths.StateDirectory, "remote-cache")) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
-            reset.IsEnabled = count > 0 && !shell.IsBusy && !shell.IsIndexing && !shell.HasActiveStatusOperations
-                && (!caches || shell.OpenWorkspaces.Count == 0) && (!remote || !hasCachedTabs);
-            if (shell.IsBusy || shell.IsIndexing || shell.HasActiveStatusOperations) status.Text = "Wait for the current loading, saving, download or indexing operation to finish before resetting application data.";
+            var sizeBlocked = windowSizes && (Owner is not MainWindow owner || HasWorkingWindow(owner));
+            reset.IsEnabled = count > 0 && !resetting && !shell.IsBusy && !shell.IsIndexing && !shell.HasActiveStatusOperations
+                && (!caches || shell.OpenWorkspaces.Count == 0) && (!remote || !hasCachedTabs) && !sizeBlocked;
+            cancel.IsEnabled = !resetting;
+            if (resetting) status.Text = "Resetting the selected application data. Please wait.";
+            else if (shell.IsBusy || shell.IsIndexing || shell.HasActiveStatusOperations) status.Text = "Wait for the current loading, saving, download or indexing operation to finish before resetting application data.";
             else if (caches && shell.OpenWorkspaces.Count > 0) status.Text = "Close all workspaces and browsed folders before resetting search indexes.";
             else if (remote && hasCachedTabs) status.Text = "Close cached online documents before clearing remote downloads.";
+            else if (sizeBlocked) status.Text = "Close other working windows before resetting their remembered sizes, then reopen Reset Tern.";
         }
+        static bool HasWorkingWindow(Window owner) => owner.OwnedWindows.Any(child =>
+            child.IsVisible && (DialogGeometry.IsAttached(child) || HasWorkingWindow(child)));
         Control Choice(string title, string detail, bool value, Action<bool> apply)
         {
             var box = DialogParts.Check(title, value, v => { apply(v); Update(); });
             return GuideParts.Card(GuideParts.Vertical(box, GuideParts.Body(detail)));
         }
-        reset.Click += (_, _) =>
+        reset.Click += async (_, _) =>
         {
-            if (shell.ResetApplication(new ResetOptions(recent, preferences, session, caches, remote))) Close();
-            else
+            Update();
+            if (!reset.IsEnabled) return;
+            resetting = true;
+            Update();
+            var wasEnabled = IsEnabled;
+            IsEnabled = false;
+            try
             {
-                status.Text = shell.StatusMessage;
+                var otherCategories = recent || preferences || session || caches || remote;
+                if (otherCategories && !await shell.ResetApplicationAsync(new ResetOptions(recent, preferences, session, caches, remote)))
+                {
+                    status.Text = shell.StatusMessage;
+                    return;
+                }
+                if (windowSizes)
+                {
+                    try { await ((MainWindow)Owner!).DialogSizes.ResetAsync(); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
+                        or NotSupportedException or ArgumentException or InvalidOperationException)
+                    {
+                        status.Text = "Window sizes could not be reset: " + UserProblem.Plain(ex)
+                            + (otherCategories ? " Other selected categories were already reset." : " No other categories were changed.");
+                        shell.SetStatus(status.Text, StatusSeverity.Warning);
+                        return;
+                    }
+                    shell.SetStatus(otherCategories
+                        ? shell.StatusMessage + " Remembered window sizes were also reset."
+                        : "Remembered window sizes reset. Documents and other preferences were kept.", StatusSeverity.Info);
+                }
+                resetting = false;
+                Close();
+            }
+            finally
+            {
+                resetting = false;
+                if (IsVisible) IsEnabled = wasEnabled;
+                var previousStatus = status.Text;
+                Update();
+                if (IsVisible && !string.IsNullOrEmpty(previousStatus)
+                    && previousStatus != "Resetting the selected application data. Please wait.")
+                    status.Text = previousStatus;
                 Avalonia.Threading.Dispatcher.UIThread.Post(() => status.BringIntoView(),
                     Avalonia.Threading.DispatcherPriority.Loaded);
             }
@@ -51,6 +96,7 @@ public sealed class ResetWindow : Window
         var choices = GuideParts.Vertical(
             Choice("Recent history (including pinned references)", "Forget recent files, workspaces, URLs and the Reopen Closed Tab list, including pinned references. Workspace contents and open tabs are independent; physical documents stay on disk.", true, v => recent = v),
             Choice("Preferences and keyboard shortcuts", "Restore application defaults and default command bindings. Document text, attachments and saved files are preserved.", false, v => preferences = v),
+            Choice("Remembered window sizes", "Restore the default size of Settings, Help and other working windows the next time they open. Close those windows first. Other preferences and documents are kept.", false, v => windowSizes = v),
             Choice("Session restore list", "Forget the saved list used to reopen document tabs and workspace roots. Open drafts and recovery copies remain available.", false, v => session = v),
             Choice("Search indexes (close all workspaces first)", "Remove rebuildable search-index data after closing all workspaces and browsed folders. Source files are preserved; reopening each root builds its index again.", false, v => caches = v),
             Choice("Cached online documents and assets", "Remove complete downloaded cache entries after closing their document tabs. Files you explicitly downloaded elsewhere, attachments and recovery copies are preserved.", false, v => remote = v));

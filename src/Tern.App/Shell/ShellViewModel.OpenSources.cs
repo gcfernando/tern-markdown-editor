@@ -154,22 +154,31 @@ public sealed partial class ShellViewModel
             {
                 if (_disposed) return null;
                 var opened = await DocumentTab.OpenAsync(path, _files, Settings.DefaultProfile, encoding).ConfigureAwait(true);
-                opened.LinkedImageFiles = _linkedImages.Get(path);
-                if (_disposed) { opened.Dispose(); return null; }
-                if (choice == DuplicateOpenChoice.Replace)
+                try
                 {
-                    if (!Tabs.Contains(existing) || !existing.Session.IsCurrent(approvedRevision))
-                    { opened.Dispose(); StatusMessage = "The open document changed. Your tab and edits were kept."; return null; }
-                    var index = Tabs.IndexOf(existing);
-                    RemoveTab(existing, retireRecovery: true);
-                    Attach(opened, activate);
-                    Tabs.Move(Tabs.IndexOf(opened), Math.Min(index, Tabs.Count - 1));
+                    while (true)
+                    {
+                        var images = await LookupLinkedImagesAsync(path).ConfigureAwait(true);
+                        if (_disposed) return null;
+                        if (ApplyLinkedImagesIfCurrent(opened, path, images)) break;
+                    }
+                    if (choice == DuplicateOpenChoice.Replace)
+                    {
+                        if (!Tabs.Contains(existing) || !existing.Session.IsCurrent(approvedRevision))
+                        { StatusMessage = "The open document changed. Your tab and edits were kept."; return null; }
+                        var index = Tabs.IndexOf(existing);
+                        RemoveTab(existing, retireRecovery: true);
+                        Attach(opened, activate);
+                        Tabs.Move(Tabs.IndexOf(opened), Math.Min(index, Tabs.Count - 1));
+                    }
+                    else Attach(opened, activate);
+                    if (recordRecent) Recent.AddFile(opened.FilePath!);
+                    return opened;
                 }
-                else Attach(opened, activate);
-                if (recordRecent) Recent.AddFile(opened.FilePath!);
-                return opened;
+                finally { if (!Tabs.Contains(opened)) opened.Dispose(); }
             }, DocumentOperation.Loading).ConfigureAwait(true);
         }
+        catch (OperationCanceledException) when (_disposed) { return null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.ComponentModel.Win32Exception)
         { _dialogs.ShowMessage("Cannot open file", PlainProblem(ex)); return null; }
         finally { _explicitOpenGate.Release(); }

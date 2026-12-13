@@ -15,6 +15,7 @@ public partial class App : Application
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
+        CheckBoxLabelAlignment.Register();
         MotionPolicy.Apply(false);
         ThemeMetrics.Apply(this, 1);
         ThemeManager.Apply(this, ThemeChoice.System);

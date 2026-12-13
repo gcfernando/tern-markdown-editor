@@ -140,6 +140,30 @@ public sealed class ImageCommandWorkflowTests
         Assert.Contains("document changed while choosing", fixture.Shell.StatusMessage);
     }
 
+    [AvaloniaFact]
+    public async Task Attachment_picker_rejects_a_note_path_change_before_copying_or_inserting()
+    {
+        using var fixture = new DesktopFixture();
+        await fixture.Window.Clipboard!.SetTextAsync("");
+        var tab = (await fixture.Shell.OpenFileAsync(await fixture.WriteAsync("note.md", "Keep\n")))!;
+        var path = await fixture.WriteAsync("external/source.png", string.Empty);
+        await File.WriteAllBytesAsync(path, ImageBytes());
+        var source = await ExistingFile(fixture, path);
+        var destination = Path.Combine(fixture.Docs, "attachments", "copy.png");
+        var target = await FutureFile(fixture, destination);
+        fixture.Window.ImageFilePicker = _ => Task.FromResult<IReadOnlyList<IStorageFile>>([source]);
+        fixture.Window.ImageImportChoicePicker = _ => Task.FromResult(Tern.Desktop.Views.ImageImportChoice.Copy);
+        fixture.Window.ImageAttachmentPicker = _ =>
+        {
+            tab.Session.UpdateFilePath(Path.Combine(fixture.Docs, "renamed.md"));
+            return Task.FromResult<IStorageFile?>(target);
+        };
+        await fixture.Window.RunCommandAsync(CommandIds.InsertImage);
+        Assert.Equal("Keep\n", tab.CurrentText);
+        Assert.False(File.Exists(destination));
+        Assert.Contains("document changed", fixture.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
     [AvaloniaTheory]
     [InlineData("Format")]
     [InlineData("OrdinaryPaste")]

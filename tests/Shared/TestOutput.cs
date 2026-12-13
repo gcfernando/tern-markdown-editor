@@ -6,8 +6,7 @@ namespace Tern.Tests.Shared;
 /// </summary>
 internal static class TestOutput
 {
-    private static readonly TimeSpan AbandonedAfter = TimeSpan.FromDays(1);
-    private static readonly string Root = Resolve();
+    private static readonly string Root = Resolve(Environment.GetEnvironmentVariable("TERN_TEST_OUTPUT"), Path.GetTempPath());
 
     public static string Folder(params string[] parts)
     {
@@ -16,22 +15,13 @@ internal static class TestOutput
         return folder;
     }
 
-    private static string Resolve()
+    internal static string Resolve(string? kept, string temporaryPath)
     {
-        if (Environment.GetEnvironmentVariable("TERN_TEST_OUTPUT") is { Length: > 0 } kept) return Path.GetFullPath(kept);
-        var parent = Path.Combine(Path.GetTempPath(), "tern-test-output");
-        RemoveAbandoned(parent);
-        var root = Path.Combine(parent, Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (kept is { Length: > 0 }) return Path.GetFullPath(kept);
+        var parent = Path.Combine(temporaryPath, "tern-test-output");
+        var root = Path.Combine(parent, $"{Environment.ProcessId}-{Guid.NewGuid():N}");
         AppDomain.CurrentDomain.ProcessExit += (_, _) => TryDelete(root);
         return root;
-    }
-
-    // A killed test process cannot clean up after itself.
-    private static void RemoveAbandoned(string parent)
-    {
-        if (!Directory.Exists(parent)) return;
-        foreach (var folder in Directory.EnumerateDirectories(parent))
-            if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(folder) > AbandonedAfter) TryDelete(folder);
     }
 
     private static void TryDelete(string folder)

@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Threading;
 using Tern.App.Commands;
 using Tern.Desktop.Services;
+using AIConfig = Tern.App.AI.AIConfig;
 
 namespace Tern.Desktop.Views;
 
@@ -22,15 +23,14 @@ public partial class MainWindow
     }
     internal Task ShowContextGuidanceAsync(string topic, Window owner)
     {
-        var feature = string.IsNullOrWhiteSpace(topic) ? null : Tern.App.Help.FeatureCatalog.Search(_shell.Registry, topic).FirstOrDefault();
+        var feature = !string.IsNullOrWhiteSpace(topic) && Tern.App.Help.FeatureCatalog.Search(_shell.Registry, topic) is [var first, ..] ? first : null;
         HelpWindow.ShowFor(owner, () => CreateHelpWindow(feature?.Id), feature?.Id);
         return Task.CompletedTask;
     }
 
     internal HelpWindow CreateHelpWindow(string? feature = null, string? question = null) => new(_shell.Registry, feature,
         RunCommandAsync, AskGuideAIAsync, AnswerGuideQuestionAsync, question, _aiWorkspace,
-        () => ShowAIConnectionsAsync(this), CanRunCommand, text => _shell.NewDocument(text), BeginWalkthroughAsync,
-        () => _shown is not null && Editor.SelectionStart + Editor.SelectionLength <= Editor.Document.TextLength ? Editor.SelectedText : null);
+        () => ShowAIConnectionsAsync(this), CanRunCommand, text => _shell.NewDocument(text), BeginWalkthroughAsync);
     private void OnTabRename(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (sender is TextBlock { Parent: StackPanel panel, DataContext: Tern.App.Documents.DocumentTab tab } label)
@@ -162,8 +162,10 @@ public partial class MainWindow
 
     private bool CanRunCommand(string id, DocumentCommandContext context)
     {
+        if (id == CommandIds.ExploreNotes) return ExploreUnavailableReason() is null;
+        if (id == CommandIds.ConnectWithMcp) return ConnectMcpUnavailableReason() is null;
         if (_shell.Settings.OfflineMode && id is CommandIds.OpenUrl or CommandIds.AskAI) return false;
-        if (id == CommandIds.Rename) return _shown is { CanRename: true } && !_shell.IsBusy;
+        if (id == CommandIds.Rename) return _shown is { CanRename: true } && DocumentCommandPolicy.CanExecute(id, context);
         if (Tern.App.Editing.TableEditingService.Handles(id))
             return DocumentCommandPolicy.CanExecute(id, context) && TableCommandDisabledReason(id) is null;
         return DocumentCommandPolicy.CanExecute(id, context);
@@ -175,8 +177,26 @@ public partial class MainWindow
         return _shell.GetCommandContext(undo?.CanUndo == true, undo?.CanRedo == true);
     }
 
+    private string? ExploreUnavailableReason()
+    {
+        if (_shell.Settings.OfflineMode) return "Offline mode blocks AI. Turn Offline off to explore your notes.";
+        if (_shell.OpenWorkspaces.Count == 0) return "Open a workspace or folder first.";
+        return _aiWorkspace.Connections.Any(c => c.CanWrite) ? null : "Add an AI connection first.";
+    }
+
+    private string? ConnectMcpUnavailableReason()
+    {
+        if (_shell.Settings.OfflineMode) return "Offline mode blocks MCP and AI. Turn Offline off to connect.";
+        if (_shown is null) return "Open a note first.";
+        if (_shown.IsReadOnly) return "This note is read-only. Open an editable note.";
+        if (!_aiWorkspace.Connections.Any(c => ConnectionKinds.IsMcp(c.Kind))) return AIConfig.Message("err.addMcpFirst");
+        return _aiWorkspace.Connections.Any(c => c.CanWrite) ? null : "Add an AI connection first, so Tern can write the answer.";
+    }
+
     private string? CommandDisabledReason(string id)
     {
+        if (id == CommandIds.ExploreNotes) return ExploreUnavailableReason();
+        if (id == CommandIds.ConnectWithMcp) return ConnectMcpUnavailableReason();
         if (_shell.Settings.OfflineMode && id is CommandIds.OpenUrl or CommandIds.AskAI)
             return "Offline mode blocks this connection. Turn Offline off to connect.";
         if (id == CommandIds.Rename && _shown is { CanRename: false })
@@ -189,26 +209,45 @@ public partial class MainWindow
     private void RefreshCommandAvailability()
     {
         if (_windowClosed) return;
-        _commandControls ??= new CommandControlIndex(this, control => control.Tag is string id && _shell.Registry.TryGet(id, out _));
+        ObserveUiRefresh?.Invoke(UiRefreshMetric.CommandAvailability);
+        _commandControls ??= new CommandControlIndex(this, control => control.Tag is string id && _shell.Registry.TryGet(id, out _),
+            RefreshTrackedCommand);
         var context = CurrentCommandContext();
         foreach (var control in _commandControls.Snapshot())
-            if (control.Tag is string id && _shell.Registry.TryGet(id, out var command))
-            {
-                control.IsEnabled = control.Classes.Contains("global-add") ? !_shell.IsBusy : CanRunCommand(id, context);
-                if (_shell.Settings.OfflineMode && id is CommandIds.OpenUrl or CommandIds.AskAI)
-                {
-                    ToolTip.SetTip(control, "Offline mode blocks this connection. Turn Offline off to connect.");
-                    ToolTip.SetShowOnDisabled(control, true);
-                }
-                else if (DocumentCommandPolicy.IsOutputCommand(id))
-                {
-                    ToolTip.SetTip(control, DocumentCommandPolicy.DisabledReason(id, context) ?? command.Title);
-                    ToolTip.SetShowOnDisabled(control, true);
-                }
-            }
+            RefreshTrackedCommand(control, context);
         SourceButton.IsEnabled = SplitButton.IsEnabled = ReadingButton.IsEnabled = _shown is not null && !_shell.IsBusy;
         StatusLineEnding.IsEnabled = CanRunCommand(CommandIds.ChangeLineEnding, context);
         StatusEncoding.IsEnabled = CanRunCommand(CommandIds.ChangeEncoding, context) || CanRunCommand(CommandIds.ReopenWithEncoding, context);
+    }
+
+    private void RefreshTrackedCommand(Control control) => RefreshTrackedCommand(control, CurrentCommandContext());
+
+    private void RefreshTrackedCommand(Control control, DocumentCommandContext context)
+    {
+        if (_windowClosed || control.Tag is not string id || !_shell.Registry.TryGet(id, out var command)) return;
+        control.IsEnabled = control.Classes.Contains("global-add") ? !_shell.IsBusy : CanRunCommand(id, context);
+        if (id == CommandIds.ExploreNotes)
+        {
+            ToolTip.SetTip(control, ExploreUnavailableReason() ?? "Ask a question and get your notes ranked by relevance.");
+            ToolTip.SetShowOnDisabled(control, true);
+            return;
+        }
+        if (id == CommandIds.ConnectWithMcp)
+        {
+            ToolTip.SetTip(control, ConnectMcpUnavailableReason() ?? "Ask a question and add the answer from an MCP server to this note.");
+            ToolTip.SetShowOnDisabled(control, true);
+            return;
+        }
+        if (_shell.Settings.OfflineMode && id is CommandIds.OpenUrl or CommandIds.AskAI)
+        {
+            ToolTip.SetTip(control, "Offline mode blocks this connection. Turn Offline off to connect.");
+            ToolTip.SetShowOnDisabled(control, true);
+        }
+        else if (DocumentCommandPolicy.IsOutputCommand(id))
+        {
+            ToolTip.SetTip(control, DocumentCommandPolicy.DisabledReason(id, context) ?? command.Title);
+            ToolTip.SetShowOnDisabled(control, true);
+        }
     }
 
     private void RefreshCommandHints()
@@ -218,6 +257,9 @@ public partial class MainWindow
         Resources["Tern.NewDocumentHint"] = CommandHint(CommandIds.NewFile);
         Resources["Tern.CloseDocumentHint"] = CommandHint(CommandIds.CloseTab);
         Resources["Tern.RenameDocumentHint"] = "Double-click to rename; " + CommandHint(CommandIds.Rename);
+        var saveShortcut = Gesture.Describe(_shell.Registry.GetGesture(CommandIds.Save));
+        Resources["Tern.QuickStartHint"] = "1. Write in Source → 2. Choose Reading → 3. "
+            + (saveShortcut.Length == 0 ? "Choose File → Save" : "Save with " + saveShortcut);
         foreach (var (button, id) in new[] { (SourceButton, CommandIds.ViewSource), (SplitButton, CommandIds.ViewSplit),
             (ReadingButton, CommandIds.ViewReading), (FocusButton, CommandIds.ToggleFocus) })
         {
@@ -226,6 +268,8 @@ public partial class MainWindow
             ToolTip.SetTip(button, hint + (shortcut.Length == 0 ? "" : " (" + shortcut + ")")
                 + (id == CommandIds.ToggleFocus ? "; Escape to return" : ""));
         }
+        var replaceShortcut = Gesture.Describe(_shell.Registry.GetGesture(CommandIds.Replace));
+        ToolTip.SetTip(FindReplaceToggle, "Show replacement controls" + (replaceShortcut.Length == 0 ? "" : " (" + replaceShortcut + ")"));
         foreach (var control in this.GetLogicalDescendants().OfType<Control>())
         {
             if (control.ContextMenu is { } contextMenu) RefreshMenuCommands(contextMenu);
@@ -272,6 +316,12 @@ public partial class MainWindow
         return title + (shortcut.Length == 0 ? "" : " (" + shortcut + ")");
     }
 
+    private string PasteTextInstruction()
+    {
+        var shortcut = Gesture.Describe(_shell.Registry.GetGesture(CommandIds.Paste));
+        return "Paste text with " + (shortcut.Length == 0 ? "Edit → Paste" : shortcut) + ".";
+    }
+
     internal static KeyGesture? DesktopGesture(string? text)
     {
         if (!Gesture.TryParse(text, out var gesture)) return null;
@@ -280,7 +330,7 @@ public partial class MainWindow
         if (gesture.Alt) modifiers |= KeyModifiers.Alt;
         if (gesture.Shift) modifiers |= KeyModifiers.Shift;
         if (gesture.Meta) modifiers |= KeyModifiers.Meta;
-        return new KeyGesture(Enum.Parse<Key>(gesture.Key), modifiers);
+        return Enum.TryParse<Key>(gesture.Key, out var key) && Enum.IsDefined(key) ? new KeyGesture(key, modifiers) : null;
     }
 
     private void OnRecentChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>

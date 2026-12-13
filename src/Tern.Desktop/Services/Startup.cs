@@ -19,9 +19,8 @@ public static class Startup
             shell.SetStatus("Some old temporary print PDFs could not be removed: " + string.Join("; ", cleanupFailures), StatusSeverity.Warning);
         var layout = await shell.RestoreSessionAsync(() => StartupMeasurements.Mark(shell.ActiveTab is null ? "session-restored-without-active-document" : "active-document-attached"));
         if (!window.IsVisible) return;
-        ApplyLayout(window, layout, shell.Settings.UiScale);
         // First launch on a short or narrow screen: Split would leave two unusably small panes.
-        if (layout is null && window is MainWindow { } main && (main.IsShortScreen || main.LibraryAutoCollapsed)
+        if (!WindowSizing.HasSavedGeometry(layout) && window is MainWindow { } main && (main.IsShortScreen || main.LibraryAutoCollapsed)
             && shell.ViewMode == Tern.App.Settings.ViewMode.Split)
             shell.ViewMode = Tern.App.Settings.ViewMode.Source;
 
@@ -67,31 +66,6 @@ public static class Startup
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
     }
-
-    private static void ApplyLayout(Window window, WindowLayoutHint? layout, double uiScale)
-    {
-        if (layout is null)
-        {
-            return;
-        }
-
-        if (layout.Width is { } width && layout.Height is { } height && width >= window.MinWidth && height >= window.MinHeight)
-        {
-            (window.Width, window.Height) = WindowSizing.ClampSaved(window, uiScale, width, height);
-        }
-
-        if (layout.Left is { } left && layout.Top is { } top && IsOnAnyScreen(window, (int)left, (int)top))
-        {
-            window.Position = new PixelPoint((int)left, (int)top);
-        }
-
-        // The first-launch fit may have maximized the window; a saved layout is authoritative.
-        window.WindowState = layout.Maximized ? WindowState.Maximized : WindowState.Normal;
-    }
-
-    // A saved position can belong to a monitor that is no longer attached.
-    private static bool IsOnAnyScreen(Window window, int x, int y) =>
-        window.Screens.All.Any(s => s.Bounds.Contains(new PixelPoint(x + 20, y + 20)));
 
     public static async Task OfferRecoveryAsync(Window owner, ShellViewModel shell)
     {
@@ -143,10 +117,15 @@ public static class Startup
                     activity.Report("Applying the approved recovered text as an undoable buffer edit");
                     var open = entry.Record.OriginalPath is { } originalPath ? await shell.FindOpenTabAsync(originalPath) : null;
                     if (!owner.IsVisible) { activity.Cancel("Recovery review closed; checkpoint retained."); return; }
-                    if (open is not null && shell.ReplaceContents(open, entry.Record.Text, "the recovered text"))
+                    var outcome = open is null
+                        ? RecoveryReplacementOutcome.NotApplied
+                        : await shell.ReplaceRecoveryContentsAsync(open, entry.Record);
+                    if (outcome != RecoveryReplacementOutcome.NotApplied)
                     {
-                        shell.DiscardRecovery(entry.Record);
-                        activity.Complete(outcome: "Recovered text applied to open buffer; not saved; Undo available");
+                        var retained = outcome == RecoveryReplacementOutcome.AppliedOriginalRetained;
+                        activity.Complete(warning: retained, outcome: retained
+                            ? "Recovery review finished; original checkpoint retained"
+                            : "Recovered text protected in a successor checkpoint; see the document's save or close outcome");
                     }
                     else activity.Fail("The original is closed or read-only; recovered text was not applied and the checkpoint was kept.");
                 }
@@ -166,8 +145,9 @@ public static class Startup
                 }
                 else if (answer == RecoveryReviewWindow.DiscardChoice)
                 {
-                    shell.DiscardRecovery(entry.Record);
-                    activity.Complete(outcome: "Checkpoint discard confirmed; original document unchanged");
+                    if (await shell.DiscardRecoveryAsync(entry.Record))
+                        activity.Complete(outcome: "Checkpoint discard confirmed; original document unchanged");
+                    else activity.Fail("The checkpoint could not be removed; the original document was unchanged.");
                 }
                 else activity.Cancel("Recovery deferred; the checkpoint and original file were kept.");
             }
@@ -187,50 +167,14 @@ public static class Startup
             var originalOpen = original is not null && shell is not null
                 && await shell.FindOpenTabAsync(original) is { IsReadOnly: false };
             if (!owner.IsVisible) return RecoveryReviewWindow.AskLaterChoice;
-            var answer = await new RecoveryReviewWindow(record, diskText, compare, originalOpen, hasHistory: shell is not null && original is not null)
+            var answer = await new RecoveryReviewWindow(record, diskText, compare, originalOpen)
                 .ShowDialog<int?>(owner) ?? RecoveryReviewWindow.AskLaterChoice;
-            if (answer == RecoveryReviewWindow.ShowHistoryChoice)
-            {
-                if (!owner.IsVisible) return RecoveryReviewWindow.AskLaterChoice;
-                await ShowRecordHistoryAsync(owner, shell!, record, original!);
-                continue;
-            }
             if (answer != RecoveryReviewWindow.DiscardChoice) return answer;
             if (!owner.IsVisible) return RecoveryReviewWindow.AskLaterChoice;
             var confirm = await PromptWindow.AskAsync(owner, "Discard recovered text?",
                 "The recovered text of " + record.DisplayName + " will be permanently deleted. This cannot be undone.",
                 ["Discard recovered text", "Keep"], 1, 1, destructiveIndex: 0);
             if (confirm == 0) return RecoveryReviewWindow.DiscardChoice;
-        }
-    }
-
-    /// <summary>Lets the user compare the recovered text with the saved versions of the original file before deciding; a chosen version opens as an unsaved copy.</summary>
-    private static async Task ShowRecordHistoryAsync(Window owner, ShellViewModel shell, RecoveryRecord record, string original)
-    {
-        using var activity = shell.Activities.Begin("Reviewing recovery version history", record.DisplayName);
-        try
-        {
-            activity.Report("Reading and validating local saved versions");
-            var read = await shell.HistoryStore.ReadWithDamageAsync(original);
-            if (!owner.IsVisible) { activity.Cancel(); return; }
-            activity.WaitForUser("Compare saved history with recovered text; original unchanged");
-            var choice = await new HistoryWindow(Path.GetFileName(original), read.Versions, record.Text, read.Damaged).ShowDialog<HistoryChoice?>(owner);
-            if (choice is null || !owner.IsVisible) { activity.Cancel("History review closed; original and checkpoint kept."); return; }
-            activity.Report("Opening the chosen saved version as an unsaved copy");
-            var copy = shell.NewDocument();
-            copy.ApplyEdits([new Tern.Domain.Text.TextEdit(0, 0, choice.Text)]);
-            shell.SetStatus("This older version opened as an unsaved copy. Your original file has not changed.", StatusSeverity.Success);
-            activity.Complete(outcome: "History version opened as unsaved copy; original unchanged");
-        }
-        catch (OperationCanceledException)
-        {
-            activity.Cancel("History review canceled; original file not overwritten.");
-            if (owner.IsVisible) shell.SetStatus("History review canceled; original file not overwritten.", StatusSeverity.Info);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            activity.Fail(ex.Message);
-            shell.SetStatus("Could not read local history: " + ex.Message, StatusSeverity.Warning);
         }
     }
 
@@ -248,8 +192,8 @@ public static class Startup
                 shell.ShowDamagedRecovery(damaged);
                 continue;
             }
-            if (choice == 1) shell.DeleteDamagedRecovery(damaged);
-            else shell.QuarantineDamagedRecovery(damaged);
+            if (choice == 1) await shell.DeleteDamagedRecoveryAsync(damaged);
+            else await shell.QuarantineDamagedRecoveryAsync(damaged);
             return;
         }
     }

@@ -4,17 +4,19 @@ namespace Tern.Workspaces.Tests;
 
 public sealed class GitAwarenessStopTests
 {
-    public static TheoryData<Exception> ExitRaces => new()
-    {
-        new InvalidOperationException("Synthetic: the process already exited."),
-        new Win32Exception(5),
-        new AggregateException(new Win32Exception(5)),
-    };
-
     [Theory]
-    [MemberData(nameof(ExitRaces))]
-    public void Git_exiting_during_the_kill_does_not_replace_the_real_result(Exception race)
+    [InlineData(nameof(InvalidOperationException))]
+    [InlineData(nameof(Win32Exception))]
+    [InlineData(nameof(AggregateException))]
+    public void Git_exiting_during_the_kill_does_not_replace_the_real_result(string errorType)
     {
+        Exception race = errorType switch
+        {
+            nameof(InvalidOperationException) => new InvalidOperationException("Synthetic: the process already exited."),
+            nameof(Win32Exception) => new Win32Exception(5),
+            nameof(AggregateException) => new AggregateException(new Win32Exception(5)),
+            _ => throw new ArgumentOutOfRangeException(nameof(errorType))
+        };
         var attempts = 0;
         GitAwareness.StopIfRunning(() => false, () => { attempts++; throw race; });
         Assert.Equal(1, attempts);

@@ -1,4 +1,6 @@
+using Tern.App.AI;
 using System.Collections.Specialized;
+using System.Text;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
@@ -32,8 +34,10 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     private readonly KnowledgeRetrieval _retrieval = new();
     private readonly KnowledgeConversation _conversation = new();
     private readonly ComboBox _scope = new() { MinWidth = 160 };
-    private readonly TextBox _question = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinLines = 10, MaxLines = 16, MaxLength = 1500, PlaceholderText = "For example: When is the project launch?" };
+    private readonly TextBox _question = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinLines = 10, MaxLines = 16, MaxLength = KnowledgeLimits.QuestionLength, PlaceholderText = "For example: When is the project launch?" };
     private readonly TextBlock _status = GuideParts.Body("");
+    private readonly TextBlock _streamedReportText = GuideParts.Body("");
+    private Border _streamedReportCard = null!;
     private readonly MessageBar _statusBar;
     private readonly Button _find = new() { Content = "Find my notes" };
     private readonly Button _send = new() { Content = "Get my answer" };
@@ -58,15 +62,22 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     private bool _operationUsesAI;
     private bool _disposed;
     private bool _refreshing;
+    private bool _changingTaskConsent;
+    private WorkspaceSession? _consentScope;
+    private WorkspaceConnection? _consentModel;
+    private string? _consentQuestion;
+    private Guid _consentTaskId;
     private bool _preparedRefreshQueued;
     private long _generation;
     private long _sourceRevision;
 
     public KnowledgeAssistantPanel(ShellViewModel shell, AIWorkspaceService ai, Func<string, int, Task> open,
-        Action<KnowledgeAnswer, string?, Func<bool>, Func<CancellationToken, Task>> review, Func<Task> configure, Func<Task>? openFolder = null, Func<Task>? openSettings = null)
+        Action<KnowledgeAnswer, string?, Func<bool>, Func<CancellationToken, Task>> review, Func<Task> configure, Func<Task>? openFolder = null, Func<Task>? openSettings = null,
+        ExploreTaskStore? taskStore = null)
     {
         _shell = shell; _ai = ai; _open = open; _review = review; _openFolder = openFolder; _showSettings = openSettings;
-        _taskStore = ExploreTaskStore.For(shell);
+        _taskStore = taskStore ?? ExploreTaskStore.For(shell);
+        _checkpointDebounce.Tick += OnCheckpointDebounceTick;
         this[!BackgroundProperty] = this.GetResourceObservable("Tern.Panel").ToBinding();
         this[!BorderBrushProperty] = this.GetResourceObservable("Tern.ControlBorder").ToBinding();
         AutomationProperties.SetName(this, "Explore your notes");
@@ -78,11 +89,15 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         { Text = string.IsNullOrWhiteSpace(root?.Name) ? root?.Root : root.Name, TextTrimming = TextTrimming.CharacterEllipsis });
         _statusBar = new MessageBar(_status, followText: true);
         BuildLayout();
+        _templateControlsBuilt = true;
+        RefreshTemplateControls();
         _scope.SelectionChanged += (_, _) => { if (!_refreshing) SwitchTask(); };
         _question.PropertyChanged += (_, e) =>
         {
             if (_disposed || e.Property != TextBox.TextProperty || _refreshing) return;
+            RevokeTaskConsent();
             _generation++; _work?.Cancel(); _retryStep = null;
+            ClearStreamedReport();
             if (_conversation.Turns.Count > 0 || _draft is not null)
             {
                 ClearAnswer(); _retainedDraft = null; _insertionPending = false;
@@ -96,9 +111,24 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
             RefreshAvailability();
             QueueCheckpoint();
         };
+        _allowTaskAI.IsCheckedChanged += (_, _) =>
+        {
+            if (_changingTaskConsent || _disposed) return;
+            if (_allowTaskAI.IsChecked == true && Scope is { } root && Model is { IsLocal: false } model
+                && !_shell.Settings.OfflineMode && QuestionText.Length > 0 && !HasPlaceholder)
+            {
+                _consentScope = root;
+                _consentModel = model;
+                _consentQuestion = QuestionText;
+                _consentTaskId = _taskId;
+            }
+            else RevokeTaskConsent();
+            if (_operationUsesAI && Model is { } active && !CanTransmit(active)) _work?.Cancel();
+            if (_work is null) RefreshPrepared(); else RefreshAvailability();
+        };
         _find.Click += async (_, _) => await RunAsync(FindAsync);
         _send.Click += async (_, _) => await RunAsync(SendAsync);
-        _cancel.Click += (_, _) => { _work?.Cancel(); _status.Text = "Stopping…"; };
+        _cancel.Click += (_, _) => { _work?.Cancel(); ClearStreamedReport(); _status.Text = "Stopping…"; };
         _configure.Click += async (_, _) => await configure();
         _openSettings.Click += async (_, _) => { if (_showSettings is { } show) await show(); };
         _question.AddHandler(KeyDownEvent, async (_, e) =>
@@ -108,6 +138,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
             else if (e.Key == Key.Escape && _work is not null) { _work.Cancel(); e.Handled = true; }
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         _shell.OpenWorkspaces.CollectionChanged += OnWorkspacesChanged;
+        _shell.WorkspaceClosing += BeforeWorkspaceClosingAsync;
         _ai.Reloaded += OnConnectionsChanged;
         RefreshWorkspaces();
         RefreshConnections();
@@ -127,29 +158,131 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     {
         var activity = _operationActivity;
         return new KnowledgeReader(model.Name, _ai.SendCharactersFor(model.Id),
-            (_, _) => throw new InvalidOperationException("This AI step requires a current-task request."),
+            (_, _) => throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisAiStepRequiresACurrentTaskRequest")),
             AIWorkspaceService.IsSizeRejection,
             new ReadProgress(text => { if (!_disposed && _work is not null) { _status.Text = text; activity?.Report(text.TrimEnd('…')); } }),
             askRequest: async (request, token) =>
             {
                 await ValidateTaskEvidenceAsync(token);
-                if (!current()) throw new InvalidOperationException("This Explore task changed. Review it and try again.");
-                var reply = await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, request), current, token, skipCopilotCheck: true);
+                if (!current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisExploreTaskChangedReviewItAndTryAgain"));
+                var operation = _work;
+                var fragments = new StringBuilder();
+                var receiving = true;
+                var announced = false;
+                var overLimit = false;
+                IProgress<string>? partial = request.Purpose == Tern.App.AIPurpose.Report && _stage == ChooseStage
+                    ? new Progress<string>(delta =>
+                    {
+                        if (!receiving || overLimit || _disposed || token.IsCancellationRequested || !ReferenceEquals(_work, operation) || !current()) return;
+                        if (!announced)
+                        {
+                            announced = true;
+                            _status.Text = "AI is writing an incomplete report. It must finish and be checked before sharing.";
+                            activity?.Report("Receiving an incomplete report");
+                        }
+                        if (delta.Length > 16_000 - fragments.Length)
+                        {
+                            overLimit = true;
+                            fragments.Clear();
+                            ClearStreamedReport();
+                            return;
+                        }
+                        fragments.Append(delta);
+                        var preview = ReportStreamPreview(fragments.ToString());
+                        if (preview is null) { ClearStreamedReport(); return; }
+                        var first = !_streamedReportCard.IsVisible;
+                        _streamedReportText.Text = preview;
+                        _streamedReportCard.IsVisible = true;
+                        if (first) _streamedReportCard.BringIntoView();
+                    }) : null;
+                string reply;
+                try
+                {
+                    reply = await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, request), current, token,
+                        partial: partial);
+                }
+                finally
+                {
+                    receiving = false;
+                    if (!_disposed && ReferenceEquals(_work, operation)) ClearStreamedReport();
+                }
                 token.ThrowIfCancellationRequested();
-                if (!current()) throw new InvalidOperationException("This Explore task changed. Review it and try again.");
-                return AIWorkspaceService.RestoreNoteText(reply);
+                if (!current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisExploreTaskChangedReviewItAndTryAgain"));
+                return model.TextPolicy.Restore(reply);
             });
+    }
+
+    private void ClearStreamedReport()
+    {
+        _streamedReportText.Text = "";
+        if (_streamedReportCard is not null) _streamedReportCard.IsVisible = false;
+    }
+
+    internal static string? ReportStreamPreview(string partial)
+    {
+        string? headline = null;
+        string? recommendation = null;
+        try
+        {
+            var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(partial), isFinalBlock: false, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
+            while (reader.Read())
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName || reader.CurrentDepth != 1) continue;
+                var isHeadline = reader.ValueTextEquals("headline"u8);
+                var isRecommendation = reader.ValueTextEquals("recommendation"u8);
+                if (!reader.Read()) break;
+                if (reader.TokenType != JsonTokenType.String) continue;
+                if (isHeadline) headline = reader.GetString();
+                if (isRecommendation) recommendation = reader.GetString();
+            }
+        }
+        catch (JsonException) { return null; }
+        var text = string.Join("\n", new[] { headline, recommendation }.Where(value => !string.IsNullOrWhiteSpace(value)));
+        if (text.Length == 0) return null;
+        if (text.Length <= 1200) return text;
+        var length = char.IsHighSurrogate(text[1199]) ? 1199 : 1200;
+        return text[..length] + "…";
     }
     private WorkspaceSession? Scope => _scope.SelectedItem as WorkspaceSession;
     private bool ScopeCurrent(WorkspaceSession root) => !_disposed && _shell.Settings.KnowledgeAssistantEnabled && ReferenceEquals(Scope, root) && _shell.OpenWorkspaces.Contains(root);
-    private bool CanTransmit(WorkspaceConnection model) => !_shell.Settings.OfflineMode && (model.Location == "Local" || _shell.Settings.KnowledgeAllowRemote);
+    private bool TaskConsentMatches(WorkspaceConnection? model) => _allowTaskAI.IsChecked == true
+        && _consentScope is not null && ReferenceEquals(Scope, _consentScope)
+        && _taskId == _consentTaskId && Equals(model, _consentModel)
+        && string.Equals(QuestionText, _consentQuestion, StringComparison.Ordinal);
+    private bool CanTransmit(WorkspaceConnection model) => _shell.Settings.KnowledgeAssistantEnabled
+        && !_shell.Settings.OfflineMode && Equals(Model, model)
+        && (model.IsLocal || _shell.Settings.KnowledgeAllowRemote || TaskConsentMatches(model));
+    private void RevokeTaskConsent()
+    {
+        _consentScope = null; _consentModel = null; _consentQuestion = null; _consentTaskId = Guid.Empty;
+        if (_allowTaskAI.IsChecked != true) return;
+        _changingTaskConsent = true;
+        try { _allowTaskAI.IsChecked = false; }
+        finally { _changingTaskConsent = false; }
+    }
     /// <summary>The AI chosen in Tern's one global AI selector.</summary>
     private WorkspaceConnection? Model => _ai.SelectedConnection is { CanWrite: true } model ? model : null;
     private string QuestionText => _question.Text?.Trim() ?? "";
-    private bool HasPlaceholder => QuestionText.Contains('[') && QuestionText.IndexOf(']') > QuestionText.IndexOf('[');
+    private bool HasPlaceholder
+    {
+        get
+        {
+            var question = QuestionText;
+            return question.Contains('[') && StarterSlots.Any(slot =>
+                question.StartsWith(slot.Prefix, StringComparison.Ordinal) && question.Contains(slot.Slot, StringComparison.Ordinal));
+        }
+    }
 
     private void OnWorkspacesChanged(object? sender, NotifyCollectionChangedEventArgs e) => RefreshWorkspaces();
-    private void OnConnectionsChanged(object? sender, EventArgs e) => RefreshConnections();
+    private void OnConnectionsChanged(object? sender, EventArgs e)
+    {
+        using var settings = _ai.RequestSettings(Model?.Id);
+        _question.MaxLength = Math.Max(_question.Text?.Length ?? 0, KnowledgeLimits.QuestionLength);
+        RevokeTaskConsent();
+        if (_operationUsesAI) _work?.Cancel();
+        RefreshConnections();
+    }
     private void OnSourcesChanged(object? sender, EventArgs e)
     {
         _sourceRevision++;
@@ -176,9 +309,30 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         _refreshing = true;
         _scope.ItemsSource = _shell.OpenWorkspaces.ToArray();
         _scope.SelectedItem = previous is not null && _shell.OpenWorkspaces.Contains(previous) ? previous
-            : _taskStore.ResumeWorkspace(_shell.OpenWorkspaces) ?? _shell.Workspace ?? _shell.OpenWorkspaces.FirstOrDefault();
+            : _shell.Workspace ?? _shell.OpenWorkspaces.FirstOrDefault();
         _refreshing = false;
         if (!ReferenceEquals(previous, Scope)) SwitchTask();
+        _ = RestoreResumeWorkspaceAsync(Scope);
+    }
+
+    private async Task RestoreResumeWorkspaceAsync(WorkspaceSession? initialScope)
+    {
+        if (initialScope is null) return;
+        try
+        {
+            var resume = await _taskStore.ResumeWorkspaceAsync(_shell.OpenWorkspaces);
+            if (_disposed || resume is null || !ReferenceEquals(Scope, initialScope) || !_shell.OpenWorkspaces.Contains(resume)) return;
+            if (ReferenceEquals(Scope, resume)) return;
+            _refreshing = true;
+            _scope.SelectedItem = resume;
+            _refreshing = false;
+            SwitchTask();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            if (!_disposed && ReferenceEquals(Scope, initialScope))
+                _taskBar.Show(MessageTone.Warning, "Tern could not find a saved Explore task to reopen. " + ex.Message);
+        }
     }
 
     private void RefreshConnections() { CheckConnection(); RefreshPrepared(); }
@@ -192,6 +346,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
 
     private void StartConversation()
     {
+        RevokeTaskConsent();
         _generation++; _sourceRevision++; _work?.Cancel();
         if (Scope is { } root) _conversation.Start(root.Root); else _conversation.Clear();
         _refreshing = true; _question.Text = ""; _refreshing = false;
@@ -213,6 +368,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     public void RefreshSettings()
     {
         RefreshMotion();
+        RefreshTemplateControls();
         CheckConnection();
         // Owner activation also refreshes settings. It must not cancel a current task
         // merely because an older Explore window closed or the person returned to Tern.
@@ -244,11 +400,19 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     {
         var busy = _work is not null;
         var model = Model;
-        _scope.IsEnabled = _question.IsEnabled = !busy;
-        foreach (var starter in _starters) starter.IsEnabled = !busy;
+        if (_consentScope is not null && (_shell.Settings.OfflineMode || _shell.Settings.KnowledgeAllowRemote || !TaskConsentMatches(model)))
+            RevokeTaskConsent();
+        _scope.IsEnabled = !busy;
+        _question.IsEnabled = !busy && !_taskLoadInProgress;
+        foreach (var starter in _starters) starter.IsEnabled = !busy && !_taskLoadInProgress;
         var root = Scope;
+        _permissionNotice.IsVisible = model is not null && root is not null && !_shell.Settings.OfflineMode;
+        _permissionNotice.Text = model is null ? "" : "Using " + model.Name + " (" + model.Summary + "). When AI use is allowed, Find my notes can send your question and possible note names, titles and headings. No note text is sent until you review the notes and choose Get my answer.";
+        _allowTaskAI.IsVisible = root is not null && model is { IsLocal: false } && !_shell.Settings.OfflineMode && !_shell.Settings.KnowledgeAllowRemote;
+        _allowTaskAI.IsEnabled = !busy && !_taskLoadInProgress && _taskLoadConflict is null
+            && _shell.Settings.KnowledgeAssistantEnabled && root is not null && QuestionText.Length > 0 && !HasPlaceholder;
         var (askTone, askText, askBlocks) = AskMessage(root, model);
-        _find.IsEnabled = !busy && !askBlocks;
+        _find.IsEnabled = !busy && !_taskLoadInProgress && _taskLoadConflict is null && !askBlocks;
         _question.Classes.Set("tern-warn", HasPlaceholder);
         ShowMessage(_askBar, !busy && _stage == AskStage, askTone, askText);
         var offline = _shell.Settings.OfflineMode;
@@ -267,15 +431,14 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         _selectNone.IsEnabled = !busy && selected > 0;
         ToolTip.SetTip(_selectAll, selected == _choices.Count ? "All notes are already ticked." : "Tick every note.");
         ToolTip.SetTip(_selectNone, selected == 0 ? "No notes are ticked yet." : "Untick every note.");
-        var online = model is not null && model.Location != "Local";
-        var needsPermission = online && !_shell.Settings.OfflineMode && !_shell.Settings.KnowledgeAllowRemote;
-        _allowOnline.IsVisible = needsPermission && _stage == ChooseStage;
-        _allowOnline.IsEnabled = !busy;
-        var sendBlock = _evidenceNeedsRefresh ? "Your notes changed. Press Refresh notes before using this task."
+        var online = model is not null && !model.IsLocal;
+        var needsPermission = online && !_shell.Settings.OfflineMode && !CanTransmit(model!);
+        var sendBlock = !_shell.Settings.KnowledgeAssistantEnabled ? "Explore your notes is disabled. Turn it on in Settings to continue."
+            : _evidenceNeedsRefresh ? "Your notes changed. Press Refresh notes before using this task."
             : _shell.Settings.OfflineMode ? OfflineReason
             : model is null ? "Add an AI connection to continue."
             : _connectionProblem is { } connection ? connection
-            : needsPermission ? "Tern needs your OK to send the ticked notes to " + model.Name + "."
+            : needsPermission ? "Allow online AI for this question before sending the ticked notes to " + model.Name + ". To let AI also help choose notes, choose Back and find them again."
             : selected == 0 ? "Tick at least one note to get an answer."
             : _request is null ? "Tern could not prepare these notes. Press Back, then Find my notes again."
             : null;
@@ -284,27 +447,31 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         _cancel.IsEnabled = busy;
         _cancel.IsVisible = busy;
         _newQuestion.IsEnabled = _back.IsEnabled = _otherFolder.IsEnabled = !busy;
-        _done.IsEnabled = !busy && HasPendingTask;
+        _done.IsEnabled = !busy && !_taskLoadInProgress && _taskLoadConflict is null && HasPendingTask;
         _retry.IsVisible = _retryStep is not null;
-        _retry.IsEnabled = !busy && !_shell.Settings.OfflineMode && Model is not null && !_evidenceNeedsRefresh;
+        _retry.IsEnabled = !busy && _shell.Settings.KnowledgeAssistantEnabled && !_shell.Settings.OfflineMode && Model is not null && !_evidenceNeedsRefresh;
         _refreshNotes.IsVisible = _evidenceNeedsRefresh;
-        _refreshNotes.IsEnabled = !busy && !_shell.Settings.OfflineMode && Model is not null;
+        _refreshNotes.IsEnabled = !busy && _shell.Settings.KnowledgeAssistantEnabled && !_shell.Settings.OfflineMode && Model is not null;
         foreach (var suggestion in _suggestionButtons) suggestion.IsEnabled = !busy;
+        UpdateTemplateAvailability();
         RefreshShare();
         RefreshReportAvailability();
     }
 
     private (MessageTone Tone, string? Text, bool Blocks) AskMessage(WorkspaceSession? root, WorkspaceConnection? model)
     {
+        if (!_shell.Settings.KnowledgeAssistantEnabled) return (MessageTone.Warning, "Explore your notes is disabled. Turn it on in Settings to continue.", true);
         // AI is required, so Offline mode stops here, before the user types or chooses anything.
         if (_shell.Settings.OfflineMode) return (MessageTone.Warning, OfflineReason, true);
         if (root is null) return (MessageTone.Warning, "Open a folder of notes first.", true);
         if (!root.HasContentIndex) return (MessageTone.Warning, "This folder needs one quick setup step first.", true);
         if (model is null) return (MessageTone.Warning, "Add an AI connection to continue.", true);
         if (_connectionProblem is { } connection) return (MessageTone.Error, connection, true);
+        if (QuestionText.Length > KnowledgeLimits.QuestionLength) return (MessageTone.Warning, $"Shorten the question to {KnowledgeLimits.QuestionLength:N0} characters for this connection.", true);
         if (QuestionText.Length == 0) return (MessageTone.Info, "Type a question or choose a suggestion below.", true);
         if (HasPlaceholder) return (MessageTone.Warning, "Replace the words in [brackets] with your own.", true);
-        if (QuestionText.Length >= 1400) return (MessageTone.Warning, "Your question is nearly too long. Keep it short for the best answer.", false);
+        if (!CanTransmit(model)) return (MessageTone.Info, "Allow online AI for this question if you want AI to help find notes. Otherwise, Find my notes searches locally.", false);
+        if (QuestionText.Length >= KnowledgeLimits.QuestionLength * (long)AIConfig.Limit("knowledge.questionWarningPercent") / 100) return (MessageTone.Warning, "Your question is nearly too long. Keep it short for the best answer.", false);
         return KnowledgeRetrieval.IsVague(QuestionText)
             ? (MessageTone.Warning, "This question is broad. Add a name, date or project for a better answer.", false)
             : (MessageTone.Info, null, false);
@@ -328,6 +495,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     private async Task RunAsync(Func<CancellationToken, Task> action)
     {
         if (_disposed || _work is not null) return;
+        using var settings = _ai.RequestSettings(Model?.Id);
         using var operation = new CancellationTokenSource();
         _work = operation;
         _operationUsesAI = action.Method.Name is nameof(FindAsync) or nameof(SendAsync) or nameof(CorrectReportAsync) or nameof(PrepareCurrentContentAsync)
@@ -367,6 +535,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         finally
         {
             _work = null;
+            if (!_disposed) ClearStreamedReport();
             _sending = false;
             _operationUsesAI = false;
             _operationActivity = null;
@@ -377,8 +546,8 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
 
     private async Task FindAsync(CancellationToken token)
     {
-        if (_shell.Settings.OfflineMode) return;
-        if (Scope is not { } root) throw new InvalidOperationException("Open a folder of notes first.");
+        if (!_shell.Settings.KnowledgeAssistantEnabled || _shell.Settings.OfflineMode) return;
+        if (Scope is not { } root) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.openAFolderOfNotesFirst"));
         var question = QuestionText;
         _evidenceNeedsRefresh = false;
         ClearSelection();
@@ -485,7 +654,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         _reviewQuestion.Text = question;
         var (warning, summary) = result.Coverage.Summary(_choices.Count(choice => choice.Include.IsChecked == true), aiSources is not null);
         if (aiHelpFailed) { warning = true; summary += " AI could not help look for other words this time."; }
-        if (aiNeedsPermission) { warning = true; summary += " AI has not helped with this search yet. Press Yes, use online AI, then Back and Find my notes."; }
+        if (aiNeedsPermission) { warning = true; summary += " AI did not help with this search. Allow online AI for this question, then choose Back and find notes again if you want AI suggestions."; }
         _coverageBar.Show(warning ? MessageTone.Warning : MessageTone.Info, summary);
         ShowStage(ChooseStage);
         RefreshPrepared();
@@ -497,8 +666,8 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         if (Model is not { } model || !CanTransmit(model)) return ([], [], null, null, false);
         try
         {
-            var reply = AIWorkspaceService.RestoreNoteText(await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, KnowledgeConversation.MeaningRequest(question)),
-                () => !_disposed && Model?.Id == model.Id && CanTransmit(model), token, skipCopilotCheck: true));
+            var reply = model.TextPolicy.Restore(await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, KnowledgeConversation.MeaningRequest(question)),
+                () => !_disposed && Model?.Id == model.Id && CanTransmit(model), token));
             return (KnowledgeConversation.ReadMeaningTerms(reply), KnowledgeConversation.ReadSuggestions(reply), KnowledgeConversation.ReadMeaningQuery(reply), KnowledgeConversation.ReadMeaningClarification(reply), false);
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException or JsonException or UnauthorizedAccessException
@@ -515,8 +684,8 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         if (Model is not { } model || !CanTransmit(model)) return ([], [], false);
         try
         {
-            var reply = AIWorkspaceService.RestoreNoteText(await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, KnowledgeConversation.SelectionRequest(question, shortlist, Limits.Sources, Limits.SendCharacters)),
-                () => !_disposed && Model?.Id == model.Id && CanTransmit(model), token, skipCopilotCheck: true));
+            var reply = model.TextPolicy.Restore(await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, KnowledgeConversation.SelectionRequest(question, shortlist, Limits.Sources, Limits.SendCharacters)),
+                () => !_disposed && Model?.Id == model.Id && CanTransmit(model), token));
             var (chosen, also) = KnowledgeConversation.ReadSelection(reply, shortlist, Limits.Sources);
             return (chosen, also, false);
         }
@@ -578,7 +747,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
 
     private async Task<string?> PickNoteWithDialogAsync(WorkspaceSession root)
     {
-        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { CanOpen: true } storage) throw new InvalidOperationException("Choosing a file is not available in this window.");
+        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { CanOpen: true } storage) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.choosingAFileIsNotAvailableInThisWindow"));
         var files = await storage.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
         {
             Title = "Add a note", AllowMultiple = false,
@@ -591,7 +760,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     private async Task SendAsync(CancellationToken token)
     {
         if (_stage != ChooseStage || _request is not { } request || Scope is not { } root || Model is not { } model || !CanTransmit(model))
-            throw new InvalidOperationException("Tick at least one note, then press Get my answer.");
+            throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.tickAtLeastOneNoteThenPressGetMyAnswer"));
         _sending = true;
         var generation = _generation;
         var activity = _operationActivity;
@@ -599,7 +768,7 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         _answerSources = request.Sources;
         await CacheCurrentNotesAsync(root, request.Sources, token);
         token.ThrowIfCancellationRequested();
-        if (!ScopeCurrent(root) || generation != _generation || Model != model) throw new InvalidOperationException("This task changed. Review your notes again.");
+        if (!ScopeCurrent(root) || generation != _generation || Model != model) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisTaskChangedReviewYourNotesAgain"));
         // The current task holds an in-progress result, never a fabricated provider-history turn.
         var turn = new KnowledgeTurn(request.Question, new KnowledgeAnswer("Preparing your report.", "", [], false));
         _conversation.RestoreCurrent(root.Root, turn);
@@ -636,8 +805,8 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
         try
         {
             var reply = await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, KnowledgeConversation.SuggestionRequest(question)), () => !_disposed && Model?.Id == model.Id && CanTransmit(model),
-                token, skipCopilotCheck: true);
-            return KnowledgeConversation.ReadSuggestions(AIWorkspaceService.RestoreNoteText(reply));
+                token);
+            return KnowledgeConversation.ReadSuggestions(model.TextPolicy.Restore(reply));
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException or JsonException or UnauthorizedAccessException
             or System.ComponentModel.Win32Exception or AIServiceException)
@@ -677,8 +846,8 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     {
         try
         {
-            var reply = AIWorkspaceService.RestoreNoteText(await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, KnowledgeConversation.RecoveryRequest(question, reason)),
-                () => !_disposed && Model?.Id == model.Id && CanTransmit(model), token, skipCopilotCheck: true));
+            var reply = model.TextPolicy.Restore(await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, KnowledgeConversation.RecoveryRequest(question, reason)),
+                () => !_disposed && Model?.Id == model.Id && CanTransmit(model), token));
             return (KnowledgeConversation.ReadAdvice(reply), KnowledgeConversation.ReadSuggestions(reply));
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException or JsonException or UnauthorizedAccessException
@@ -692,20 +861,27 @@ internal sealed partial class KnowledgeAssistantPanel : Border, IDisposable
     private void UseSuggestion(string question)
     {
         if (_work is not null) return;
+        RevokeTaskConsent();
         _refreshing = true; _question.Text = question; _refreshing = false;
         _task = AnswerTask; _starterPrefix = ""; _vagueChecked = question;
         ClearAskSuggestions();
         ClearSelection();
         ShowStage(AskStage);
         _question.Focus();
+        QueueCheckpoint();
     }
 
     public void Dispose()
     {
         if (_disposed) return;
-        SaveCheckpoint(interrupted: _work is not null);
-        _disposed = true; _generation++; _work?.Cancel();
+        _checkpointDebounce.Stop();
+        _checkpointDebounce.Tick -= OnCheckpointDebounceTick;
+        _taskLoadCancellation?.Cancel();
+        if (!_checkpointPreparedForClose && !_taskLoadInProgress) SaveCheckpoint(interrupted: _work is not null);
+        _disposed = true; _generation++; _work?.Cancel(); ResetPrinterCheck();
+        RevokeTaskConsent();
         _shell.OpenWorkspaces.CollectionChanged -= OnWorkspacesChanged;
+        _shell.WorkspaceClosing -= BeforeWorkspaceClosingAsync;
         _ai.Reloaded -= OnConnectionsChanged;
         foreach (var root in _observed) { root.FilesChanged -= OnFilesChanged; root.GraphChanged -= OnSourcesChanged; root.ContentStatusChanged -= OnContentStatusChanged; }
         _observed.Clear(); _choices.Clear(); _request = null; _retainedDraft = null;

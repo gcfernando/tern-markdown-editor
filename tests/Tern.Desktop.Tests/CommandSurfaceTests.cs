@@ -79,6 +79,26 @@ public sealed class CommandSurfaceTests
     }
 
     [AvaloniaFact]
+    public async Task View_menu_radio_checks_follow_mode_changes_from_commands_and_toolbar()
+    {
+        using var f = new DesktopFixture();
+        f.Shell.NewDocument("A document");
+        var menu = f.Window.FindControl<Menu>("ApplicationMenu")!;
+        var ids = new[] { CommandIds.ViewSource, CommandIds.ViewSplit, CommandIds.ViewReading };
+        var entries = ids.Select(id => Entries(menu).Single(item => Equals(item.Tag, id))).ToArray();
+        Assert.All(entries, item => Assert.Equal(MenuItemToggleType.Radio, item.ToggleType));
+
+        foreach (var id in ids)
+        {
+            await f.Window.RunCommandAsync(id);
+            Assert.All(entries, item => Assert.Equal(Equals(item.Tag, id), item.IsChecked));
+        }
+
+        f.Window.FindControl<Button>("SourceButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.All(entries, item => Assert.Equal(Equals(item.Tag, CommandIds.ViewSource), item.IsChecked));
+    }
+
+    [AvaloniaFact]
     public async Task Recent_submenu_limits_groups_opens_files_and_keeps_clear_last()
     {
         using var f = new DesktopFixture();
@@ -166,13 +186,14 @@ public sealed class CommandSurfaceTests
         Dispatcher.UIThread.RunJobs(); f.Window.UpdateLayout();
         f.Window.Editor.Select(5, 5);
         Assert.True(f.Window.Editor.TextArea.Focus());
-        await f.Window.Clipboard!.SetTextAsync("replacement");
+        var clipboard = f.Window.Clipboard ?? throw new InvalidOperationException("Headless clipboard is unavailable.");
+        await clipboard.SetTextAsync("replacement");
         f.Shell.Registry.ClearBinding(id);
         Press();
         await Task.Delay(50); Dispatcher.UIThread.RunJobs();
         Assert.Equal("Keep these words", tab.CurrentText);
         Assert.Equal("these", f.Window.Editor.SelectedText);
-        Assert.Equal("replacement", await f.Window.Clipboard.TryGetTextAsync());
+        Assert.Equal("replacement", await clipboard.TryGetTextAsync());
         Assert.True(f.Shell.Registry.ResetBinding(id).Succeeded);
         Press();
         await Task.Delay(50); Dispatcher.UIThread.RunJobs();
@@ -183,7 +204,7 @@ public sealed class CommandSurfaceTests
             _ => "Keep these words"
         }, tab.CurrentText);
         if (id is CommandIds.Cut or CommandIds.Copy)
-            Assert.Equal("these", await f.Window.Clipboard.TryGetTextAsync());
+            Assert.Equal("these", await clipboard.TryGetTextAsync());
         if (id == CommandIds.SelectAll) Assert.Equal(tab.CurrentText, f.Window.Editor.SelectedText);
 
         void Press()
@@ -242,12 +263,14 @@ public sealed class CommandSurfaceTests
     }
 
     [AvaloniaFact]
-    public void Every_registry_command_has_an_application_menu_entry()
+    public void Menu_contains_every_registry_command_assigned_to_the_application_menu()
     {
         using var f = new DesktopFixture();
         var ids = Entries(f.Window.FindControl<Menu>("ApplicationMenu")!)
             .Select(item => item.Tag as string).ToHashSet(StringComparer.Ordinal);
-        Assert.All(f.Shell.Registry.Commands, command => Assert.Contains(command.Id, ids));
+        var commandsOutsideMenu = f.Shell.Registry.Commands.Select(command => command.Id)
+            .Where(id => !ids.Contains(id)).Order(StringComparer.Ordinal);
+        Assert.Equal([CommandIds.AIConnections, CommandIds.AskKnowledge, CommandIds.Welcome], commandsOutsideMenu);
     }
 
     [AvaloniaFact]

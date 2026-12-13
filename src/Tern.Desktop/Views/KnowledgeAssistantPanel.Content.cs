@@ -1,3 +1,4 @@
+using Tern.App.AI;
 using Avalonia.Controls;
 using Tern.App.Knowledge;
 using Tern.App;
@@ -49,13 +50,13 @@ internal sealed partial class KnowledgeAssistantPanel
             for (var index = 0; index < original.Length; index++)
             {
                 _reportOutputs[index].IsChecked = original[index].IsChecked;
-                _reportOutputs[index].IsEnabled = _work is null && (index != 3 || _printerName is not null);
+                _reportOutputs[index].IsEnabled = _work is null && (index != 3 || PrinterAvailable);
             }
         }
         finally { _syncingOutput = false; }
     }
 
-    private Control BuildReportOutputs()
+    private Avalonia.Controls.Primitives.UniformGrid BuildReportOutputs()
     {
         var original = new[] { _shareCopy, _sharePdf, _shareNote, _sharePrint };
         var labels = new[] { "Copy for email", "Save PDF", "Add to my note", "Print" };
@@ -72,10 +73,10 @@ internal sealed partial class KnowledgeAssistantPanel
         return new Avalonia.Controls.Primitives.UniformGrid { Columns = 2, Children = { _reportOutputs[0], _reportOutputs[1], _reportOutputs[2], _reportOutputs[3] } };
     }
 
-    private Dictionary<string, KnowledgeSourceState> CaptureSourceStates(WorkspaceSession root, IEnumerable<KnowledgeSource> sources) =>
+    private static Dictionary<string, KnowledgeSourceState> CaptureSourceStates(WorkspaceSession root, IEnumerable<KnowledgeSource> sources) =>
         sources.DistinctBy(source => source.Path, WorkspacePaths.Comparer).ToDictionary(source => source.Path, source => root.CaptureKnowledgeState(source.Path), WorkspacePaths.Comparer);
 
-    private static bool SameSourceStates(IReadOnlyDictionary<string, KnowledgeSourceState> first, IReadOnlyDictionary<string, KnowledgeSourceState> second) =>
+    private static bool SameSourceStates(Dictionary<string, KnowledgeSourceState> first, Dictionary<string, KnowledgeSourceState> second) =>
         first.Count == second.Count && first.All(item => second.TryGetValue(item.Key, out var value) && value == item.Value);
 
     private async Task CacheCurrentNotesAsync(WorkspaceSession root, IReadOnlyList<KnowledgeSource> sources, CancellationToken token)
@@ -84,7 +85,7 @@ internal sealed partial class KnowledgeAssistantPanel
         NoteReadCount++;
         var notes = await _retrieval.ReadForReportAsync(root, sources, Limits, token);
         var after = CaptureSourceStates(root, sources);
-        if (!SameSourceStates(before, after)) throw new InvalidOperationException("Your notes changed while being read. Refresh your notes.");
+        if (!SameSourceStates(before, after)) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.yourNotesChangedWhileBeingReadRefreshYourNotes"));
         var within = KnowledgeReader.Within(notes);
         _cachedNotes = within.Read.Select(note => new KnowledgeCachedNote(note.Source, note.Text)).ToArray();
         _cachedCoverage = new(_cachedNotes.Sum(note => note.Text.Length), within.Total, notes.Count, within.NotRead.ToArray());
@@ -124,20 +125,20 @@ internal sealed partial class KnowledgeAssistantPanel
     private async Task PublishCheckedContentAsync(KnowledgeReportDraft draft, ExploreReportCheckWitness witness, Func<bool> current, CancellationToken token)
     {
         if (witness.TaskId != _taskId || witness.PolicyVersion != KnowledgeCheckedContent.CheckPolicyVersion || witness.ReportKey != KnowledgeCheckedContent.ReportKey(draft.Report)
-            || witness.SourceKey != _contentSourceKey) throw new InvalidOperationException("Check this report before preparing its outputs.");
+            || witness.SourceKey != _contentSourceKey) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.checkThisReportBeforePreparingItsOutputs"));
         var content = KnowledgeCheckedContent.Create(draft.Report, CachedNotes, []);
         _status.Text = "Preparing your report for saving…";
         ContentRenderCount++;
         var pdf = await Task.Run(() => DecisionReportPdf.Export(content.Report, token), token);
         await ValidateTaskEvidenceAsync(token);
-        if (!current()) throw new InvalidOperationException("This task changed. Prepare the report again before sharing.");
+        if (!current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisTaskChangedPrepareTheReportAgainBeforeSharing"));
         _checkWitness = witness; _checkedContent = content; _cachedReportPdf = pdf;
     }
 
     private async Task PrepareCurrentContentAsync(CancellationToken token, bool allowInitialRevision = false)
     {
-        if (_draft is null || Model is not { } model || !CanTransmit(model) || _conversation.Turns.LastOrDefault() is not { } turn || Scope is not { } root)
-            throw new InvalidOperationException("Choose an available AI connection to check this report.");
+        if (_draft is null || Model is not { } model || !CanTransmit(model) || _conversation.LastTurn is not { } turn || Scope is not { } root)
+            throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.chooseAnAvailableAiConnectionToCheckThisReport"));
         CaptureReportEdits();
         var draft = _draft; var task = _taskId; var generation = _generation; var revision = _reportEditRevision;
         bool Current() => !_disposed && task == _taskId && generation == _generation && revision == _reportEditRevision && ScopeCurrent(root)
@@ -154,13 +155,13 @@ internal sealed partial class KnowledgeAssistantPanel
             async Task<string> Ask(AIRequest request, CancellationToken stepToken)
             {
                 await ValidateTaskEvidenceAsync(stepToken);
-                if (!Current()) throw new InvalidOperationException("This task changed. Your question is kept.");
+                if (!Current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisTaskChangedYourQuestionIsKept"));
                 var prepared = _ai.PrepareNoteText(model.Id, request);
                 if (_ai.WritingValidationError(model.Id, prepared) is { } error) throw new InvalidOperationException(error);
-                var response = await _ai.SendWritingAsync(model.Id, prepared, Current, stepToken, skipCopilotCheck: true);
+                var response = await _ai.SendWritingAsync(model.Id, prepared, Current, stepToken);
                 await ValidateTaskEvidenceAsync(stepToken);
-                if (!Current()) throw new InvalidOperationException("This task changed. Your question is kept.");
-                return AIWorkspaceService.RestoreNoteText(response);
+                if (!Current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisTaskChangedYourQuestionIsKept"));
+                return model.TextPolicy.Restore(response);
             }
             _status.Text = "Improving the answer before it is ready…";
             KnowledgeReportDraft candidate;
@@ -170,12 +171,12 @@ internal sealed partial class KnowledgeAssistantPanel
                 var revised = await KnowledgeReportRevision.WriteAsync(draft.Report, issues, CachedNotes, NewReader(model, Current), token);
                 completeMaterial = revised.Material;
                 candidate = await KnowledgeReportSections.ReadAsync(revised.Reply, turn.Question, completeMaterial, CachedNotes, draft.Report.PreparedBy,
-                    DateTimeOffset.Now, _ai.SendCharactersFor(model.Id), Ask, token);
+                    DateTimeOffset.Now, _ai.SendCharactersFor(model.Id), Ask, token, _ai.RequestGate(model.Id));
             }
             catch (AIReplyIncompleteException)
             {
                 candidate = await KnowledgeReportSections.CompleteAsync(turn.Question, completeMaterial, CachedNotes, draft.Report.PreparedBy,
-                    DateTimeOffset.Now, _ai.SendCharactersFor(model.Id), Ask, token);
+                    DateTimeOffset.Now, _ai.SendCharactersFor(model.Id), Ask, token, _ai.RequestGate(model.Id));
             }
             candidate = candidate with { Report = candidate.Report with { Coverage = _reportCoverage } };
             if (KnowledgeCheckedContent.ReportKey(candidate.Report) != KnowledgeCheckedContent.ReportKey(draft.Report))
@@ -186,7 +187,7 @@ internal sealed partial class KnowledgeAssistantPanel
             }
         }
         await ValidateTaskEvidenceAsync(token);
-        if (!Current()) throw new InvalidOperationException("The report changed. Your edits are kept.");
+        if (!Current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.theReportChangedYourEditsAreKept"));
         if (issues.Count > 0) { SetReportIssues(draft.Report, issues); _status.Text = "Some statements need checking. Your report is kept."; return; }
         await PublishCheckedContentAsync(draft, witness!, Current, token);
         _reportIssues = []; _reportIssuesKey = null; _reportCheckedKey = ReportCheckKey(draft.Report, model);
@@ -203,24 +204,40 @@ internal sealed partial class KnowledgeAssistantPanel
     private async Task PreviewReportAsync()
     {
         if (_draft is null || _work is not null || TopLevel.GetTopLevel(this) is not Window owner) return;
-        var task = _taskId; var revision = _reportEditRevision; var text = CurrentReportMarkdown;
+        var task = _taskId; var revision = _reportEditRevision;
         _reportPreview.IsEnabled = false;
         try
         {
-            var document = await Task.Run(() => PreviewBuilder.Build(text, new PreviewOptions
-            {
-                MaxSourceLength = Math.Max(1, text.Length), MaxNodes = (int)Math.Min(int.MaxValue, Math.Max(250_000L, text.Length * 2L)),
-                MaxBuildTime = TimeSpan.FromSeconds(15), Resolver = new() { AllowDataImages = false, ImageExtensions = new HashSet<string>() },
-            }));
-            if (_disposed || task != _taskId || revision != _reportEditRevision) return;
-            var view = new Tern.PreviewView.PreviewView { Document = document, UseFullWidth = true };
+            var kind = CurrentTemplateKind;
+            var template = SelectedTemplate();
+            var content = ContentReady ? _checkedContent : null;
+            var text = content is not null && template is not null
+                ? await Task.Run(() => ReportTemplates.Render(template, content)) : CurrentReportMarkdown;
+            if (_disposed || task != _taskId || revision != _reportEditRevision || !TemplateStillCurrent(kind, template)) return;
             var window = new Window();
             DialogParts.Setup(window, "Report preview", 880, 760, DialogGuidance.Connections, guidance: false);
             var close = new Button { Content = "Close" }; close.Click += (_, _) => window.Close();
-            var note = GuideParts.Caption(document.Truncated ? "This preview is shortened to keep Tern responsive. The saved PDF contains the full report." : "Read the full report before sharing it.");
+            Control view;
+            var note = GuideParts.Caption(content is null
+                ? "This report has not passed its current check. Check it before sharing; template preview is available afterward."
+                : template is null ? "Read the full report before sharing it." : "Review the full output. Text added by your template was not checked against the notes.");
+            if (content is not null && template is not null && kind == ReportTemplateKind.Email)
+                view = new TextBox { Text = text, IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+            else
+            {
+                var document = await Task.Run(() => PreviewBuilder.Build(text, new PreviewOptions
+                {
+                    MaxSourceLength = Math.Max(1, text.Length), MaxNodes = (int)Math.Min(int.MaxValue, Math.Max(250_000L, text.Length * 2L)),
+                    MaxBuildTime = TimeSpan.FromSeconds(15), Resolver = new() { AllowDataImages = false, ImageExtensions = new HashSet<string>() },
+                }));
+                if (_disposed || task != _taskId || revision != _reportEditRevision || !TemplateStillCurrent(kind, template)) return;
+                view = new Tern.PreviewView.PreviewView { Document = document, UseFullWidth = true };
+                if (document.Truncated) note.Text = "This preview is shortened to keep Tern responsive. Review the complete output before sharing.";
+            }
             window.Content = GuideParts.Frame(GuideParts.Vertical(GuideParts.Title("Report preview"), note), view, GuideParts.Actions(close));
             await window.ShowDialog(owner);
         }
+        catch (InvalidOperationException ex) { if (!_disposed) _status.Text = ex.Message; }
         finally { if (!_disposed) _reportPreview.IsEnabled = _draft is not null && _work is null; }
     }
 }

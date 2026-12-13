@@ -15,6 +15,7 @@ namespace Tern.Desktop.Tests;
 
 public sealed partial class AIWritingWorkflowTests
 {
+
     [AvaloniaTheory]
     [InlineData(ThemeChoice.Paper, false)]
     [InlineData(ThemeChoice.Midnight, true)]
@@ -40,7 +41,7 @@ public sealed partial class AIWritingWorkflowTests
         var window = Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>());
         Pump(window);
         var panel = window.Assistant;
-        Assert.True(window.CanResize && !window.CanMaximize);
+        Assert.True(window.CanResize && window.CanMaximize);
         Assert.False(f.Window.IsOverlayOpen);
         Assert.Equal(0, f.Window.Body.RowDefinitions[1].ActualHeight);
         var question = Find<TextBox>(panel, "Your question");
@@ -86,6 +87,7 @@ public sealed partial class AIWritingWorkflowTests
         Assert.Empty(question.Text ?? "");
         Assert.Equal(2, calls); // One report and its whole-content check; no separate answer generation.
         window.Close();
+        await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
         Assert.Empty(KnowledgePanels(f.Window));
         f.Window.ShowKnowledgeAssistant(); Pump(f.Window);
         var reopened = Assert.Single(KnowledgePanels(f.Window));
@@ -135,15 +137,21 @@ public sealed partial class AIWritingWorkflowTests
     }
 
     [AvaloniaFact]
-    public void Knowledge_entry_uses_the_effective_registered_shortcut()
+    public async Task Knowledge_entry_uses_the_effective_registered_shortcut()
     {
         using var f = Fixture((_, _) => Task.FromResult(Models()));
         f.Shell.NewDocument("A draft");
         void Press(Key key) => f.Window.RaiseEvent(new KeyEventArgs
         { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = KeyModifiers.Control | KeyModifiers.Alt });
+        Assert.Null(f.Shell.Registry.GetGesture(CommandIds.AskKnowledge));
+        Press(Key.F2); Pump(f.Window);
+        Assert.Empty(KnowledgePanels(f.Window));
+        Assert.True(f.Shell.Registry.SetBinding(CommandIds.AskKnowledge, "Ctrl+Alt+F2").Succeeded);
+        f.Window.ApplySettings();
         Press(Key.F2); Pump(f.Window);
         var panel = Assert.Single(KnowledgePanels(f.Window));
         Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>()).Close();
+        await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
         Assert.True(f.Shell.Registry.SetBinding(CommandIds.AskKnowledge, "Ctrl+Alt+F3").Succeeded);
         f.Window.ApplySettings();
         Press(Key.F2); Pump(f.Window);
@@ -245,7 +253,104 @@ public sealed partial class AIWritingWorkflowTests
         Assert.Equal(0, calls);
         f.Shell.Settings.KnowledgeAssistantEnabled = false;
         f.Window.ApplySettings();
+        await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
         Assert.Empty(KnowledgePanels(f.Window));
+    }
+
+    [AvaloniaFact]
+    public async Task Disabling_knowledge_blocks_actions_even_when_an_unsaved_question_prevents_closing()
+    {
+        var calls = 0;
+        using var f = Fixture((_, _) => { calls++; return Task.FromResult(Reply("Never sent")); });
+        f.Window.ShowKnowledgeAssistant(); Pump(f.Window);
+        var window = Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>());
+        var panel = window.Assistant;
+        var question = Find<TextBox>(panel, "Your question");
+        try
+        {
+            question.Text = "Keep this private question";
+            f.Shell.Settings.KnowledgeAssistantEnabled = false;
+            f.Window.ApplySettings();
+            Pump(f.Window);
+            Assert.Same(window, Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>()));
+            Assert.Equal("Keep this private question", question.Text);
+            var find = Find<Button>(panel, "Find my notes");
+            Assert.False(find.IsEnabled);
+            Assert.Contains("disabled", Find<TextBlock>(panel, "Help for your question").Text, StringComparison.OrdinalIgnoreCase);
+            Click(find);
+            Pump(f.Window);
+            Assert.Equal(0, calls);
+        }
+        finally
+        {
+            question.Text = "";
+            window.Close();
+            await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Disabling_knowledge_is_rechecked_before_a_previously_enabled_send()
+    {
+        var calls = 0;
+        using var f = Fixture((_, _) => { calls++; return Task.FromResult(Reply("Never sent")); });
+        var path = await f.WriteAsync("notes/launch.md", "# Launch\nLaunch facts.");
+        Assert.True(await f.Shell.PromoteFolderAsync(Path.GetDirectoryName(path)!));
+        f.Window.ShowKnowledgeAssistant(); Pump(f.Window);
+        var panel = Assert.Single(KnowledgePanels(f.Window));
+        Find<TextBox>(panel, "Your question").Text = "Launch";
+        Click(Find<Button>(panel, "Find my notes"));
+        await Until(() => Find<Button>(panel, "Get my answer").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+        f.Shell.Settings.KnowledgeAllowRemote = true;
+        panel.RefreshSettings();
+        var send = Find<Button>(panel, "Get my answer");
+        Assert.True(send.IsEnabled);
+
+        f.Shell.Settings.KnowledgeAssistantEnabled = false;
+        Click(send);
+        await Until(() => !Find<Button>(panel, "Cancel").IsEnabled);
+        Assert.Equal(0, calls);
+        Assert.False(send.IsEnabled);
+    }
+
+    [AvaloniaFact]
+    public async Task Changed_workspace_policy_requires_review_before_sending_selected_notes()
+    {
+        var calls = 0;
+        using var f = Fixture(async (request, token) =>
+        {
+            calls++;
+            return await AnswerOrReport(request, """{"answer":"Unexpected","sources":[]}""", token);
+        });
+        var path = await f.WriteAsync("notes/launch.md", "# Launch\nLaunch facts.");
+        Assert.True(await f.Shell.PromoteFolderAsync(Path.GetDirectoryName(path)!));
+        var workspace = Assert.Single(f.Shell.OpenWorkspaces);
+        f.Shell.Settings.KnowledgeAllowRemote = true;
+        f.Window.ShowKnowledgeAssistant();
+        Pump(f.Window);
+        var panel = Assert.Single(KnowledgePanels(f.Window));
+        Find<TextBox>(panel, "Your question").Text = "Launch";
+        Click(Find<Button>(panel, "Find my notes"));
+        await Until(() => Find<Button>(panel, "Get my answer").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+        Assert.Equal(0, calls);
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        workspace.PolicyWatcherForTests!.Stop();
+        workspace.PolicyScanCompletedHook = (_, token) => release.Task.WaitAsync(token);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(workspace.Root, ".ternignore"), "unrelated.md\n", TestContext.Current.CancellationToken);
+            Click(Find<Button>(panel, "Get my answer"));
+            await Until(() => !Find<Button>(panel, "Cancel").IsEnabled
+                && Find<TextBlock>(panel, "Explore status").Text?.Contains("exclusions", StringComparison.OrdinalIgnoreCase) == true);
+            Assert.Equal(0, calls);
+            Assert.False(Find<Button>(panel, "Share this answer").IsVisible);
+        }
+        finally
+        {
+            release.TrySetResult();
+            workspace.PolicyScanCompletedHook = null;
+        }
     }
 
     [AvaloniaTheory]
@@ -284,6 +389,7 @@ public sealed partial class AIWritingWorkflowTests
         Assert.Equal(editorHeight, f.Window.Editor.TextArea.TextView.Bounds.Height);
         Assert.True(AutomationProperties.GetLiveSetting(Find<TextBlock>(panel, "Explore status")) == AutomationLiveSetting.Polite);
         Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>()).Close();
+        await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
         Assert.Empty(KnowledgePanels(f.Window));
         Assert.True(f.Window.Editor.TextArea.IsKeyboardFocusWithin);
     }
@@ -293,7 +399,7 @@ public sealed partial class AIWritingWorkflowTests
     [InlineData(true)]
     public async Task Knowledge_review_rejects_target_or_source_changes_before_the_debounced_graph_update(bool changeSource)
     {
-        using var f = Fixture((request, token) => AnswerOrReport(request, token, """{"answer":"Launch facts [1].","sources":[{"id":1,"reason":"Excerpt"}]}"""));
+        using var f = Fixture((request, token) => AnswerOrReport(request, """{"answer":"Launch facts [1].","sources":[{"id":1,"reason":"Excerpt"}]}""", token));
         var path = await f.WriteAsync("notes/launch.md", "# Launch\nLaunch facts.");
         Assert.True(await f.Shell.PromoteFolderAsync(Path.GetDirectoryName(path)!));
         var tab = f.Shell.NewDocument("Keep this draft");
@@ -365,6 +471,84 @@ public sealed partial class AIWritingWorkflowTests
         Assert.Equal("Keep my unsaved draft", tab.CurrentText);
     }
 
+    [AvaloniaTheory]
+    [InlineData("complete")]
+    [InlineData("interrupted")]
+    [InlineData("cancel")]
+    public async Task Explore_streamed_report_is_unchecked_until_completion_and_never_replays_uncertain_delivery(string outcome)
+    {
+        const string first = "{\"title\":\"Launch report\",\"hasDecision\":false,\"headline\":\"Provisional launch facts\",";
+        const string last = "\"recommendation\":\"Review the documented launch facts.\",\"findings\":[{\"title\":\"Launch facts\",\"kind\":\"Fact\",\"detail\":\"The note records launch facts for review.\",\"evidenceIds\":[1]}],\"evidence\":[{\"id\":1,\"sourceId\":1,\"fact\":\"The note records launch facts.\",\"quote\":\"Launch facts.\"}]}";
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkReply = new TaskCompletionSource<System.Net.Http.HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reportCalls = 0;
+        var checkCalls = 0;
+        using var f = Fixture(async (request, token) =>
+        {
+            var text = SentText(await request.Content!.ReadAsStringAsync(token));
+            if (HasPurpose(text, Tern.App.AIPurpose.ReportCheck))
+            {
+                checkCalls++;
+                checkStarted.TrySetResult();
+                return await checkReply.Task.WaitAsync(token);
+            }
+            if (HasPurpose(text, Tern.App.AIPurpose.Report))
+            {
+                reportCalls++;
+                return StreamReply(ChatDelta(first), outcome == "interrupted" ? "" : ChatDelta(last, "stop") + "data: [DONE]\n\n", release.Task);
+            }
+            return Reply("{}");
+        }, seeSearchHelp: true);
+        var path = await f.WriteAsync("notes/launch.md", "# Launch\nLaunch facts.");
+        Assert.True(await f.Shell.PromoteFolderAsync(Path.GetDirectoryName(path)!));
+        var tab = f.Shell.NewDocument("Keep the unsaved draft");
+        f.Shell.Settings.KnowledgeAllowRemote = true;
+        f.Window.ShowKnowledgeAssistant();
+        Pump(f.Window);
+        var panel = Assert.Single(KnowledgePanels(f.Window));
+        try
+        {
+            Find<TextBox>(panel, "Your question").Text = "What does the launch require?";
+            Click(Find<Button>(panel, "Find my notes"));
+            await Until(() => Find<Button>(panel, "Get my answer").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+            Click(Find<Button>(panel, "Get my answer"));
+            var preview = Find<TextBlock>(panel, "Incomplete report preview");
+            await Until(() => preview.IsEffectivelyVisible);
+            Assert.Equal("Provisional launch facts", preview.Text);
+            Assert.Contains(panel.GetVisualDescendants().OfType<TextBlock>(), text =>
+                text.IsEffectivelyVisible && text.Text?.Contains("incomplete and unchecked", StringComparison.OrdinalIgnoreCase) == true);
+            Assert.False(Find<Button>(panel, "Share this answer").IsEffectivelyVisible);
+            Assert.Equal("Keep the unsaved draft", tab.CurrentText);
+
+            if (outcome == "cancel") Click(Find<Button>(panel, "Cancel"));
+            release.TrySetResult();
+            if (outcome == "complete")
+            {
+                await checkStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                Assert.False(preview.IsEffectivelyVisible);
+                Assert.False(Find<Button>(panel, "Share this answer").IsEffectivelyVisible);
+                checkReply.SetResult(Reply("""{"unsupported":[]}"""));
+                await Until(() => Find<Button>(panel, "Share this answer").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+                Assert.Equal(1, checkCalls);
+            }
+            else
+            {
+                await Until(() => !Find<Button>(panel, "Cancel").IsEnabled);
+                Assert.False(Find<Button>(panel, "Share this answer").IsEffectivelyVisible);
+                Assert.Equal(0, checkCalls);
+            }
+            Assert.False(preview.IsEffectivelyVisible);
+            Assert.Equal("Keep the unsaved draft", tab.CurrentText);
+            Assert.Equal(1, reportCalls);
+        }
+        finally
+        {
+            release.TrySetResult();
+            checkReply.TrySetCanceled();
+        }
+    }
+
     [AvaloniaFact]
     public async Task Each_question_starts_fresh_and_a_report_is_added_to_a_note_only_after_review_and_can_be_undone()
     {
@@ -383,7 +567,7 @@ public sealed partial class AIWritingWorkflowTests
                     title = "Launch report", hasDecision = false, headline = "What do the launch notes say?",
                     recommendation = body.Contains("Explain Launch", StringComparison.Ordinal)
                         ? "Review these launch facts and risks in the first discussion." : "Review the documented launch facts.",
-                    findings = new[] { new { title = "Launch facts", kind = "Fact", detail = "The note records launch facts and risks for review.", evidenceIds = new[] { 1 } } },
+                    findings = new[] { new { title = "Launch facts", kind = "Fact", detail = "The note records launch facts and risks for review.", evidenceIds = EvidenceIds } },
                     evidence = new[] { new { id = 1, sourceId = 1, fact = "The note records launch facts and risks.", quote = "Launch facts and risks." } },
                 }));
             }

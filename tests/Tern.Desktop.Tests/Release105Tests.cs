@@ -20,6 +20,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class Release105Tests
 {
+    private static readonly int[] SelectedPages = [1, 2, 3, 5];
+
     [AvaloniaFact]
     public async Task Print_preview_opens_on_All_without_a_focus_ring_and_enables_ranges_only_for_Pages()
     {
@@ -210,6 +212,27 @@ public sealed class Release105Tests
         Assert.DoesNotContain("owner: Team", tab.CurrentText);
     }
 
+    [AvaloniaTheory]
+    [InlineData(true, "Save (Ctrl+Alt+F12) writes it to disk.")]
+    [InlineData(false, "Choose File → Save to write it to disk.")]
+    public async Task Metadata_dialog_uses_the_current_save_binding(bool assigned, string expected)
+    {
+        using var f = new DesktopFixture();
+        await f.Shell.OpenFileAsync(await f.WriteAsync("metadata.md", "# Keep\n"));
+        if (assigned) Assert.True(f.Shell.Registry.SetBinding(CommandIds.Save, "Ctrl+Alt+F12").Succeeded);
+        else f.Shell.Registry.ClearBinding(CommandIds.Save);
+        f.Window.EditTagsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (var attempt = 0; attempt < 100 && !f.Window.OwnedWindows.Any(window => window.Title == "Edit tags"); attempt++)
+        { await Task.Delay(10); Pump(f.Window); }
+        var dialog = Assert.Single(f.Window.OwnedWindows, window => window.Title == "Edit tags");
+        try
+        {
+            Assert.Contains(dialog.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.Text?.Contains(expected, StringComparison.Ordinal) == true);
+        }
+        finally { dialog.Close(); }
+    }
+
     [AvaloniaFact]
     public void Installed_105_tutorial_displays_a_local_screenshot_without_a_connection()
     {
@@ -217,9 +240,11 @@ public sealed class Release105Tests
         var guide = new HelpWindow(f.Shell.Registry, "tutorial.1.0.5.0"); guide.Show(f.Window); Pump(guide);
         try
         {
-            var screenshot = guide.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Screenshot · Tern 1.0.5"));
+            var screenshot = guide.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Screenshot · Tern " + ProductVersion.Current));
             Assert.True(screenshot.IsVisible); screenshot.IsExpanded = true; Pump(guide);
-            Assert.NotNull(Assert.IsType<Image>(screenshot.Content).Source);
+            var image = Assert.IsType<Image>(screenshot.Content);
+            Assert.NotNull(image.Source);
+            Assert.Equal("Tern " + ProductVersion.Current + " workflow screenshot: starter templates", AutomationProperties.GetName(image));
             Capture(guide, "installed-illustrated-guide");
         }
         finally { guide.Close(); }
@@ -269,6 +294,11 @@ public sealed class Release105Tests
             var original = Path.Combine(f.Docs, "all.pdf"); Assert.True(await window.OpenPrintablePdfAsync(original));
             using var all = await WindowsPdfPreview.LoadAsync(await File.ReadAllBytesAsync(original));
             var pageImage = Assert.Single(window.GetVisualDescendants().OfType<Image>());
+            var zoom = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
+                control => AutomationProperties.GetName(control) == "Print preview zoom");
+            Assert.Equal("Fit page", zoom.SelectedItem);
+            zoom.SelectedItem = "100%";
+            Pump(window);
             Assert.InRange(Math.Abs(pageImage.Width - all.PageSize(1).Width), 0, .1);
             await window.ShowPageAsync(2);
             window.GetVisualDescendants().OfType<RadioButton>().Single(b => Equals(b.Content, "Current page")).IsChecked = true;
@@ -281,7 +311,7 @@ public sealed class Release105Tests
             var subset = Path.Combine(f.Docs, "subset.pdf"); Assert.True(await window.OpenPrintablePdfAsync(subset));
             using var selected = await WindowsPdfPreview.LoadAsync(await File.ReadAllBytesAsync(subset));
             Assert.Equal(4, selected.PageCount);
-            for (var i = 0; i < 4; i++) Assert.Equal(await all.RenderAsync(new[] { 1, 2, 3, 5 }[i], 800), await selected.RenderAsync(i + 1, 800));
+            for (var i = 0; i < 4; i++) Assert.Equal(await all.RenderAsync(SelectedPages[i], 800), await selected.RenderAsync(i + 1, 800));
             window.PageRanges.Text = "0, 99999"; Pump(window);
             Assert.False(await window.OpenPrintablePdfAsync(Path.Combine(f.Docs, "invalid.pdf")));
             Assert.False(File.Exists(Path.Combine(f.Docs, "invalid.pdf")));
@@ -322,7 +352,30 @@ public sealed class Release105Tests
         Assert.Equal("changed by another writer", await File.ReadAllTextAsync(recycle.Moved!));
     }
 
-    private sealed class ImageRecycle(string directory) : Tern.App.Shell.ILocalFileDeletion
+    [AvaloniaFact]
+    public async Task Image_replacement_does_not_edit_a_note_that_changes_during_recycling()
+    {
+        using var f = new DesktopFixture();
+        var tab = (await f.Shell.OpenFileAsync(await f.WriteAsync("note.md", "Keep")))!;
+        using var pixels = new SkiaSharp.SKBitmap(2, 2);
+        pixels.Erase(SkiaSharp.SKColors.Red);
+        using var image = SkiaSharp.SKImage.FromBitmap(pixels);
+        using var encoded = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+        var target = Path.Combine(f.Docs, "existing.png");
+        await File.WriteAllTextAsync(target, "old image");
+        var recycle = new ImageRecycle(Path.Combine(f.Docs, "image-recycle"),
+            () => tab.ApplyEdits([Tern.Domain.Text.TextEdit.Insert(0, "New ")]));
+        var error = await Assert.ThrowsAsync<IOException>(() => ImageAttachmentImporter.InsertAsync(
+            tab, encoded.ToArray(), f.Docs, "existing.png", 0, tab.Session.Revision,
+            confirmReplace: _ => Task.FromResult(true), recycleBin: recycle));
+        Assert.Contains("Recycle Bin", error.Message);
+        Assert.Equal("New Keep", tab.CurrentText);
+        Assert.False(File.Exists(target));
+        Assert.Equal("old image", await File.ReadAllTextAsync(recycle.Moved!));
+        Assert.Empty(Directory.GetFiles(f.Docs, ".tern-image-*.tmp"));
+    }
+
+    private sealed class ImageRecycle(string directory, Action? afterMove = null) : Tern.App.Shell.ILocalFileDeletion
     {
         public string? Moved { get; private set; }
         public Task MoveToRecycleBinAsync(string path)
@@ -330,6 +383,7 @@ public sealed class Release105Tests
             Directory.CreateDirectory(directory);
             Moved = Path.Combine(directory, Path.GetFileName(path));
             File.Move(path, Moved);
+            afterMove?.Invoke();
             return Task.CompletedTask;
         }
     }
@@ -351,7 +405,7 @@ public sealed class Release105Tests
         f.Shell.NewDocument(); f.Window.ShowFirstUse(); Pump(f.Window);
         var dismiss = f.Window.EmptyText.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Hide Quick Start tips"));
         dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump(f.Window);
-        Assert.True(new SettingsStore(f.Shell.Paths.SettingsDirectory).Load().OnboardingDismissed);
+        Assert.True((await f.WaitForSettingsAsync(settings => settings.OnboardingDismissed)).OnboardingDismissed);
         await f.Window.RunCommandAsync(CommandIds.Welcome); Pump(f.Window);
         Assert.True(new SettingsStore(f.Shell.Paths.SettingsDirectory).Load().OnboardingDismissed);
         var overlay = f.Window.OverlayLayer;
@@ -490,6 +544,6 @@ public sealed class Release105Tests
     {
         Pump(w); var folder = Path.Combine(Screenshots.Folder, "v1.0.5"); Directory.CreateDirectory(folder);
         using var image = w.CaptureRenderedFrame(); Assert.NotNull(image);
-        using var output = File.Create(Path.Combine(folder, name + ".png")); image.Save(output);
+        using var output = File.Create(Path.Combine(folder, name + ".png")); image.Save(output, new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
     }
 }

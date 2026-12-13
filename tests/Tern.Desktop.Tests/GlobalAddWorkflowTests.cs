@@ -25,7 +25,7 @@ public sealed class GlobalAddWorkflowTests
         await OpenRootsAsync(fixture, workspaceCount);
         var selected = fixture.Shell.Workspace;
         ClickAdd(fixture, CommandIds.NewFile);
-        await UntilAsync(fixture, () => fixture.Shell.Tabs.Count == 1 && !fixture.Window.OwnedWindows.Any());
+        await UntilAsync(fixture, () => fixture.Shell.Tabs.Count == 1 && fixture.Window.OwnedWindows.Count == 0);
         var draft = Assert.Single(fixture.Shell.Tabs);
         Assert.True(draft.IsStandaloneDraft);
         Assert.Null(draft.FilePath);
@@ -69,7 +69,7 @@ public sealed class GlobalAddWorkflowTests
         Assert.True(FindButton(create, "Create").IsEnabled);
         ClickButton(create, "Create");
         var expected = Path.Combine(intended.Root, "chosen-target.md");
-        await UntilAsync(fixture, () => !fixture.Window.OwnedWindows.Any() && fixture.Shell.ActiveTab?.FilePath is { } path && WorkspacePaths.PathsEqual(path, expected));
+        await UntilAsync(fixture, () => fixture.Window.OwnedWindows.Count == 0 && fixture.Shell.ActiveTab?.FilePath is { } path && WorkspacePaths.PathsEqual(path, expected));
         Assert.True(File.Exists(expected));
         foreach (var root in roots.Where(root => !ReferenceEquals(root, intended))) Assert.False(File.Exists(Path.Combine(root.Root, "chosen-target.md")));
         Assert.Empty(fixture.Window.OwnedWindows);
@@ -126,7 +126,7 @@ public sealed class GlobalAddWorkflowTests
         {
             ClickAdd(fixture, CommandIds.NewFolder);
             await ChooseAsync(fixture, "Cancel destination choice");
-            await UntilAsync(fixture, () => !fixture.Window.OwnedWindows.Any());
+            await UntilAsync(fixture, () => fixture.Window.OwnedWindows.Count == 0);
             Assert.Empty(fixture.Shell.Tabs);
         }
         ClickAdd(fixture, CommandIds.NewFolder);
@@ -134,7 +134,7 @@ public sealed class GlobalAddWorkflowTests
         var create = await CreateDialogAsync(fixture);
         Input(create, "Folder name").Text = "Must not exist";
         ClickButton(create, "Cancel");
-        await UntilAsync(fixture, () => !fixture.Window.OwnedWindows.Any());
+        await UntilAsync(fixture, () => fixture.Window.OwnedWindows.Count == 0);
         Assert.Equal(entries, Directory.EnumerateFileSystemEntries(fixture.Docs, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray());
         Assert.Empty(fixture.Shell.Tabs);
         Assert.Same(selected, fixture.Shell.Workspace);
@@ -195,7 +195,7 @@ public sealed class GlobalAddWorkflowTests
         Assert.Single(fixture.Window.OwnedWindows);
         Assert.False(File.Exists(Path.Combine(roots[0].Root, "not-outside.md")));
         ClickButton(create, "Cancel");
-        await UntilAsync(fixture, () => !fixture.Window.OwnedWindows.Any());
+        await UntilAsync(fixture, () => fixture.Window.OwnedWindows.Count == 0);
         Assert.Empty(fixture.Shell.Tabs);
     }
 
@@ -240,7 +240,7 @@ public sealed class GlobalAddWorkflowTests
     }
 
     private static async Task<Window> OneDialogAsync(DesktopFixture fixture)
-    { await UntilAsync(fixture, () => fixture.Window.OwnedWindows.Any()); return Assert.Single(fixture.Window.OwnedWindows); }
+    { await UntilAsync(fixture, () => fixture.Window.OwnedWindows.Count > 0); return Assert.Single(fixture.Window.OwnedWindows); }
 
     private static TextBox Input(Window dialog, string name) => Assert.Single(dialog.GetVisualDescendants().OfType<TextBox>(), box => AutomationProperties.GetName(box) == name);
     private static Button FindButton(Window dialog, string name) => Assert.Single(dialog.GetVisualDescendants().OfType<Button>(), button => AutomationProperties.GetName(button) == name || Equals(button.Content, name));

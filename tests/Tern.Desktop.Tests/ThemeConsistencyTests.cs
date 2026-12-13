@@ -19,6 +19,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class ThemeConsistencyTests
 {
+    public static TheoryData<ThemeChoice> AllThemes() => new(Enum.GetValues<ThemeChoice>());
+
     [AvaloniaFact]
     public void System_contrast_palette_overrides_user_theme_and_restores_it_without_changing_Windows()
     {
@@ -46,8 +48,7 @@ public sealed class ThemeConsistencyTests
     }
 
     [AvaloniaTheory]
-    [InlineData(ThemeChoice.Paper)]
-    [InlineData(ThemeChoice.Midnight)]
+    [MemberData(nameof(AllThemes))]
     public void Referenced_XAML_and_theme_color_resources_resolve_in_both_themes(ThemeChoice theme)
     {
         using var f = new DesktopFixture();
@@ -141,6 +142,20 @@ public sealed class ThemeConsistencyTests
             Assert.IsAssignableFrom<IBrush>(ResourceBrush(f.Window, key));
     }
 
+    [Theory]
+    [MemberData(nameof(AllThemes))]
+    public void Search_and_git_colors_remain_readable_across_themes(ThemeChoice theme)
+    {
+        var resources = ThemeManager.PaletteFor(theme, ThemeManager.VariantFor(theme) == ThemeVariant.Dark);
+        foreach (var marker in new[] { ThemeManager.GitAdded, ThemeManager.GitModified, ThemeManager.GitDeleted })
+            foreach (var background in new[] { ThemeManager.Panel, ThemeManager.Surface, ThemeManager.Hover })
+                Assert.True(Contrast(ColorOf(resources, marker), ColorOf(resources, background)) >= 3,
+                    $"{theme} {marker} on {background} must reach 3:1.");
+        Assert.True(Contrast(ColorOf(resources, ThemeManager.FindMatchForeground), ColorOf(resources, ThemeManager.FindMatch)) >= 4.5);
+        foreach (var background in new[] { ThemeManager.DiffAddedBackground, ThemeManager.DiffDeletedBackground })
+            Assert.True(Contrast(ColorOf(resources, ThemeManager.Text), ColorOf(resources, background)) >= 4.5);
+    }
+
     [AvaloniaFact]
     public void Open_dialog_text_and_line_heights_rescale_live_without_changing_document_fonts()
     {
@@ -185,9 +200,9 @@ public sealed class ThemeConsistencyTests
             about.Show(f.Window); settings.Show(f.Window); Pump(settings);
             var body = Assert.Single(about.GetVisualDescendants().OfType<TextBlock>(),
                 text => text.Text?.StartsWith("Write and read Markdown files", StringComparison.Ordinal) == true);
-            var scale = Assert.Single(settings.GetVisualDescendants().OfType<NumericUpDown>(),
+            var scale = Assert.Single(settings.GetVisualDescendants().OfType<ComboBox>(),
                 control => AutomationProperties.GetName(control) == "Interface text scale");
-            scale.Value = 1.5m; Pump(settings);
+            scale.SelectedItem = 1.5; Pump(settings);
             Assert.Equal(14, body.FontSize);
             Assert.Equal(1, f.Shell.Settings.UiScale);
             Assert.Single(settings.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Apply"))
@@ -195,7 +210,7 @@ public sealed class ThemeConsistencyTests
             Pump(settings); Pump(about);
             Assert.Equal(21, body.FontSize);
             Assert.Equal(1.5, f.Shell.Settings.UiScale);
-            Assert.True(settings.IsVisible);
+            Assert.False(settings.IsVisible);
         }
         finally { settings.Close(); about.Close(); }
     }
@@ -229,7 +244,7 @@ public sealed class ThemeConsistencyTests
                 var clock = Stopwatch.StartNew();
                 app.RequestedThemeVariant = variant;
                 Pump(f.Window);
-                var expected = variant == ThemeVariant.Dark ? ThemeManager.Midnight() : ThemeManager.Paper();
+                var expected = variant == ThemeVariant.Dark ? ThemeManager.WindowsDark() : ThemeManager.WindowsLight();
                 Assert.Equal(ColorOf(expected, ThemeManager.Bg), Assert.IsAssignableFrom<ISolidColorBrush>(f.Window.Background).Color);
                 Assert.Equal(ColorOf(expected, ThemeManager.LineHighlight),
                     Assert.IsAssignableFrom<ISolidColorBrush>(f.Window.Editor.TextArea.TextView.CurrentLineBackground).Color);
@@ -257,7 +272,7 @@ public sealed class ThemeConsistencyTests
             var point = splitter.TranslatePoint(new Point(splitter.Bounds.Width / 2, splitter.Bounds.Height / 2), f.Window)!.Value;
             f.Window.MouseMove(point); Pump(f.Window);
             var grip = Assert.Single(splitter.GetVisualDescendants().OfType<Border>(), b => b.Name == "TernSplitterGrip");
-            Assert.Equal(ResourceBrush(splitter, ThemeManager.ControlBorder).Color, Assert.IsAssignableFrom<ISolidColorBrush>(grip.Background).Color);
+            Assert.True(ResourceBrush(splitter, ThemeManager.ControlBorder).Color == Assert.IsAssignableFrom<ISolidColorBrush>(grip.Background).Color, $"{splitter.Name} win={f.Window.Bounds} side={f.Window.FindControl<Control>("Sidebar")!.Bounds} right={f.Window.FindControl<Control>("RightPanel")!.Bounds} hover at {point} over={splitter.IsPointerOver} bounds={splitter.Bounds} grip={grip.Width}");
             Assert.True(grip.Width >= 3);
             f.Window.MouseMove(default); Assert.True(splitter.Focus(NavigationMethod.Tab)); Pump(f.Window);
             Assert.Equal(ResourceBrush(splitter, ThemeManager.ControlBorder).Color, Assert.IsAssignableFrom<ISolidColorBrush>(grip.Background).Color);

@@ -22,16 +22,40 @@ public sealed partial class DocumentTab
     public IReadOnlyDictionary<string, byte[]> ResourceFiles { get; set; } = new Dictionary<string, byte[]>();
     public string? LastResourceSaveWarning { get; private set; }
 
-    private sealed record ResourceCopyResult(List<string> Created, string Text, IReadOnlyList<string> Outside);
+    internal Action? BeforeResourceCopyForTest { get; set; }
 
-    private async Task<ResourceCopyResult> CopyResourcesAsync(string destination, string text, CancellationToken token,
+    private sealed record ResourceCopyResult(List<string> Created, string Text, IReadOnlyList<string> Outside);
+    private sealed record ResourceCopyContext(string? SourceDocument, MarkdownProfile Profile, IReadOnlyDictionary<string, byte[]> Files);
+
+    private ResourceCopyContext CaptureResourceCopyContext(MarkdownProfile profile)
+    {
+        var resources = ResourceFiles;
+        var comparer = resources is Dictionary<string, byte[]> dictionary ? dictionary.Comparer : StringComparer.Ordinal;
+        return new ResourceCopyContext(FilePath ?? ResourceDocumentPath, profile,
+            resources.ToDictionary(pair => pair.Key, pair => pair.Value, comparer));
+    }
+
+    private Task<ResourceCopyResult> CopyResourcesAsync(string destination, string text, ResourceCopyContext context, CancellationToken token,
         OutsideAttachmentChoice outsideChoice = OutsideAttachmentChoice.Cancel, IReadOnlySet<string>? approvedOutside = null)
+    {
+        var beforeCopy = BeforeResourceCopyForTest;
+        return Task.Run(() =>
+        {
+            token.ThrowIfCancellationRequested();
+            beforeCopy?.Invoke();
+            token.ThrowIfCancellationRequested();
+            return CopyResourcesCoreAsync(destination, text, context, outsideChoice, approvedOutside, token);
+        }, token);
+    }
+
+    private static async Task<ResourceCopyResult> CopyResourcesCoreAsync(string destination, string text, ResourceCopyContext context,
+        OutsideAttachmentChoice outsideChoice, IReadOnlySet<string>? approvedOutside, CancellationToken token)
     {
         const long maxFileBytes = 64 * 1024 * 1024;
         const long maxBundleBytes = 256 * 1024 * 1024;
         const int maxFiles = 512;
         var created = new List<string>();
-        var sourceDocument = FilePath ?? ResourceDocumentPath;
+        var sourceDocument = context.SourceDocument;
         var sourceRoot = sourceDocument is null ? null : Path.GetDirectoryName(Path.GetFullPath(sourceDocument))!;
         var destinationRoot = Path.GetDirectoryName(Path.GetFullPath(destination))!;
         // An ordinary save must never restore attachments over the user's edited files.
@@ -45,7 +69,7 @@ public sealed partial class DocumentTab
         string Collect(string markdown, string relativeDirectory)
         {
             var edits = new List<TextEdit>();
-            foreach (var link in MarkdownAnalyzer.Analyze(markdown, Profile).Links)
+            foreach (var link in MarkdownAnalyzer.Analyze(markdown, context.Profile, token).Links)
             {
                 var parsed = LinkTarget.Parse(link.Destination, link.Kind == LinkKind.WikiLink);
                 if (parsed.Kind is not (LinkTargetKind.Relative or LinkTargetKind.WikiLink)) continue;
@@ -72,7 +96,7 @@ public sealed partial class DocumentTab
                     }
                     continue;
                 }
-                if ((source is not null && File.Exists(source)) || ResourceFiles.ContainsKey(relative.Replace('\\', '/')))
+                if ((source is not null && File.Exists(source)) || context.Files.ContainsKey(relative.Replace('\\', '/')))
                     pending.Enqueue(relative);
             }
             return edits.Count == 0 ? markdown : TextEdit.ApplyAll(markdown, edits.Distinct().ToArray());
@@ -80,7 +104,7 @@ public sealed partial class DocumentTab
 
         try
         {
-            foreach (var relative in ResourceFiles.Keys)
+            foreach (var relative in context.Files.Keys)
             {
                 if (!Regex.IsMatch(relative, @"^assets/[a-f0-9]{64}(?:\.[a-z0-9]{1,11})?$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200)))
                     throw new IOException("The downloaded resource path is unsafe.");
@@ -109,7 +133,7 @@ public sealed partial class DocumentTab
                     using var buffer = new MemoryStream();
                     var chunk = new byte[65536];
                     int count;
-                    while ((count = await input.ReadAsync(chunk, token).ConfigureAwait(true)) > 0)
+                    while ((count = await input.ReadAsync(chunk, token).ConfigureAwait(false)) > 0)
                     {
                         if (buffer.Length + count > maxFileBytes || totalBytes + buffer.Length + count > maxBundleBytes)
                             throw new IOException("The attachment bundle exceeds its size limit (64 MiB per file, 256 MiB total).");
@@ -117,7 +141,7 @@ public sealed partial class DocumentTab
                     }
                     bytes = buffer.ToArray();
                 }
-                else if (!ResourceFiles.TryGetValue(relative.Replace('\\', '/'), out bytes!))
+                else if (!context.Files.TryGetValue(relative.Replace('\\', '/'), out bytes!))
                     throw new IOException("An attachment became unavailable: " + relative);
 
                 if (source is not null && Path.GetExtension(source).ToLowerInvariant() is ".md" or ".markdown" or ".mdown")
@@ -134,14 +158,14 @@ public sealed partial class DocumentTab
                 if (File.Exists(target))
                 {
                     await using var existing = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
-                    if (existing.Length != bytes.LongLength || !(await SHA256.HashDataAsync(existing, token).ConfigureAwait(true)).AsSpan().SequenceEqual(SHA256.HashData(bytes)))
+                    if (existing.Length != bytes.LongLength || !(await SHA256.HashDataAsync(existing, token).ConfigureAwait(false)).AsSpan().SequenceEqual(SHA256.HashData(bytes)))
                         throw new IOException("A different attachment already exists at " + target + ". Choose another destination folder.");
                     continue;
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true);
                 created.Add(target);
-                await output.WriteAsync(bytes, token).ConfigureAwait(true);
+                await output.WriteAsync(bytes, token).ConfigureAwait(false);
             }
             if (outside.Count > 0 && (outsideChoice == OutsideAttachmentChoice.Cancel
                 || approvedOutside is not null && outside.Any(reference => !approvedOutside.Contains(reference))))

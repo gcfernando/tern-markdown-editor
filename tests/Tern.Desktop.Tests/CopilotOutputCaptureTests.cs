@@ -7,6 +7,67 @@ namespace Tern.Desktop.Tests;
 
 public sealed class CopilotOutputCaptureTests
 {
+    [Theory]
+    [InlineData(173)]
+    [InlineData(2003)]
+    public async Task Encrypted_reply_blocks_keep_the_creating_connections_limit(int chunkSize)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var settings = Tern.App.AI.AIConfig.ForRequest(new Dictionary<string, int> { ["copilot.replyChunkBytes"] = chunkSize });
+        await using var spool = new CopilotReplySpool();
+        var data = System.Security.Cryptography.RandomNumberGenerator.GetBytes(chunkSize * 3 + 1);
+        await spool.WriteAsync(data, token);
+        spool.Rewind();
+        using var otherConnection = Tern.App.AI.AIConfig.ForRequest(new Dictionary<string, int> { ["copilot.replyChunkBytes"] = 37 });
+        using var restored = new MemoryStream();
+        await spool.CopyToAsync(restored, token);
+        Assert.Equal(data, restored.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false, 10, 4)]
+    [InlineData(true, 13, 6)]
+    public async Task Usage_counts_calls_or_the_session_total_once(bool includeSession, long expectedInput, long expectedOutput)
+    {
+        const string calls = """
+            {"type":"assistant.usage","data":{"inputTokens":7,"outputTokens":2}}
+            {"type":"assistant.usage","data":{"inputTokens":3,"outputTokens":2}}
+            {"type":"assistant.message","data":{"content":"answer","inputTokens":9999}}
+            """;
+        const string session = """
+            {"type":"session.shutdown","data":{"modelMetrics":{"first":{"usage":{"inputTokens":10,"outputTokens":4}},"second":{"usage":{"inputTokens":3,"outputTokens":2}}}}}
+            """;
+        await using var capture = new CopilotOutputCapture();
+        var token = TestContext.Current.CancellationToken;
+        var events = includeSession ? calls + "\n" + session : calls;
+        await capture.AppendAsync(events.AsMemory(), token);
+        var result = await capture.CompleteAsync(token);
+        Assert.Equal("answer", result.Output);
+        Assert.Equal(new AIUsage(expectedInput, expectedOutput), result.Usage);
+    }
+
+    [Fact]
+    public async Task Partial_cli_usage_requires_complete_counts_per_direction()
+    {
+        const string events = """
+            {"type":"assistant.usage","data":{"inputTokens":7,"outputTokens":0}}
+            {"type":"assistant.usage","data":{"outputTokens":2}}
+            {"type":"assistant.message","data":{"content":"answer"}}
+            """;
+        async Task<AIUsage> Capture(string wire)
+        {
+            await using var capture = new CopilotOutputCapture();
+            await capture.AppendAsync(wire.AsMemory(), TestContext.Current.CancellationToken);
+            return (await capture.CompleteAsync(TestContext.Current.CancellationToken)).Usage;
+        }
+        var partial = await Capture(events);
+        Assert.False(partial.InputReported);
+        Assert.True(partial.OutputReported);
+        Assert.Equal(2, partial.OutputTokens);
+        var complete = await Capture(events + "\n" + """{"type":"session.shutdown","data":{"modelMetrics":{"opaque":{"usage":{"inputTokens":10}}}}}""");
+        Assert.Equal(new AIUsage(10, 2), complete);
+    }
+
     [Fact]
     public async Task Large_event_noise_and_escaped_multimegabyte_messages_do_not_share_an_output_ceiling()
     {

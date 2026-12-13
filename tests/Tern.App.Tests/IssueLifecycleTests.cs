@@ -1,6 +1,7 @@
 using Tern.App.Commands;
 using Tern.App.Documents;
 using Tern.App.Shell;
+using Tern.Domain.Documents;
 using Tern.Domain.Text;
 using Tern.Workspaces;
 
@@ -8,6 +9,28 @@ namespace Tern.App.Tests;
 
 public sealed class IssueLifecycleTests
 {
+    [Theory]
+    [InlineData("", DocumentState.NewEmpty)]
+    [InlineData("unsaved text", DocumentState.NewModified)]
+    public void Draft_state_uses_buffer_length_without_materializing_text(string text, DocumentState expected)
+    {
+        var session = new DocumentSession(null, text, TextFileFormat.NewFileDefault, null);
+        var buffer = new CountingBuffer(text);
+        session.AttachBuffer(buffer);
+        buffer.Reads = 0;
+        Assert.Equal(expected, DocumentStateResolver.Resolve(session));
+        Assert.Equal(0, buffer.Reads);
+    }
+
+    private sealed class CountingBuffer(string text) : IDocumentBuffer
+    {
+        public event EventHandler<BufferChangedEventArgs>? Changed { add { } remove { } }
+        public int Reads { get; set; }
+        public int Length => text.Length;
+        public string GetText() { Reads++; return text; }
+        public void Apply(IReadOnlyList<TextEdit> edits) => throw new NotSupportedException();
+    }
+
     [Fact]
     public async Task Explicit_states_follow_document_and_operation_transitions()
     {
@@ -39,7 +62,7 @@ public sealed class IssueLifecycleTests
     }
 
     [Fact]
-    public void Cache_reset_preserves_unknown_files_and_subfolders()
+    public async Task Cache_reset_preserves_unknown_files_and_subfolders()
     {
         using var fixture = new ShellFixture();
         var cache = fixture.Shell.Paths.IndexDirectory;
@@ -50,7 +73,7 @@ public sealed class IssueLifecycleTests
         File.WriteAllBytes(attachment, [1, 2]);
         var ownedCache = Path.Combine(cache, "index-0123456789abcdef.db");
         File.WriteAllText(ownedCache, "cache");
-        Assert.True(fixture.Shell.ResetApplication(new ResetOptions(RecentHistory: false, Caches: true)));
+        Assert.True(await fixture.Shell.ResetApplicationAsync(new ResetOptions(RecentHistory: false, Caches: true)));
         Assert.Equal("keep", File.ReadAllText(userFile));
         Assert.True(File.Exists(attachment));
         Assert.False(File.Exists(ownedCache));
@@ -165,11 +188,11 @@ public sealed class IssueLifecycleTests
     }
 
     [Fact]
-    public void Session_reset_survives_shutdown_persistence_without_losing_unsaved_work()
+    public async Task Session_reset_survives_shutdown_persistence_without_losing_unsaved_work()
     {
         using var fixture = new ShellFixture();
         var draft = fixture.Shell.NewDocument("keep this");
-        Assert.True(fixture.Shell.ResetApplication(new ResetOptions(SessionState: true)));
+        Assert.True(await fixture.Shell.ResetApplicationAsync(new ResetOptions(SessionState: true)));
         Assert.True(fixture.Shell.SaveSession());
         Assert.Equal("keep this", draft.CurrentText);
         Assert.True(draft.IsDirty);

@@ -42,6 +42,22 @@ public sealed class LinkGraphTests : IDisposable
     }
 
     [Fact]
+    public async Task Partial_graph_merge_preserves_documents_omitted_from_the_scan()
+    {
+        _dir.Write("existing.md", "[still linked](target.md)");
+        _dir.Write("target.md", "target");
+        var graph = await LoadAsync();
+        _dir.Write("new.md", "[also linked](target.md)");
+
+        await graph.MergeAsync([P("new.md")], new DiskDocumentTextProvider());
+
+        Assert.Contains(P("existing.md"), graph.Documents);
+        Assert.Contains(P("target.md"), graph.Documents);
+        Assert.Contains(graph.GetOutgoing(P("existing.md")), link => link.Status == LinkStatus.Ok);
+        Assert.Contains(P("new.md"), graph.Documents);
+    }
+
+    [Fact]
     public async Task External_links_are_not_checked_and_missing_files_are_broken()
     {
         _dir.Write("a.md", "[web](https://example.com) [mail](mailto:x@y.z) [gone](missing.md) ![img](nope.png)\n");
@@ -217,6 +233,183 @@ public sealed class LinkGraphTests : IDisposable
         Assert.Equal([P("a.md")], graph.GetOrphans(allowOutgoing: true).ToArray());
         Assert.Empty(graph.GetOrphans());
         await Task.CompletedTask;
+    }
+
+    [Fact]
+    public void Structural_edits_invalidate_only_sources_depending_on_changed_names_and_anchors()
+    {
+        var imageProbes = 0;
+        var graph = new LinkGraph(_dir.Path, new LinkGraphOptions
+        {
+            PathExists = path =>
+            {
+                if (path.EndsWith("unrelated.png", StringComparison.OrdinalIgnoreCase)) imageProbes++;
+                return false;
+            }
+        });
+        graph.Update(P("source.md"), "[short](target#old) [[Overview#Old]] [[Shared]] [[target#custom]]");
+        graph.Update(P("unrelated.md"), "![other](unrelated.png)");
+        graph.Update(P("target.md"), "---\ntitle: First\naliases: [Overview, Shared]\n---\n# Old\n<a id=\"custom\"></a>");
+        Assert.All(graph.GetOutgoing(P("source.md")), link => Assert.Equal(LinkStatus.Ok, link.Status));
+        var before = imageProbes;
+
+        graph.Update(P("target.md"), "---\ntitle: First\naliases: [Overview, Shared]\n---\n# New\n<a id=\"other\"></a>");
+        var changed = graph.GetOutgoing(P("source.md"));
+        Assert.Equal(LinkStatus.MissingAnchor, changed[0].Status);
+        Assert.Equal(LinkStatus.MissingAnchor, changed[1].Status);
+        Assert.Equal(LinkStatus.Ok, changed[2].Status);
+        Assert.Equal(LinkStatus.MissingAnchor, changed[3].Status);
+        Assert.True(changed[0].ExtensionOmitted);
+        Assert.Equal(before, imageProbes);
+
+        graph.Update(P("second.md"), "---\ntitle: Second\naliases: [Shared]\n---\n# New");
+        Assert.Equal(LinkStatus.AmbiguousWikiLink, graph.GetOutgoing(P("source.md"))[2].Status);
+        Assert.Equal(2, graph.GetOutgoing(P("source.md"))[2].Candidates.Count);
+        graph.Update(P("target.md"), "---\ntitle: First\naliases: [Overview]\n---\n# New");
+        Assert.Equal(P("second.md"), graph.GetOutgoing(P("source.md"))[2].TargetPath);
+        graph.Remove(P("second.md"));
+        Assert.Equal(LinkStatus.MissingFile, graph.GetOutgoing(P("source.md"))[2].Status);
+        Assert.Equal(before, imageProbes);
+    }
+
+    [Fact]
+    public void Adding_and_removing_a_duplicate_stem_updates_wiki_resolution_and_backlinks()
+    {
+        var graph = new LinkGraph(_dir.Path, new LinkGraphOptions { PathExists = _ => false });
+        graph.Update(P("source.md"), "[[note]] [[one/note]]");
+        graph.Update(P("one/note.md"), "# One");
+        Assert.All(graph.GetOutgoing(P("source.md")), link => Assert.Equal(LinkStatus.Ok, link.Status));
+
+        graph.Update(P("two/note.md"), "# Two");
+        Assert.Equal(LinkStatus.AmbiguousWikiLink, graph.GetOutgoing(P("source.md"))[0].Status);
+        Assert.Equal(LinkStatus.Ok, graph.GetOutgoing(P("source.md"))[1].Status);
+        Assert.Single(graph.GetBacklinks(P("two/note.md")));
+
+        graph.Rename(P("two/note.md"), P("two/renamed.md"));
+        Assert.All(graph.GetOutgoing(P("source.md")), link => Assert.Equal(LinkStatus.Ok, link.Status));
+        Assert.Empty(graph.GetBacklinks(P("two/renamed.md")));
+        Assert.Equal("Two", graph.GetDocument(P("two/renamed.md"))!.Title);
+    }
+
+    [Fact]
+    public async Task Readers_keep_the_last_atomic_snapshot_while_filesystem_resolution_waits_and_stale_work_is_discarded()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var graph = new LinkGraph(_dir.Path, new LinkGraphOptions
+        {
+            PathExists = path =>
+            {
+                if (path.EndsWith("slow.png", StringComparison.OrdinalIgnoreCase))
+                {
+                    entered.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test did not release the filesystem probe.");
+                }
+                return false;
+            }
+        });
+        graph.Update(P("source.md"), "[old](old.md)");
+        graph.Update(P("other.md"), "# Other");
+        var revision = graph.Revision;
+        var current = 1;
+        var update = Task.Run(() => graph.Update(P("source.md"), "![new](slow.png)", () => Volatile.Read(ref current) == 1));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            var read = Task.Run(() => (graph.Revision, graph.GetOutgoing(P("source.md")), graph.GetDocument(P("other.md"))));
+            var snapshot = await read.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(revision, snapshot.Revision);
+            Assert.Equal("old.md", Assert.Single(snapshot.Item2).Link.Destination);
+            Assert.Equal("Other", snapshot.Item3!.Title);
+            Volatile.Write(ref current, 0);
+        }
+        finally { release.Set(); }
+        await update.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(revision, graph.Revision);
+        Assert.Equal("old.md", Assert.Single(graph.GetOutgoing(P("source.md"))).Link.Destination);
+    }
+
+    [Fact]
+    public async Task A_rescan_cannot_overwrite_a_newer_unsaved_graph_update()
+    {
+        _dir.Write("note.md", "# Disk");
+        var graph = new LinkGraph(_dir.Path, new LinkGraphOptions { PathExists = _ => false });
+        graph.Update(P("note.md"), "# Initial");
+        var provider = new PausedTextProvider("# Disk");
+        var loading = graph.LoadAsync([P("note.md")], provider);
+        try
+        {
+            await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            graph.Update(P("note.md"), "# Unsaved");
+        }
+        finally { provider.Release.TrySetResult(); }
+        await loading.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("Unsaved", graph.GetDocument(P("note.md"))!.Title);
+    }
+
+    [Fact]
+    public void Linked_image_changes_refresh_only_its_dependent_sources()
+    {
+        var image = P("assets/picture.png");
+        var present = false;
+        var otherProbes = 0;
+        var graph = new LinkGraph(_dir.Path, new LinkGraphOptions
+        {
+            PathExists = path =>
+            {
+                if (WorkspacePaths.PathsEqual(path, image)) return present;
+                if (path.EndsWith("other.png", StringComparison.OrdinalIgnoreCase)) otherProbes++;
+                return false;
+            }
+        });
+        graph.Update(P("source.md"), "![picture](assets/picture.png) [[assets/picture.png]]");
+        graph.Update(P("unrelated.md"), "![other](other.png)");
+        Assert.True(graph.HasTargetDependencies(image));
+        Assert.Equal(LinkStatus.MissingFile, graph.GetOutgoing(P("source.md"))[0].Status);
+        Assert.Equal(LinkStatus.Unchecked, graph.GetOutgoing(P("source.md"))[1].Status);
+        var before = otherProbes;
+
+        present = true;
+        graph.RefreshTarget(image);
+        Assert.All(graph.GetOutgoing(P("source.md")), link => Assert.Equal(LinkStatus.Ok, link.Status));
+        Assert.Equal(2, graph.GetBacklinks(image).Count);
+        present = false;
+        graph.RefreshTarget(P("assets"), includeDescendants: true);
+        Assert.Equal(LinkStatus.MissingFile, graph.GetOutgoing(P("source.md"))[0].Status);
+        Assert.Equal(LinkStatus.Unchecked, graph.GetOutgoing(P("source.md"))[1].Status);
+        Assert.Empty(graph.GetBacklinks(image));
+        Assert.Equal(before, otherProbes);
+    }
+
+    [Fact]
+    public void One_structural_edit_does_not_reprobe_ten_thousand_unrelated_notes()
+    {
+        var probes = 0;
+        var graph = new LinkGraph(_dir.Path, new LinkGraphOptions { PathExists = _ => { probes++; return false; } });
+        graph.Update(P("target.md"), "# Old");
+        graph.Update(P("source.md"), "[target](target.md#old)");
+        for (var index = 0; index < 10_000; index++)
+            graph.Update(P($"notes/n{index}.md"), $"![image](missing{index}.png)");
+        var before = probes;
+
+        graph.Update(P("target.md"), "# New");
+
+        Assert.Equal(before, probes);
+        Assert.Equal(LinkStatus.MissingAnchor, Assert.Single(graph.GetOutgoing(P("source.md"))).Status);
+        Assert.Equal(10_002, graph.DocumentCount);
+    }
+
+    private sealed class PausedTextProvider(string text) : IDocumentTextProvider
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask<string?> ReadTextAsync(string path, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            return text;
+        }
     }
 }
 

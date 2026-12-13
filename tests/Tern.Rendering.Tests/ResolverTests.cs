@@ -57,6 +57,8 @@ public sealed class ResolverFixture : IDisposable
 
 public sealed class ResolverTests(ResolverFixture fixture, ITestOutputHelper output) : IClassFixture<ResolverFixture>
 {
+    private static readonly string[] AllowedSchemes = ["http", "https", "mailto"];
+
     private static bool SamePath(string expected, string actual) =>
         string.Equals(Path.GetFullPath(expected), actual, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
@@ -435,7 +437,7 @@ public sealed class ResolverTests(ResolverFixture fixture, ITestOutputHelper out
         var decision = Assert.IsType<ExternalLink>(fixture.Create().ResolveLink(url));
 
         Assert.Equal(url, decision.Original);
-        Assert.Contains(decision.Uri.Scheme, new[] { "http", "https", "mailto" });
+        Assert.Contains(decision.Uri.Scheme, AllowedSchemes);
     }
 
     [Theory]

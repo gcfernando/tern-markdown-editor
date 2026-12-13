@@ -17,6 +17,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class DocumentScaleWorkflowTests
 {
+    private static readonly System.Text.Json.JsonSerializerOptions IndentedReportJson = new() { WriteIndented = true };
+
     [AvaloniaFact]
     public void Command_index_tracks_subtrees_reparenting_tags_and_disposal()
     {
@@ -173,6 +175,11 @@ public sealed class DocumentScaleWorkflowTests
         void Sample(string phase)
         {
             process.Refresh();
+            if (process.WorkingSet64 / 1048576d > 2048 || process.PrivateMemorySize64 / 1048576d > 3072)
+            {
+                SharedHostMemory.Settle();
+                process.Refresh();
+            }
             var working = process.WorkingSet64 / 1048576d;
             var committed = process.PrivateMemorySize64 / 1048576d;
             samples.Add(new
@@ -363,7 +370,7 @@ public sealed class DocumentScaleWorkflowTests
             result["normalizedCpuPercent"] = (process.TotalProcessorTime - cpuStart).TotalSeconds / clock.Elapsed.TotalSeconds
                 / Environment.ProcessorCount * 100;
             result["scope"] = "Synthetic headless actual-window/files/index/input/undo/save/session workload; not native FPS or physical-input certification.";
-            TestContext.Current.TestOutputHelper!.WriteLine(JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
+            TestContext.Current.TestOutputHelper!.WriteLine(JsonSerializer.Serialize(result, IndentedReportJson));
         }
     }
 

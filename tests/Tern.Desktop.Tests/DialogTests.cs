@@ -20,6 +20,8 @@ namespace Tern.Desktop.Tests;
 
 public class DialogTests
 {
+    private static readonly string[] ExpectedLineEndings = ["CRLF (Windows)", "LF (Unix / macOS)", "CR (classic Mac)"];
+
     private const string ExportSample = "# Export Title\n\nSome **bold** text and a [site](https://example.com).\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```csharp\nvar x = 1;\n```\n\n<script>alert('x')</script>\n";
 
     private static async Task Settle()
@@ -42,7 +44,7 @@ public class DialogTests
     // ---- Settings -----------------------------------------------------------------------------------------------
 
     [AvaloniaFact]
-    public async Task Settings_edits_are_staged_and_Done_commits_the_working_copy()
+    public async Task Settings_edits_are_staged_and_Apply_commits_the_working_copy()
     {
         var live = new AppSettings();
         var window = new SettingsWindow(live);
@@ -76,7 +78,7 @@ public class DialogTests
         Assert.Equal(new AppSettings().Theme, live.Theme);
         Assert.Equal(new AppSettings().EditorFontSize, live.EditorFontSize);
         Assert.True(live.AllowExternalLinkOpening);
-        Find<Button>(window, "Close settings").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Find<Button>(window, "Apply settings and close").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         Assert.False(window.IsVisible);
         Assert.Equal(ThemeChoice.Paper, live.Theme);
@@ -96,7 +98,7 @@ public class DialogTests
         var font = Find<TextBox>(window, "Editor font");
         font.Focus();
         font.Text = "   ";
-        Find<Button>(window, "Close settings").Focus();
+        Find<Button>(window, "Apply settings and close").Focus();
         Dispatcher.UIThread.RunJobs();
         Assert.Equal(originalFont, settings.EditorFontFamily);
 
@@ -119,7 +121,7 @@ public class DialogTests
         await Settle();
         Find<ComboBox>(window, "Theme").SelectedItem = ThemeChoice.Paper;
         Find<NumericUpDown>(window, "Reading width").Value = 900;
-        Find<Button>(window, "Close settings").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Find<Button>(window, "Apply settings and close").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         f.Shell.SaveSettings();
 
         var reloaded = new SettingsStore(Path.Combine(f.AppData, "settings")).Load();
@@ -216,7 +218,7 @@ public class DialogTests
         await Settle();
         var menu = Assert.IsType<ContextMenu>(f.Window.StatusLineEnding.ContextMenu);
         var rows = menu.Items.OfType<MenuItem>().ToArray();
-        Assert.Equal(new[] { "CRLF (Windows)", "LF (Unix / macOS)", "CR (classic Mac)" }, rows.Select(r => r.Header));
+        Assert.Equal(ExpectedLineEndings, rows.Select(r => r.Header));
         var index = ending == LineEnding.CrLf ? 0 : ending == LineEnding.Lf ? 1 : 2;
         rows[index].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         menu.Close();

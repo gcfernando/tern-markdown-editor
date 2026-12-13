@@ -1,5 +1,7 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Tern.App;
+using Tern.App.AI;
 
 namespace Tern.Desktop.Services;
 
@@ -8,131 +10,299 @@ public interface IAIProviderAdapter
     string Id { get; }
     string Name { get; }
     string Describe { get; }
+    /// <summary>The protocol settings this adapter speaks: the ones saved on the connection.</summary>
+    AIProtocolPreset Preset { get; }
+    /// <summary>Null means this catalog entry does not establish text generation support.</summary>
+    bool? SupportsTextGeneration(JsonElement catalogEntry, Uri generationEndpoint) => null;
+    IReadOnlyList<string> ReasoningChoices(JsonElement catalogEntry) => [];
+    (bool Required, string? Default) ReasoningRequirement(JsonElement catalogEntry, IReadOnlyList<string> choices) => default;
+    AIModelCapacity ReadCapacity(JsonElement catalogEntry) => AIModelCatalogReader.ReadCapacity(catalogEntry);
+    int? RequestedOutputTokens(AIRequest request) => RequestedOutputTokens(request.Purpose);
+    int? RequestedOutputTokens(AIPurpose purpose) => null;
     string CreateRequest(string model, string reviewedMessage);
     string CreateRequest(string model, AIRequest request) => CreateRequest(model, request.Text);
     string CreateRequest(string model, AIRequest request, string instructionRole) => CreateRequest(model, request);
+    bool SupportsStreaming => false;
+    string CreateStreamingRequest(string model, AIRequest request, string instructionRole) =>
+        throw new NotSupportedException(AIConfig.Message("err.noStreaming"));
+    string CreateRequest(string model, AIRequest request, string instructionRole, AIWireOptions options) => CreateRequest(model, request, instructionRole);
+    string CreateStreamingRequest(string model, AIRequest request, string instructionRole, AIWireOptions options) => CreateStreamingRequest(model, request, instructionRole);
     string ReadResponse(JsonElement response);
+}
+
+internal interface IReplyTokenLimitAdapter
+{
+    string CreateCappedRequest(string model, AIRequest request, int replyTokens, bool stream);
 }
 
 public static class AIProviders
 {
-    public static IReadOnlyList<IAIProviderAdapter> All { get; } = [new ChatCompletionsAdapter(), new OllamaChatAdapter(), new AnthropicMessagesAdapter()];
-    public static IAIProviderAdapter Get(string id) => All.FirstOrDefault(p => p.Id == id)
-        ?? throw new ArgumentException("Select a supported provider protocol.", nameof(id));
+    private sealed record Catalog(AIConfiguration Source, IReadOnlyList<IAIProviderAdapter> Adapters);
+    private static volatile Catalog? _catalog;
 
-    internal static string InstructionRole(IAIProviderAdapter adapter, Uri endpoint, string model)
+    /// <summary>One adapter for each protocol in the AI configuration, rebuilt when the configuration changes.</summary>
+    public static IReadOnlyList<IAIProviderAdapter> All
     {
-        // Official OpenAI reasoning guidance documents developer instead of system.
-        // An OpenAI-compatible protocol alone does not establish this capability.
-        if (adapter.Id != "chat-completions" || endpoint.Scheme != Uri.UriSchemeHttps || !endpoint.IsDefaultPort
-            || !endpoint.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase) || endpoint.AbsolutePath != "/v1/chat/completions") return "system";
-        if (model == "o1-preview" || model.StartsWith("o1-preview-", StringComparison.Ordinal)
-            || model == "o1-mini" || model.StartsWith("o1-mini-", StringComparison.Ordinal))
-            throw new InvalidOperationException("This older model cannot accept Tern's instructions. Choose a newer model before sending.");
-        return System.Text.RegularExpressions.Regex.IsMatch(model, @"^(?:o1(?:-|$)|o3(?:-|$)|o4-mini(?:-|$)|gpt-[56](?:[.-]|$))",
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)) ? "developer" : "system";
-    }
-
-    internal static string ClaudeRequest(string model, string reviewedMessage, int replyTokens) => ClaudeRequest(model, AIRequest.CurrentText(reviewedMessage), replyTokens);
-    internal static string ClaudeRequest(string model, AIRequest request, int replyTokens) => JsonSerializer.Serialize(new { model, max_tokens = replyTokens, stream = false,
-        system = request.Instructions, messages = new[] { new { role = "user", content = request.UserInput } } });
-
-    /// <summary>A local model that read far fewer tokens than the text can hold cut the prompt. Small counts can come from its prompt cache.</summary>
-    internal static bool PromptWasCut(IAIProviderAdapter provider, Uri endpoint, JsonElement response, int characters)
-    {
-        JsonElement count = default;
-        var known = provider.Id switch
+        get
         {
-            "ollama-chat" => response.TryGetProperty("prompt_eval_count", out count),
-            "chat-completions" when endpoint.IsLoopback => response.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object && usage.TryGetProperty("prompt_tokens", out count),
-            _ => false,
-        };
-        return known && count.ValueKind == JsonValueKind.Number && count.TryGetInt64(out var tokens) && tokens >= 512 && tokens * 16 < characters;
+            var config = AIConfig.Current;
+            if (_catalog is { } cached && ReferenceEquals(cached.Source, config)) return cached.Adapters;
+            var adapters = config.Protocols.Values.Select(Create).ToArray();
+            _catalog = new Catalog(config, adapters);
+            return adapters;
+        }
     }
+
+    /// <summary>An adapter for protocol settings, such as the ones saved on a connection.</summary>
+    public static IAIProviderAdapter Create(AIProtocolPreset preset) => preset.WireKind switch
+    {
+        AIWireKind.OllamaChat => new OllamaChatAdapter(preset),
+        AIWireKind.AnthropicMessages => new AnthropicMessagesAdapter(preset),
+        AIWireKind.ChatCompletions => new ChatCompletionsAdapter(preset),
+        _ => throw new NotSupportedException(AIConfig.Message("err.selectProtocol")),
+    };
+
+    /// <summary>The adapter for a saved connection, built from that connection's own protocol settings.</summary>
+    public static IAIProviderAdapter For(AIConnectionProfile profile) => Create(profile.Protocol);
+
+    public static IAIProviderAdapter Get(string id) => All.FirstOrDefault(p => p.Id == id)
+        ?? throw new ArgumentException(AIConfig.Message("err.selectProtocol"), nameof(id));
 
     /// <summary>Reads a text field without failing when a service sends another JSON type.</summary>
     private static bool Says(JsonElement element, string name, string value) => element.ValueKind == JsonValueKind.Object
         && element.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String && field.GetString() == value;
 
     /// <summary>A present but empty message is an empty answer, which callers explain. Null means the model wrote nothing.</summary>
-    private static string? MessageText(JsonElement holder)
+    private static string? MessageText(AIProtocolPreset preset, JsonElement holder)
     {
-        if (holder.ValueKind != JsonValueKind.Object || !holder.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
-            || !message.TryGetProperty("content", out var content)) return null;
+        if (holder.ValueKind != JsonValueKind.Object || !holder.TryGetProperty(preset.W("messageField"), out var message) || message.ValueKind != JsonValueKind.Object
+            || !message.TryGetProperty(preset.W("contentField"), out var content)) return null;
         return content.ValueKind switch { JsonValueKind.String => content.GetString() ?? "", JsonValueKind.Null => "", _ => null };
     }
 
-    private sealed class ChatCompletionsAdapter : IAIProviderAdapter
+    private sealed class ChatCompletionsAdapter(AIProtocolPreset preset) : IAIProviderAdapter
     {
-        public string Id => "chat-completions";
-        public string Name => "OpenAI-compatible chat";
-        public string Describe => "Non-streaming text chat completions. Use the full chat/completions endpoint for your cloud or local service. Model and key come from that service; tools and images are not supported.";
-        public string CreateRequest(string model, string reviewedMessage) => CreateRequest(model, AIRequest.CurrentText(reviewedMessage));
-        public string CreateRequest(string model, AIRequest request) => CreateRequest(model, request, "system");
-        public string CreateRequest(string model, AIRequest request, string instructionRole) => JsonSerializer.Serialize(new { model, stream = false,
-            messages = new[] { new { role = instructionRole, content = request.Instructions }, new { role = "user", content = request.UserInput } } });
-        public string ReadResponse(JsonElement response)
+        public (bool Required, string? Default) ReasoningRequirement(JsonElement entry, IReadOnlyList<string> choices)
         {
-            if (response.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0)
+            var field = preset.W("reasoningEffortSetting");
+            if (!entry.TryGetProperty("request_schema", out var schema) || schema.ValueKind != JsonValueKind.Object
+                || !schema.TryGetProperty("required", out var required) || required.ValueKind != JsonValueKind.Array
+                || !required.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && value.ValueEquals(field))) return default;
+            if (choices.Count == 0) return (true, null);
+            if (choices.Count == 1) return (true, choices[0]);
+            var parameter = schema.GetProperty("properties").GetProperty(field);
+            return (true, parameter.TryGetProperty("default", out var value) && value.ValueKind == JsonValueKind.String
+                && choices.Contains(value.GetString(), StringComparer.Ordinal) ? value.GetString() : null);
+        }
+        public int? RequestedOutputTokens(AIPurpose purpose)
+        {
+            var limit = preset.ReplyTokenCap > 0 ? preset.ReplyTokenCap : AIFeatureProfiles.For(purpose).MaxOutputTokens;
+            return limit > 0 ? limit : null;
+        }
+        public IReadOnlyList<string> ReasoningChoices(JsonElement entry)
+        {
+            if (!entry.TryGetProperty("request_schema", out var schema) || schema.ValueKind != JsonValueKind.Object
+                || !schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object
+                || !properties.TryGetProperty(preset.W("reasoningEffortSetting"), out var parameter) || parameter.ValueKind != JsonValueKind.Object) return [];
+            var hasEnum = parameter.TryGetProperty("enum", out var values);
+            if (parameter.TryGetProperty("const", out var constant))
             {
-                if (Says(choices[0], "finish_reason", "length"))
-                    throw new InvalidOperationException("The request failed because the AI answer was cut short by the model's output limit. Your note has not changed. Try a smaller note or another model.");
-                if (MessageText(choices[0]) is { } text) return text;
+                if (constant.ValueKind != JsonValueKind.String || constant.GetString() is not { Length: > 0 } candidate || !AIWireOptions.IsValidEffort(candidate)) return [];
+                var choice = constant.GetString()!;
+                if (hasEnum && (values.ValueKind != JsonValueKind.Array ||
+                    !values.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && value.ValueEquals(choice)))) return [];
+                return [choice];
             }
-            throw new InvalidOperationException("The request failed because the response does not contain chat-completions text. Select the matching protocol and full endpoint.");
+            if (!hasEnum || values.ValueKind != JsonValueKind.Array
+                || !values.EnumerateArray().All(value => value.ValueKind == JsonValueKind.String)) return [];
+            return values.EnumerateArray().Select(value => value.GetString()!).Where(value => value.Length > 0 && AIWireOptions.IsValidEffort(value))
+                .Distinct(StringComparer.Ordinal).ToArray();
         }
-    }
-
-    private sealed class OllamaChatAdapter : IAIProviderAdapter
-    {
-        public string Id => "ollama-chat";
-        public string Name => "Ollama native chat";
-        public string Describe => "Non-streaming native Ollama text chat. Use the full /api/chat endpoint and an installed model name. A local server must already be running; Tern does not download models.";
-        // Without this, Ollama can silently drop the start of a prompt that is larger than its default context.
-        public string CreateRequest(string model, string reviewedMessage) => CreateRequest(model, AIRequest.CurrentText(reviewedMessage));
-        public string CreateRequest(string model, AIRequest request) => JsonSerializer.Serialize(new { model, stream = false,
-            options = new { num_ctx = ContextFor(request.CharacterCount) },
-            messages = new[] { new { role = "system", content = request.Instructions }, new { role = "user", content = request.UserInput } } });
-
-        private static int ContextFor(int characters)
+        public bool? SupportsTextGeneration(JsonElement entry, Uri generationEndpoint)
         {
-            var needed = characters / 3L * 2 + 2048; // Room for the prompt and a reply of similar length.
-            var context = 4096;
-            while (context < needed && context < 1 << 20) context *= 2;
-            return context;
-        }
-        public string ReadResponse(JsonElement response)
-        {
-            if (Says(response, "done_reason", "length"))
-                throw new InvalidOperationException("The request failed because the AI answer was cut short. Your note has not changed. Try a smaller note or another model.");
-            if (MessageText(response) is { } text) return text;
-            throw new InvalidOperationException("The request failed because the response does not contain native Ollama chat text. Check the protocol and full /api/chat endpoint.");
-        }
-    }
-
-    private sealed class AnthropicMessagesAdapter : IAIProviderAdapter
-    {
-        public string Id => "anthropic-messages";
-        // Long answers, reports and rewritten notes need room. This is a reply size, separate from the connection's send value.
-        // Older models have a lower cap. AIConnectionClient retries with the cap the service reports.
-        private const int MaximumReplyTokens = 16_000;
-        public string Name => "Claude · Anthropic Messages API";
-        public string Describe => "Use https://api.anthropic.com/v1/messages, an Anthropic API key and an available Claude model ID. A Claude consumer subscription does not supply API credentials. Sends one reviewed text message; no tools or document access.";
-        public string CreateRequest(string model, string reviewedMessage) => ClaudeRequest(model, reviewedMessage, MaximumReplyTokens);
-        public string CreateRequest(string model, AIRequest request) => ClaudeRequest(model, request, MaximumReplyTokens);
-        public string ReadResponse(JsonElement response)
-        {
-            if (Says(response, "stop_reason", "max_tokens"))
-                throw new InvalidOperationException("The request failed because the AI answer reached its output limit. Your note has not changed. Try a smaller note or another model.");
-            if (response.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+            static bool? IncludesText(JsonElement metadata, string field)
             {
-                var parts = content.EnumerateArray().Where(p => Says(p, "type", "text")
-                    && p.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
-                    .Select(p => p.GetProperty("text").GetString()).ToArray();
+                if (metadata.ValueKind != JsonValueKind.Object || !metadata.TryGetProperty(field, out var values) || values.ValueKind != JsonValueKind.Array) return null;
+                bool found = false;
+                foreach (var value in values.EnumerateArray())
+                {
+                    if (value.ValueKind != JsonValueKind.String) return null;
+                    found |= value.ValueEquals("text");
+                }
+                return found;
+            }
+            entry.TryGetProperty("architecture", out var architecture);
+            var modalities = IncludesText(architecture, "input_modalities") & IncludesText(architecture, "output_modalities");
+            if (modalities == false) return false;
+            if (!entry.TryGetProperty("supported_endpoints", out var endpoints) || endpoints.ValueKind != JsonValueKind.Array
+                || !endpoints.EnumerateArray().All(endpoint => endpoint.ValueKind == JsonValueKind.String)) return null;
+            return modalities & endpoints.EnumerateArray().Any(endpoint =>
+            {
+                string address = endpoint.GetString()!;
+                if (address.StartsWith('/')) return string.Equals(address.TrimEnd('/'), generationEndpoint.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal)
+                    || address == "/chat/completions";
+                if (Uri.TryCreate(address, UriKind.Absolute, out var absolute)) return absolute == generationEndpoint;
+                return address == "chat/completions";
+            });
+        }
+        public AIProtocolPreset Preset => preset;
+        public string Id => preset.Id;
+        public string Name => preset.Name;
+        public string Describe => preset.Describe;
+        public bool SupportsStreaming => true;
+        public string CreateRequest(string model, string reviewedMessage) => CreateRequest(model, AIRequest.CurrentText(reviewedMessage));
+        public string CreateRequest(string model, AIRequest request) => CreateRequest(model, request, preset.W("systemRole"));
+        public string CreateRequest(string model, AIRequest request, string instructionRole) => Request(model, request, instructionRole, false);
+        public string CreateStreamingRequest(string model, AIRequest request, string instructionRole) => Request(model, request, instructionRole, true);
+        public string CreateRequest(string model, AIRequest request, string instructionRole, AIWireOptions options) => Request(model, request, instructionRole, false, options);
+        public string CreateStreamingRequest(string model, AIRequest request, string instructionRole, AIWireOptions options) => Request(model, request, instructionRole, true, options);
+        private string Request(string model, AIRequest request, string instructionRole, bool stream, AIWireOptions? options = null)
+        {
+            var messages = new JsonArray();
+            string Field(string key) => preset.W(key);
+            // A service that refuses the system role is learned once; its instructions then travel at the top of the user message.
+            if (options is null || options.Allows(AIWireOptions.SystemRole))
+            {
+                messages.Add(new JsonObject { [Field("roleField")] = instructionRole, [Field("contentField")] = request.Instructions });
+                messages.Add(new JsonObject { [Field("roleField")] = Field("userRole"), [Field("contentField")] = request.UserInput });
+            }
+            else messages.Add(new JsonObject { [Field("roleField")] = Field("userRole"), [Field("contentField")] = request.Instructions + request.UserInput });
+            var body = new JsonObject { [Field("modelField")] = model, [Field("streamField")] = stream, [Field("messagesField")] = messages };
+            if (options is null) return body.ToJsonString();
+            var profile = options.Profile;
+            // Every optional setting is offered to any service; one that rejects a setting is learned and not asked again.
+            if (stream && options.Allows(Field("streamOptionsSetting"))) body[Field("streamOptionsSetting")] = new JsonObject { [Field("includeUsageField")] = true };
+            if (options.EffortFor() is { } effort && options.Allows(Field("reasoningEffortSetting"))) body[Field("reasoningEffortSetting")] = effort;
+            if (RequestedOutputTokens(request.Purpose) is { } replyCap && options.Allows(Field("maxCompletionTokensSetting")))
+                body[Field("maxCompletionTokensSetting")] = request.Capacity?.LimitOutput(replyCap) ?? replyCap;
+            if (profile.Json && options.Allows(Field("responseFormatSetting")))
+                body[Field("responseFormatSetting")] = request.Schema is { } schema
+                    ? new JsonObject { [Field("typeField")] = Field("jsonSchemaType"), [Field("jsonSchemaField")] = new JsonObject { [Field("nameField")] = schema.Name, [Field("strictField")] = true, [Field("schemaField")] = AIWireOptions.SchemaNode(schema) } }
+                    : new JsonObject { [Field("typeField")] = Field("jsonObjectType") };
+            return body.ToJsonString();
+        }
+        public string ReadResponse(JsonElement response)
+        {
+            if (response.TryGetProperty(preset.W("choicesField"), out var choices) && choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0)
+            {
+                if (Says(choices[0], preset.W("finishReasonField"), preset.W("lengthReason")))
+                    throw new AIReplyIncompleteException(preset.CutShortMessage);
+                if (MessageText(preset, choices[0]) is { } text) return text;
+            }
+            throw new InvalidOperationException(preset.UnreadableReplyMessage);
+        }
+    }
+
+    private sealed class OllamaChatAdapter(AIProtocolPreset preset) : IAIProviderAdapter
+    {
+        public bool? SupportsTextGeneration(JsonElement entry, Uri generationEndpoint) =>
+            entry.TryGetProperty("capabilities", out var capabilities) && capabilities.ValueKind == JsonValueKind.Array
+                && capabilities.EnumerateArray().All(value => value.ValueKind == JsonValueKind.String)
+                ? capabilities.EnumerateArray().Any(value => value.ValueEquals("completion")) : null;
+        public AIProtocolPreset Preset => preset;
+        public string Id => preset.Id;
+        public string Name => preset.Name;
+        public string Describe => preset.Describe;
+        public bool SupportsStreaming => true;
+        // Require the server to reject an oversized prompt rather than silently dropping history.
+        public string CreateRequest(string model, string reviewedMessage) => CreateRequest(model, AIRequest.CurrentText(reviewedMessage));
+        public string CreateRequest(string model, AIRequest request) => Request(model, request, false);
+        public string CreateStreamingRequest(string model, AIRequest request, string instructionRole) => Request(model, request, true);
+        public string CreateRequest(string model, AIRequest request, string instructionRole, AIWireOptions options) => Request(model, request, false, options);
+        public string CreateStreamingRequest(string model, AIRequest request, string instructionRole, AIWireOptions options) => Request(model, request, true, options);
+        private string Request(string model, AIRequest request, bool stream, AIWireOptions? options = null)
+        {
+            var messages = new JsonArray { new JsonObject { [preset.W("roleField")] = preset.W("systemRole"), [preset.W("contentField")] = request.Instructions } };
+            messages.Add(new JsonObject { [preset.W("roleField")] = preset.W("userRole"), [preset.W("contentField")] = request.UserInput });
+            var body = new JsonObject
+            {
+                [preset.W("modelField")] = model, [preset.W("streamField")] = stream,
+                ["truncate"] = false, ["shift"] = false,
+                [preset.W("messagesField")] = messages,
+            };
+            if (options is not null && options.Profile.Json && options.Allows(preset.W("formatSetting")))
+                body[preset.W("formatSetting")] = request.Schema is { } schema ? AIWireOptions.SchemaNode(schema) : preset.W("jsonFormatValue");
+            if (options is not null && preset.KeepAlive is { Length: > 0 } keepAlive && options.Allows(preset.W("keepAliveSetting"))) body[preset.W("keepAliveSetting")] = keepAlive;
+            if (options?.EffortFor() is { } effort && options.Allows(preset.W("thinkSetting")))
+                body[preset.W("thinkSetting")] = request.ReasoningToggle is { } toggle ? JsonValue.Create(toggle) : JsonValue.Create(effort);
+
+            // Without explicit sizing preferences the server manages its own context.
+            // For a user-defined range, budget the serialized request conservatively in UTF-8 bytes.
+            if (preset.ContextFloor > 0 || preset.ContextMaximum > 0 || preset.ContextHeadroomTokens > 0)
+            {
+                var maximum = Math.Min(preset.ContextMaximum > 0 ? preset.ContextMaximum : int.MaxValue,
+                    request.Capacity?.ContextTokens ?? int.MaxValue);
+                if (preset.ContextFloor > maximum) throw new InvalidOperationException(AIConfig.Message("err.contextBounds"));
+                long estimate = (long)System.Text.Encoding.UTF8.GetByteCount(body.ToJsonString()) + preset.ContextHeadroomTokens;
+                body[preset.W("optionsField")] = new JsonObject
+                {
+                    [preset.W("numCtxField")] = (int)Math.Clamp(estimate, preset.ContextFloor, maximum)
+                };
+            }
+            return body.ToJsonString();
+        }
+
+        public string ReadResponse(JsonElement response)
+        {
+            if (Says(response, preset.W("doneReasonField"), preset.W("lengthReason")))
+                throw new AIReplyIncompleteException(preset.CutShortMessage);
+            if (MessageText(preset, response) is { } text) return text;
+            throw new InvalidOperationException(preset.UnreadableReplyMessage);
+        }
+    }
+
+    private sealed class AnthropicMessagesAdapter(AIProtocolPreset preset) : IAIProviderAdapter, IReplyTokenLimitAdapter
+    {
+        public int? RequestedOutputTokens(AIPurpose purpose) => preset.ReplyTokenCap > 0 ? preset.ReplyTokenCap : null;
+        public bool? SupportsTextGeneration(JsonElement entry, Uri generationEndpoint) =>
+            Says(entry, preset.W("typeField"), preset.W("modelObjectType")) && entry.TryGetProperty("capabilities", out var capabilities)
+            && capabilities.ValueKind == JsonValueKind.Object && entry.TryGetProperty("max_input_tokens", out var input)
+            && input.ValueKind == JsonValueKind.Number && input.TryGetInt64(out var capacity) && capacity > 0 ? true : null;
+
+        public IReadOnlyList<string> ReasoningChoices(JsonElement entry)
+        {
+            if (!entry.TryGetProperty("capabilities", out var capabilities) || capabilities.ValueKind != JsonValueKind.Object
+                || !capabilities.TryGetProperty("effort", out var effort) || effort.ValueKind != JsonValueKind.Object
+                || !effort.TryGetProperty("supported", out var supported) || supported.ValueKind != JsonValueKind.True) return [];
+            return effort.EnumerateObject().Where(option => option.Value.ValueKind == JsonValueKind.Object
+                && option.Value.TryGetProperty("supported", out var allowed) && allowed.ValueKind == JsonValueKind.True)
+                .Select(option => option.Name).Where(name => name.Length > 0 && AIWireOptions.IsValidEffort(name)).Distinct(StringComparer.Ordinal).ToArray();
+        }
+
+        public string CreateCappedRequest(string model, AIRequest request, int replyTokens, bool stream = false)
+        {
+            var body = new JsonObject
+            {
+                [preset.W("modelField")] = model, [preset.W("maxTokensField")] = request.Capacity?.LimitOutput(replyTokens) ?? replyTokens, [preset.W("streamField")] = stream,
+                [preset.W("systemField")] = request.Instructions,
+                [preset.W("messagesField")] = new JsonArray(new JsonObject { [preset.W("roleField")] = preset.W("userRole"), [preset.W("contentField")] = request.UserInput }),
+            };
+            if (request.ReasoningEffort is { Length: > 0 } effort && AIWireOptions.IsValidEffort(effort))
+                body["output_config"] = new JsonObject { ["effort"] = effort };
+            return body.ToJsonString();
+        }
+
+        public AIProtocolPreset Preset => preset;
+        public string Id => preset.Id;
+        public string Name => preset.Name;
+        public string Describe => preset.Describe;
+        public bool SupportsStreaming => true;
+        public string CreateRequest(string model, string reviewedMessage) => CreateRequest(model, AIRequest.CurrentText(reviewedMessage));
+        public string CreateRequest(string model, AIRequest request) => CreateCappedRequest(model, request, preset.ReplyTokenCap);
+        public string CreateStreamingRequest(string model, AIRequest request, string instructionRole) => CreateCappedRequest(model, request, preset.ReplyTokenCap, true);
+        public string ReadResponse(JsonElement response)
+        {
+            if (Says(response, preset.W("stopReasonField"), preset.W("maxTokensReason")))
+                throw new AIReplyIncompleteException(preset.CutShortMessage);
+            if (response.TryGetProperty(preset.W("contentField"), out var content) && content.ValueKind == JsonValueKind.Array)
+            {
+                var parts = content.EnumerateArray().Where(p => Says(p, preset.W("typeField"), preset.W("textType"))
+                    && p.TryGetProperty(preset.W("textField"), out var text) && text.ValueKind == JsonValueKind.String)
+                    .Select(p => p.GetProperty(preset.W("textField")).GetString()).ToArray();
                 if (parts.Length > 0) return string.Join("\n", parts);
                 if (content.GetArrayLength() == 0) return "";
             }
-            throw new InvalidOperationException("The request failed because the response does not contain Claude Messages text. Check the Anthropic protocol, endpoint and model.");
+            throw new InvalidOperationException(preset.UnreadableReplyMessage);
         }
     }
 }
@@ -142,9 +312,106 @@ public sealed record AIConnectionProfile(string Id, string Name, string Provider
 {
     /// <summary>Characters Tern can send to this AI at one time. Older saved connections receive the default.</summary>
     [System.Text.Json.Serialization.JsonConverter(typeof(SendCharactersJsonConverter))]
-    public int? SendCharacters { get; init; } = AIConnectionRules.NormalizeSendCharacters(SendCharacters);
-}
+    public int? SendCharacters
+    {
+        get
+        {
+            using var settings = AIConfig.ForRequest(Settings?.Limits);
+            return field ?? AIConnectionRules.DefaultSendCharacters;
+        }
+        init;
+    } = SendCharacters;
 
+    /// <summary>The explicit reasoning option for the Smart role. A blank value uses the selected provider's default.</summary>
+    public string? ReasoningEffort { get; init; }
+
+    /// <summary>The independent Fast-role option. A missing or empty value leaves effort to the selected provider.</summary>
+    public string? FastReasoningEffort { get; init; }
+
+    public string? EffortFor(AIPurpose purpose) => EffortFor(RouteFor(purpose));
+
+    private string? EffortFor(AIModelRoute route)
+    {
+        var known = route.Tier == AIModelTier.Fast ? FastCapabilities : SmartCapabilities;
+        var effort = route.Tier == AIModelTier.Fast ? FastReasoningEffort : ReasoningEffort;
+        if (known is null) return string.IsNullOrEmpty(effort) ? null : effort;
+        return known.Model == route.Model ? known.ResolveReasoning(effort) : null;
+    }
+
+    /// <summary>How many parts can be sent together. Blank uses the configured default.</summary>
+    public int? PartsAtOnce { get; init; }
+
+    /// <summary>The Fast model, used for short, simple features. <see cref="Model"/> is the Smart model. Either may be blank, never both.</summary>
+    public string? FastModel { get; init; }
+
+    /// <summary>Read only: an earlier format kept the Smart model under its own name.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("SmartModel"), System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacySmartModel { get; init; }
+
+    /// <summary>The model used for the Smart tier: its own field, or the Fast model when it is blank.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string SmartEffective => AIConnectionRules.EffectiveModel(Model, FastModel);
+
+    /// <summary>The model used for the Fast tier: its own field, or the Smart model when it is blank.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string FastEffective => AIConnectionRules.EffectiveModel(FastModel, Model);
+
+    /// <summary>Short text for lists and summaries: one name when both tiers share a model, otherwise both.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ModelSummary => AIConnectionRules.SummarizeModels(FastModel, Model);
+
+    public AIModelCapabilities? FastCapabilities { get; init; }
+    public AIModelCapabilities? SmartCapabilities { get; init; }
+
+    internal AIRequest Bind(AIRequest request)
+    {
+        var route = RouteFor(request.Purpose);
+        if (route.Problem is not null) throw new InvalidOperationException(route.Problem);
+        var selected = route.Tier == AIModelTier.Fast ? FastCapabilities : SmartCapabilities;
+        if (selected?.Model != route.Model) selected = null;
+        var effort = EffortFor(route);
+        return request with { Capacity = selected?.Capacity, ConnectionId = Id, ReasoningEffort = effort, ReasoningToggle = selected?.ReasoningToggles?.For(effort) };
+    }
+
+    internal AIModelRoute RouteFor(AIPurpose purpose) =>
+        AIModelRoute.For(AIFeatureProfiles.For(purpose), FastModel, Model, FastCapabilities, SmartCapabilities, FastReasoningEffort, ReasoningEffort);
+
+    public string ModelFor(AIPurpose purpose)
+    {
+        var route = RouteFor(purpose);
+        return route.Problem is null ? route.Model : throw new InvalidOperationException(route.Problem);
+    }
+
+    /// <summary>How Tern talks to this connection: wire format, authentication and extra headers, reply cap and protocol rules. Saved with the connection.</summary>
+    public Tern.App.AI.AIProtocolPreset? Settings { get; init; }
+
+    /// <summary>The saved protocol settings. A connection saved before they existed starts from the data-file template of its protocol until it is upgraded.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Tern.App.AI.AIProtocolPreset Protocol => Settings ?? Tern.App.AI.AIConfig.Current.Protocol(Provider);
+
+    // A legacy implicit send limit and its serialized explicit value describe the same profile.
+    private (string Id, string Name, string Provider, string Endpoint, string Model, string? Service,
+        bool CustomEndpoint, string? Discovery, string? Workspace, int? Timeout, int? SendLimit,
+        string? Effort, string? FastEffort, int? Parts, string? Fast, string? LegacySmart, AIProtocolPreset? Settings) Metadata =>
+        (Id, Name, Provider, Endpoint, Model, ServiceId, UseCustomEndpoint, DiscoveryEndpoint, WorkspaceId,
+            TimeoutSeconds, SendCharacters, ReasoningEffort, FastReasoningEffort, PartsAtOnce, FastModel, LegacySmartModel, Settings);
+
+    public bool Equals(AIConnectionProfile? other) => ReferenceEquals(this, other) || other is not null && Metadata.Equals(other.Metadata)
+        && FastCapabilities == other.FastCapabilities && SmartCapabilities == other.SmartCapabilities;
+    public override int GetHashCode() => HashCode.Combine(Metadata, FastCapabilities, SmartCapabilities);
+    public override string ToString() => Name;
+
+    internal bool Matches(AIConnectionProfile? other) => this == other;
+
+    /// <summary>Older connections have one model: both tiers start with it.</summary>
+    internal AIConnectionProfile Upgraded()
+    {
+        var smart = !string.IsNullOrWhiteSpace(LegacySmartModel) ? LegacySmartModel.Trim() : Model;
+        var settings = Settings ?? Tern.App.AI.AIConfig.CloneProtocol(Tern.App.AI.AIConfig.Current.Protocol(Provider));
+        return FastModel is not null && LegacySmartModel is null && Settings is not null ? this
+            : this with { Model = smart, FastModel = FastModel ?? smart, LegacySmartModel = null, Settings = settings };
+    }
+}
 public sealed class AIConnectionsChangedEventArgs(string directory) : EventArgs
 {
     public string Directory { get; } = directory;
@@ -159,26 +426,34 @@ public interface IAIProfileStore
 
 public sealed class AIProfileStore(string directory) : IAIProfileStore
 {
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> Locks = new(StringComparer.OrdinalIgnoreCase);
     public string FilePath { get; } = Path.Combine(directory, "ai-connections.json");
     public IReadOnlyList<AIConnectionProfile> Load()
     {
-        lock (Locks.GetOrAdd(Path.GetFullPath(FilePath), _ => new object())) return LoadCore();
+        lock (ProfileStorageLocks.For(FilePath)) return LoadCore();
     }
-    private IReadOnlyList<AIConnectionProfile> LoadCore()
+    private AIConnectionProfile[] LoadCore()
     {
+        using var defaults = AIConfig.ForRequest(null);
         if (!File.Exists(FilePath)) return [];
         // Readers must permit atomic replacement while another window saves.
         byte[] saved;
         using (var input = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
         {
-            if (input.Length > 1_048_576) throw new InvalidOperationException("The AI connection metadata file exceeds its size limit.");
+            if (input.Length > AIConfig.Limit("profileFileBytes")) throw new InvalidOperationException(AIConfig.Message("err.profileFileSize"));
             saved = new byte[input.Length];
             input.ReadExactly(saved);
         }
-        var profiles = JsonSerializer.Deserialize<AIConnectionProfile[]>(saved) ?? [];
+        var loaded = JsonSerializer.Deserialize<AIConnectionProfile[]>(saved) ?? [];
+        var upgraded = loaded.Any(profile => profile is { FastModel: null } or { LegacySmartModel: not null });
+        var profiles = loaded.Select(profile =>
+        {
+            if (profile is null) throw new InvalidOperationException(AIConfig.Message("err.profileInvalid"));
+            var upgradedProfile = profile.Upgraded();
+            using var settings = AIConfig.ForRequest(upgradedProfile.Protocol.Limits);
+            return upgradedProfile with { SendCharacters = AIConnectionRules.NormalizeSendCharacters(upgradedProfile.SendCharacters) };
+        }).ToArray();
         foreach (var profile in profiles) Validate(profile);
-        if (AIConnectionRules.NeedsSendCharactersUpdate(saved, _ => true))
+        if (upgraded || AIConnectionRules.NeedsSendCharactersUpdate(saved, profiles.Select(profile => profile.SendCharacters).ToArray()))
         {
             // The corrected value still applies this session if the file is read-only. Saving is tried again next time.
             try { SaveCore(profiles); }
@@ -188,10 +463,11 @@ public sealed class AIProfileStore(string directory) : IAIProfileStore
     }
     public void Save(IReadOnlyList<AIConnectionProfile> profiles)
     {
-        lock (Locks.GetOrAdd(Path.GetFullPath(FilePath), _ => new object())) SaveCore(profiles);
+        lock (ProfileStorageLocks.For(FilePath)) SaveCore(profiles);
     }
     private void SaveCore(IReadOnlyList<AIConnectionProfile> profiles)
     {
+        using var defaults = AIConfig.ForRequest(null);
         foreach (var profile in profiles) Validate(profile);
         Directory.CreateDirectory(directory);
         var temporary = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -213,15 +489,17 @@ public sealed class AIProfileStore(string directory) : IAIProfileStore
     }
     internal static void Validate(AIConnectionProfile? profile)
     {
-        if (profile is null || !Guid.TryParseExact(profile.Id, "N", out _) || string.IsNullOrWhiteSpace(profile.Name) || profile.Name.Length > 100
-            || string.IsNullOrWhiteSpace(profile.Model) || profile.Model.Length > 256 || !AIConnectionRules.IsValidSendCharacters(profile.SendCharacters)
+        using var settings = AIConfig.ForRequest(profile?.Settings?.Limits);
+        if (profile is null || !Guid.TryParseExact(profile.Id, "N", out _) || string.IsNullOrWhiteSpace(profile.Name) || profile.Name.Length > AIConfig.Limit("profile.nameLength")
+            || string.IsNullOrWhiteSpace(profile.SmartEffective) || (profile.Model?.Length ?? 0) > AIConfig.Limit("modelLength") || (profile.FastModel?.Length ?? 0) > AIConfig.Limit("modelLength") || (profile.ReasoningEffort is { } effort && !AIWireOptions.IsValidEffort(effort)) || (profile.FastReasoningEffort is { } fastEffort && !AIWireOptions.IsValidEffort(fastEffort)) || !AIConnectionRules.IsValidSendCharacters(profile.SendCharacters) || !AIConcurrency.IsValid(profile.PartsAtOnce)
             || !Uri.TryCreate(profile.Endpoint, UriKind.Absolute, out var endpoint) || !AIConnectionClient.IsAllowedEndpoint(endpoint))
-            throw new InvalidOperationException("An AI connection profile is invalid. Its original metadata file has been preserved.");
-        _ = AIProviders.Get(profile.Provider);
+            throw new InvalidOperationException(AIConfig.Message("err.profileInvalid"));
+        if (AIConfig.CheckProtocol(profile.Protocol) is not null) throw new InvalidOperationException(AIConfig.Message("err.profileProtocol"));
+        _ = AIProviders.For(profile);
         var serviceId = AIServices.ServiceFor(profile);
-        var errors = AIConnectionRules.Errors(new AIConnectionInputs(serviceId, profile.Provider, profile.Endpoint, profile.Model,
-            AIServices.Get(serviceId).RequiresCredential ? "metadata-validation-only" : "", profile.DiscoveryEndpoint ?? "", profile.WorkspaceId ?? "", profile.TimeoutSeconds));
-        if (errors.Count > 0) throw new InvalidOperationException("An AI connection profile contains invalid endpoint or protocol settings. Its original metadata file has been preserved.");
+        var errors = AIConnectionRules.Errors(new AIConnectionInputs(serviceId, profile.Provider, profile.Endpoint, profile.SmartEffective,
+            "", profile.DiscoveryEndpoint ?? "", profile.WorkspaceId ?? "", profile.TimeoutSeconds, Settings: profile.Protocol), requireCredential: false);
+        if (errors.Count > 0) throw new InvalidOperationException(AIConfig.Message("err.profileEndpoint"));
     }
 }
 
@@ -234,13 +512,13 @@ public sealed class AIConnectionManager(IAIProfileStore profilesStore, IAICreden
     {
         AIProfileStore.Validate(profile);
         if (current.Any(p => p.Id != profile.Id && p.Name.Trim().Equals(profile.Name.Trim(), StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("A connection with this name already exists. Choose a different name.", nameof(profile));
+            throw new ArgumentException(AIConfig.Message("err.nameExists"), nameof(profile));
         var previous = current.FirstOrDefault(p => p.Id == profile.Id);
         var previousKey = previous is null ? null : credentials.Read(profile.Id);
         if (previous is not null && !string.IsNullOrEmpty(previousKey) && (key is null || key == previousKey)
             && (!AIConnectionRules.SameOrigin(previous.Endpoint, profile.Endpoint) || previous.Provider != profile.Provider
                 || AIServices.ServiceFor(previous) != AIServices.ServiceFor(profile)) && !allowCredentialReuse)
-            throw new InvalidOperationException("Explicitly approve using the stored credential at the changed destination and protocol, or supply a replacement.");
+            throw new InvalidOperationException(AIConfig.Message("err.approveCredential"));
         var updated = current.Where(p => p.Id != profile.Id).Append(profile).ToArray();
         Update(profile.Id, key ?? credentials.Read(profile.Id) ?? "", current, updated);
         NotifyChanged();
@@ -274,8 +552,8 @@ public sealed class AIConnectionManager(IAIProfileStore profilesStore, IAICreden
             try { if (previousKey is null) credentials.Remove(id); else credentials.Save(id, previousKey); }
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or PlatformNotSupportedException) { restored = false; }
             throw new InvalidOperationException(restored
-                ? "Secure credential storage failed. The previous connection settings were restored."
-                : "Secure credential storage failed and restoration was incomplete. Review this connection before using it.");
+                ? AIConfig.Message("err.vaultRestored")
+                : AIConfig.Message("err.vaultPartial"));
         }
     }
 }

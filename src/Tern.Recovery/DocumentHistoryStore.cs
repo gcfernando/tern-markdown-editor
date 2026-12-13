@@ -53,7 +53,7 @@ public sealed class DocumentHistoryStore(string root, long byteBudget = Document
     /// A history folder belongs to one file, not just one path. A different file created later at the same path
     /// (deleted and recreated outside Tern) must not inherit it. Folders from before this check are compared by age.
     /// </summary>
-    private Ownership Evaluate(string directory, string path, out long? created)
+    private static Ownership Evaluate(string directory, string path, out long? created)
     {
         created = FileIdentity.TryGetCreationTicks(path);
         if (created is null || !Directory.Exists(directory)) return Ownership.Unknown;

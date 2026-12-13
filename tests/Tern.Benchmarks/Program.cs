@@ -13,7 +13,8 @@ using Tern.Workspaces;
 
 namespace Tern.Benchmarks;
 
-internal sealed record Measurement(string Name, string Unit, int Runs, double Min, double P50, double P95, double Max, string Notes);
+internal sealed record Measurement(string Name, string Unit, int Runs, double Min, double P50, double P95, double Max,
+    string Notes, IReadOnlyList<double> Samples, IReadOnlyList<long> AllocatedBytes);
 
 internal static class Program
 {
@@ -124,15 +125,18 @@ internal static class Program
         }
 
         var samples = new double[runs];
+        var allocations = new long[runs];
         for (var i = 0; i < runs; i++)
         {
+            var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
             var timer = Stopwatch.StartNew();
             action();
             timer.Stop();
             samples[i] = timer.Elapsed.TotalMilliseconds;
+            allocations[i] = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
         }
 
-        Record(name, "ms", samples, notes);
+        Record(name, "ms", samples, notes, allocations);
     }
 
     private static async Task MeasureAsync(string name, int runs, Func<Task> action, string notes = "", int warmup = 1)
@@ -143,22 +147,26 @@ internal static class Program
         }
 
         var samples = new double[runs];
+        var allocations = new long[runs];
         for (var i = 0; i < runs; i++)
         {
+            var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
             var timer = Stopwatch.StartNew();
             await action();
             timer.Stop();
             samples[i] = timer.Elapsed.TotalMilliseconds;
+            allocations[i] = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
         }
 
-        Record(name, "ms", samples, notes);
+        Record(name, "ms", samples, notes, allocations);
     }
 
-    private static void Record(string name, string unit, double[] samples, string notes)
+    private static void Record(string name, string unit, double[] samples, string notes, long[]? allocations = null)
     {
         var sorted = samples.Order().ToArray();
         double Percentile(double p) => sorted[Math.Min(sorted.Length - 1, (int)Math.Ceiling(p * sorted.Length) - 1)];
-        var m = new Measurement(name, unit, sorted.Length, sorted[0], Percentile(0.5), Percentile(0.95), sorted[^1], notes);
+        var m = new Measurement(name, unit, sorted.Length, sorted[0], Percentile(0.5), Percentile(0.95), sorted[^1],
+            notes, samples, allocations ?? []);
         Results.Add(m);
         Console.WriteLine($"{m.Name,-58} n={m.Runs,-4} min {m.Min,9:F2}  p50 {m.P50,9:F2}  p95 {m.P95,9:F2}  max {m.Max,9:F2} {m.Unit}  {m.Notes}");
     }
@@ -389,11 +397,16 @@ internal static class Program
         var builder = new StringBuilder();
         builder.AppendLine(CultureInfo.InvariantCulture, $"Machine: {RuntimeInformation.OSDescription}, {Environment.ProcessorCount} logical cores, {RuntimeInformation.FrameworkDescription}, {GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 1024 / 1024 / 1024.0:F1} GB RAM visible to the GC");
         builder.AppendLine();
-        builder.AppendLine("| Measurement | Runs | Min | P50 | P95 | Max | Unit | Notes |");
-        builder.AppendLine("|---|---:|---:|---:|---:|---:|---|---|");
+        builder.AppendLine("Allocation deltas are process-wide managed allocations, including concurrent work and measurement overhead; single observations without allocation samples show -.");
+        builder.AppendLine();
+        builder.AppendLine("| Measurement | Runs | Min | P50 | P95 | Max | Unit | Alloc P50 bytes | Alloc P95 bytes | Alloc max bytes | Notes |");
+        builder.AppendLine("|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---|");
         foreach (var m in Results)
         {
-            builder.AppendLine(CultureInfo.InvariantCulture, $"| {m.Name} | {m.Runs} | {m.Min:F2} | {m.P50:F2} | {m.P95:F2} | {m.Max:F2} | {m.Unit} | {m.Notes} |");
+            var allocations = m.AllocatedBytes.Order().ToArray();
+            string Allocation(double percentile) => allocations.Length == 0 ? "-"
+                : allocations[Math.Min(allocations.Length - 1, (int)Math.Ceiling(percentile * allocations.Length) - 1)].ToString(CultureInfo.InvariantCulture);
+            builder.AppendLine(CultureInfo.InvariantCulture, $"| {m.Name} | {m.Runs} | {m.Min:F2} | {m.P50:F2} | {m.P95:F2} | {m.Max:F2} | {m.Unit} | {Allocation(0.5)} | {Allocation(0.95)} | {Allocation(1)} | {m.Notes} |");
         }
 
         File.WriteAllText(Path.Combine(directory, "results.md"), builder.ToString());

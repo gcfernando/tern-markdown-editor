@@ -2,13 +2,15 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
-    [ValidateSet(1,1000)][int]$DocumentCount = 1
+    [ValidateSet(1,1000)][int]$DocumentCount = 1,
+    [string]$PreviousExecutable
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Native editing verification requires Windows.' }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$application = [IO.Path]::GetFullPath($Executable)
+$application = (Get-Item -LiteralPath $Executable -ErrorAction Stop).FullName
+$previousApplication = if ($PreviousExecutable) { (Get-Item -LiteralPath $PreviousExecutable -ErrorAction Stop).FullName } else { $application }
 $evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
 if (Test-Path -LiteralPath $evidence) { throw 'Preserve existing evidence; choose a fresh directory.' }
 [void][IO.Directory]::CreateDirectory($evidence)
@@ -27,9 +29,12 @@ $original = $originalTexts[$note]
 $expected = $original + "`nEdited through the packaged editor's Windows UI Automation Value pattern.`n"
 $runs = [Collections.Generic.List[object]]::new()
 $transientSaveReads = [Collections.Generic.List[string]]::new()
+$transientStartupReads = [Collections.Generic.List[string]]::new()
 
 function Start-OwnedProcess([int]$run, [string[]]$documents) {
-    $start = [Diagnostics.ProcessStartInfo]::new($application)
+    # The previous release writes the session. Reopening and forwarding then use the candidate.
+    $binary = if ($run -eq 1) { $previousApplication } else { $application }
+    $start = [Diagnostics.ProcessStartInfo]::new($binary)
     $start.UseShellExecute = $false
     $start.WorkingDirectory = $evidence
     $start.RedirectStandardOutput = $true
@@ -87,8 +92,16 @@ function Start-OwnedApplication([int]$run) {
             $entry.automationReadMilliseconds.Add($probe.Elapsed.TotalMilliseconds)
         }
         if ($process.MainWindowHandle -ne [IntPtr]::Zero -and (Test-Path -LiteralPath $trace)) {
-            $startup = [IO.File]::ReadAllText($trace) | ConvertFrom-Json
-            if ('startup-complete-dispatch' -in @($startup.phases.phase)) {
+            $startup = $null
+            try {
+                $startup = [IO.File]::ReadAllText($trace) | ConvertFrom-Json
+            } catch [IO.FileNotFoundException] {
+                $transientStartupReads.Add($_.Exception.Message)
+            } catch [IO.IOException] {
+                if (($_.Exception.HResult -band 0xffff) -notin 32,33) { throw }
+                $transientStartupReads.Add($_.Exception.Message)
+            }
+            if ($null -ne $startup -and 'startup-complete-dispatch' -in @($startup.phases.phase)) {
                 $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
                 if ($root.Current.ProcessId -ne $process.Id) { throw 'Automation window does not belong to the task-owned process.' }
                 $entry.startupMilliseconds = $entry.clock.Elapsed.TotalMilliseconds
@@ -162,19 +175,7 @@ function Confirm-SavedText($value) {
     throw "Native Save did not persist the exact edited text within 30 seconds; transient missing-path reads: $($transientSaveReads.Count)."
 }
 
-try {
-    $root = Start-OwnedApplication 1
-    $value = Get-EditorValue $root
-    if ($value.Current.Value -cne $original) { throw 'Native editor did not load the exact fixture text.' }
-    Confirm-OpenDocumentCount
-    $value.SetValue($expected)
-    if ($value.Current.Value -cne $expected) { throw 'Native editor did not retain the automation edit.' }
-    $saveCondition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, 'Save document')
-    $save = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $saveCondition)
-    if ($null -eq $save) { throw 'The native automation tree does not expose Save document.' }
-    $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    Confirm-SavedText $value
+function Confirm-Forwarding($value) {
     if ($DocumentCount -eq 1) {
         $forwardedNote = Join-Path $evidence 'forwarded file with spaces.md'
         $forwardedText = "# Native forwarding`n`nA second synthetic local document.`n"
@@ -192,23 +193,44 @@ try {
             throw 'Opening forwarded arguments changed saved fixture text.'
         }
     }
+}
+
+try {
+    $root = Start-OwnedApplication 1
+    $value = Get-EditorValue $root
+    if ($value.Current.Value -cne $original) { throw 'Native editor did not load the exact fixture text.' }
+    if (-not $PreviousExecutable) { Confirm-OpenDocumentCount }
+    $value.SetValue($expected)
+    if ($value.Current.Value -cne $expected) { throw 'Native editor did not retain the automation edit.' }
+    $saveCondition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Save document')
+    $save = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $saveCondition)
+    if ($null -eq $save) { throw 'The native automation tree does not expose Save document.' }
+    $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Confirm-SavedText $value
+    if (-not $PreviousExecutable) { Confirm-Forwarding $value }
     Close-OwnedApplication $runs[0]
+    if ($PreviousExecutable) { Confirm-OpenDocumentCount }
     $root = Start-OwnedApplication 2
     if ((Get-EditorValue $root).Current.Value -cne $expected) { throw 'Native restart did not reopen the saved edit.' }
     if ($DocumentCount -eq 1000) { Confirm-OpenDocumentCount }
-    Close-OwnedApplication $runs[$runs.Count - 1]
+    if ($PreviousExecutable) { Confirm-Forwarding (Get-EditorValue $root) }
+    Close-OwnedApplication ($runs | Where-Object run -eq 2)
     foreach ($path in $notes) {
         $text = if ($path -eq $note) { $expected } else { $originalTexts[$path] }
         if ([IO.File]::ReadAllText($path) -cne $text) { throw 'Native verification changed an unexpected fixture.' }
     }
     $result = [ordered]@{
         schemaVersion=1; status='passed'; executable=$application
+        initialVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($previousApplication).ProductVersion
+        reopenedVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($application).ProductVersion
         executableSha256=(Get-FileHash -LiteralPath $application -Algorithm SHA256).Hash.ToLowerInvariant()
         fixture=$note; fixtureSha256=(Get-FileHash -LiteralPath $note -Algorithm SHA256).Hash.ToLowerInvariant()
         nativeValueEdit=$true; nativeSaveInvoke=$true; exactSavedText=$true
         nativeRestartReopened=$true; nativeSingleInstanceForwarding=($DocumentCount -eq 1); normalWindowExits=2
         simultaneousOpenDocuments=$DocumentCount; restoreWithoutArguments=($DocumentCount -eq 1000)
         transientSaveReads=$transientSaveReads
+        transientStartupReads=$transientStartupReads
         logicalProcessors=[Environment]::ProcessorCount; operatingSystem=[Environment]::OSVersion.VersionString
         runs=@($runs | ForEach-Object { [pscustomobject]@{
             run=$_.run; pid=$_.process.Id; startupMilliseconds=$_.startupMilliseconds
@@ -226,7 +248,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $evidence 'failure.json'), ([ordered]@{
         status='failed'; message=$_.Exception.Message; hresult=$_.Exception.HResult
         scriptStackTrace=$_.ScriptStackTrace; position=$_.InvocationInfo.PositionMessage
-        transientSaveReads=$transientSaveReads
+        transientSaveReads=$transientSaveReads; transientStartupReads=$transientStartupReads
     } | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
     throw
 } finally {
@@ -238,7 +260,10 @@ try {
         }
     }) | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
     foreach ($entry in $runs) {
-        if (-not $entry.process.HasExited) { $entry.process.Kill($true); $entry.process.WaitForExit() }
+        if (-not $entry.process.HasExited) {
+            Stop-Process -Id $entry.process.Id -ErrorAction Stop
+            if (-not $entry.process.WaitForExit(10000)) { throw "Task-owned process $($entry.process.Id) did not exit after termination." }
+        }
         [IO.File]::WriteAllText((Join-Path $evidence "stdout-$($entry.run).log"), $entry.stdout.GetAwaiter().GetResult())
         [IO.File]::WriteAllText((Join-Path $evidence "stderr-$($entry.run).log"), $entry.stderr.GetAwaiter().GetResult())
         $entry.process.Dispose()

@@ -466,7 +466,7 @@ public static class MathText
             }
         }
 
-        private MathNode ParseRoot()
+        private MathRoot ParseRoot()
         {
             Enter();
             MathNode? index = null;
@@ -497,7 +497,7 @@ public static class MathText
             return new MathRoot(radicand, index);
         }
 
-        private MathNode ParseText(string command)
+        private MathRun ParseText(string command)
         {
             var raw = ReadRawGroup();
             var textStyle = command switch
@@ -557,7 +557,7 @@ public static class MathText
             throw Error("Unsupported delimiter.");
         }
 
-        private MathNode ParseDelimited()
+        private MathDelimited ParseDelimited()
         {
             Enter();
             var left = ReadDelimiter();
@@ -568,7 +568,7 @@ public static class MathText
             return new MathDelimited(left, right, body);
         }
 
-        private MathNode ParseEnvironment()
+        private MathMatrix ParseEnvironment()
         {
             var name = ReadRawGroup().Trim();
             if (!Mappings.Environments.TryGetValue(name, out var env))

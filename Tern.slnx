@@ -16,6 +16,7 @@
     <Project Path="tests/Tern.Desktop.Tests/Tern.Desktop.Tests.csproj" />
     <Project Path="tests/Tern.Export.Tests/Tern.Export.Tests.csproj" />
     <Project Path="tests/Tern.PreviewView.Tests/Tern.PreviewView.Tests.csproj" />
+    <Project Path="tests/Tern.RecoveryCrashHost/Tern.RecoveryCrashHost.csproj" />
     <Project Path="tests/Tern.Rendering.Tests/Tern.Rendering.Tests.csproj" />
     <Project Path="tests/Tern.Security.Tests/Tern.Security.Tests.csproj" />
     <Project Path="tests/Tern.UnitTests/Tern.UnitTests.csproj" />

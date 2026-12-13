@@ -52,6 +52,11 @@ public sealed class ReadingControlsTests
     {
         foreach (var command in CommandRegistry.DefaultCommands())
         {
+            if (command.DefaultGesture is null)
+            {
+                Assert.Null(Tern.Desktop.Views.MainWindow.DesktopGesture(null));
+                continue;
+            }
             Assert.True(Gesture.TryParse(command.DefaultGesture, out var expected));
             var actual = Tern.Desktop.Views.MainWindow.DesktopGesture(command.DefaultGesture);
             Assert.NotNull(actual);

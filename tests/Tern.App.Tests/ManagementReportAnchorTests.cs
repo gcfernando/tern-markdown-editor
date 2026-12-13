@@ -6,6 +6,9 @@ namespace Tern.App.Tests;
 
 public sealed class ManagementReportAnchorTests
 {
+    private static readonly int[] EvidenceIds = [5];
+    private static readonly string[] ExpectedAnchorFields = ["id", "sourceId", "quoteStart", "quoteEnd"];
+
     private static readonly KnowledgeSource Source = new(13, @"C:\synthetic", @"C:\synthetic\plan.md", "plan.md", "Plan", null, 1, "", "", []);
     private const string Opening = "- Opening €20 — Café 😀.";
     private const string Closing = "- Closing ends here ✓.";
@@ -14,7 +17,7 @@ public sealed class ManagementReportAnchorTests
     private static string Reply(string start = Opening, string end = Closing, int sourceId = 13) => JsonSerializer.Serialize(new
     {
         title = "Budget conditions", headline = "Review the proposed budget", recommendation = "Confirm permission before acting.",
-        findings = new[] { new { title = "Budget condition", kind = "Fact", detail = "Permission remains conditional.", evidenceIds = new[] { 5 } } },
+        findings = new[] { new { title = "Budget condition", kind = "Fact", detail = "Permission remains conditional.", evidenceIds = EvidenceIds } },
         evidence = new[] { new { id = 5, sourceId, quoteStart = start, quoteEnd = end } },
     });
 
@@ -35,7 +38,7 @@ public sealed class ManagementReportAnchorTests
         KnowledgeReportBuilder.ValidateEvidence(draft.Report, [(Source, Note)]);
         KnowledgeReportBuilder.ValidateManagementContent(draft.Report);
         using var response = JsonDocument.Parse(Reply());
-        Assert.Equal(new[] { "id", "sourceId", "quoteStart", "quoteEnd" },
+        Assert.Equal(ExpectedAnchorFields,
             Assert.Single(response.RootElement.GetProperty("evidence").EnumerateArray()).EnumerateObject().Select(property => property.Name));
     }
 

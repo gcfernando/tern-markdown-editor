@@ -23,6 +23,13 @@ public static class EnumDisplayNames
         ThemeChoice.Harbor => "Harbor (dark blue)",
         ThemeChoice.Linen => "Linen (warm light)",
         ThemeChoice.Mist => "Mist (cool light)",
+        ThemeChoice.WindowsLight => "Windows 11 Light",
+        ThemeChoice.WindowsDark => "Windows 11 Dark",
+        ThemeChoice.OfficeWhite => "Office White",
+        ThemeChoice.OfficeColorful => "Office Colorful (blue)",
+        ThemeChoice.OfficeDarkGray => "Office Dark Gray",
+        ThemeChoice.Sepia => "Sepia (low glare)",
+        ThemeChoice.Nord => "Nord (dark)",
         _ => throw new ArgumentOutOfRangeException(nameof(value))
     };
 

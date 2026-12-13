@@ -1,4 +1,4 @@
-using Avalonia.Automation;
+﻿using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -27,7 +27,7 @@ public class CurrentDialogScreenshotsTests
             await Task.Delay(100);
             Dispatcher.UIThread.RunJobs();
             Assert.True(window.CanResize);
-            Assert.False(window.CanMaximize);
+            Assert.True(window.CanMaximize);
             Assert.False(window.CanMinimize);
             using var bitmap = window.CaptureRenderedFrame();
             Assert.NotNull(bitmap);
@@ -56,15 +56,12 @@ public class CurrentDialogScreenshotsTests
         var ai = new AIConnectionsWindow(Path.Combine(fixture.AppData, "current-39-ai"), openCopilot: owner => new CopilotConnectionWindow().ShowDialog(owner));
         await Capture(ai, "ai-choose-service");
         Find<Button>(ai, "Next step").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Find<TextBox>(ai, "Model name").Text = "example-model-id";
-        Find<TextBox>(ai, "API key (saved only when you choose Save connection)").Text = "synthetic-test-key";
-        await Capture(ai, "ai-configure");
         Find<Button>(ai, "Next step").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        ai.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try your own message (optional)")).IsExpanded = true;
-        ai.UpdateLayout(); Dispatcher.UIThread.RunJobs();
-        Find<TextBox>(ai, "Exact message to send").Text = "Summarize the purpose of a Markdown workspace.";
+        Find<TextBox>(ai, "Smart model").Text = "example-model-id";
+        Find<TextBox>(ai, "API key (saved only when you choose Save connection)").Text = "synthetic-test-key"; ai.AssumeConnectedForTests();
+        await Capture(ai, "ai-configure");
+        for (var i = 0; i < 3; i++) Find<Button>(ai, "Next step").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Capture(ai, "ai-review");
-        Assert.False(Find<CheckBox>(ai, AIConnectionsWindow.TestConsentText).IsChecked);
         ai.Close();
     }
 

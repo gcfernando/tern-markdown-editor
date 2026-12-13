@@ -129,7 +129,9 @@ public sealed class Question35SampleTests
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Tern.slnx"))) directory = directory.Parent;
         Assert.NotNull(directory);
         var current = Path.Combine(directory.FullName, "inputs", "Data-Science-and-Machine-Learning.md");
-        var path = File.Exists(current) ? current : Path.Combine(directory.FullName, "MD Files Samples 02", "supervised_learning.md");
+        var original = Path.Combine(directory.FullName, "MD Files Samples 02", "supervised_learning.md");
+        var bundled = Path.Combine(directory.FullName, "tests", "Fixtures", "MarkdownSamples", "Data_Science_Handbook.md");
+        var path = File.Exists(current) ? current : File.Exists(original) ? original : bundled;
         Assert.True(File.Exists(path), "Supply inputs/Data-Science-and-Machine-Learning.md or the original question 35 fixture; this test does not silently skip it.");
         return path;
     }

@@ -13,6 +13,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class GuiPreferencesAndTutorTests
 {
+    private static readonly string[] ExpectedIgnorePatterns = ["keep/"];
+
     private static void Click(Window window, string label) => window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
     [AvaloniaFact]
@@ -30,7 +32,7 @@ public sealed class GuiPreferencesAndTutorTests
         Click(prompt, "Discard changes");
         await Task.Delay(20); Dispatcher.UIThread.RunJobs();
         Assert.False(dialog.IsVisible);
-        Assert.Equal(new[] { "keep/" }, live.WorkspaceExclusions);
+        Assert.Equal(ExpectedIgnorePatterns, live.WorkspaceExclusions);
         Assert.Equal(14, live.EditorFontSize);
         Assert.Equal(originalGesture, f.Shell.Registry.GetGesture(CommandIds.Save));
     }
@@ -46,6 +48,10 @@ public sealed class GuiPreferencesAndTutorTests
         Assert.Equal(14, f.Shell.Settings.EditorFontSize); Assert.Equal(23, dialog.WorkingSettings.EditorFontSize);
         Assert.Contains(dialog.GetVisualDescendants().OfType<TextBlock>(), t => t.Text?.Contains("could not be saved", StringComparison.Ordinal) == true);
         fail = false; Click(dialog, "Apply"); Assert.Equal(23, f.Shell.Settings.EditorFontSize);
+        await Task.Delay(20); Dispatcher.UIThread.RunJobs();
+        Assert.False(dialog.IsVisible);
+        dialog = new SettingsWindow(f.Shell.Settings, f.Shell.Registry, commit: () => { });
+        dialog.Show(f.Window); dialog.UpdateLayout(); Dispatcher.UIThread.RunJobs();
         dialog.WorkingSettings.EditorFontSize = 31; Click(dialog, "Cancel"); Assert.Equal(23, f.Shell.Settings.EditorFontSize);
         var prompt = Assert.Single(dialog.OwnedWindows.OfType<PromptWindow>());
         Click(prompt, "Discard changes");

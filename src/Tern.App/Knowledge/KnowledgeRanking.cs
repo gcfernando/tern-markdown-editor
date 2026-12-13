@@ -1,3 +1,4 @@
+using Tern.App.AI;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -84,14 +85,8 @@ internal readonly record struct ReleaseSection(int HeadingIndex, Version? Number
 /// <summary>Finds what a question means and scores notes by name, headings and content. Common words count for little.</summary>
 internal static partial class KnowledgeRanking
 {
-    private const int MaximumStems = 18;
-    internal const string MeaningLabel = "similar meaning";
-    private static readonly string[] ChangeStems = ["changelog", "chang", "releas", "version", "histor", "updat", "whatsnew", "news", "revision"];
-    private static readonly string[][] MeaningGroups =
-    [
-        ["privat", "privacy", "confidential"], ["cost", "budget", "price", "spend", "expens"], ["deadline", "due", "schedul"],
-        ["owner", "responsib", "assign"], ["decision", "decid", "approv"], ["task", "todo", "action"], ["install", "setup"],
-    ];
+    private static int MaximumStems => AIConfig.Limit("knowledge.rankingMaxStems");
+    internal static string MeaningLabel => AIConfig.Message("knowledge.meaningLabel");
 
     internal static bool AsksForChanges(string question) => !AsksForVersionRange(question)
         && (WhatsNew().IsMatch(question) || (RecentWord().IsMatch(question) && ChangeWord().IsMatch(question)));
@@ -115,32 +110,37 @@ internal static partial class KnowledgeRanking
         var concepts = new List<SearchConcept>();
         var range = AsksForVersionRange(question);
         var changes = range || AsksForChanges(question);
-        if (changes) concepts.Add(new(range ? "version history" : "recent changes", ChangeStems, false));
+        if (changes) concepts.Add(new(range ? "version history" : "recent changes", AIConfig.Current.KnowledgeChangeStems, false));
         foreach (var term in terms)
         {
             if (changes && (RecentWord().IsMatch(term) || ChangeWord().IsMatch(term))) continue;
             var stem = KnowledgeRetrieval.Stem(term);
             if (concepts.Any(concept => concept.Stems.Contains(stem, StringComparer.Ordinal))) continue;
-            var group = MeaningGroups.FirstOrDefault(words => words.Any(word => stem.StartsWith(word, StringComparison.Ordinal)));
+            var group = AIConfig.Current.KnowledgeMeaningGroups.FirstOrDefault(words => words.Any(word => stem.StartsWith(word, StringComparison.Ordinal)));
             string[] variants = stem.Length > 0 && char.IsDigit(stem[0]) && stem.Contains('.')
                 ? [stem, "v" + stem]
                 : group is null ? [stem] : [stem, .. group.Where(word => word != stem)];
             concepts.Add(new(term, variants, named.Contains(term)));
         }
         var extra = (meaningTerms ?? []).SelectMany(term => WordPattern().Matches(term).Select(match => KnowledgeRetrieval.Stem(match.Value)))
-            .Where(stem => stem.Length >= 3).Distinct(StringComparer.Ordinal).Take(8).ToArray();
+            .Where(stem => stem.Length >= 3).Distinct(StringComparer.Ordinal).Take(AIConfig.Limit("knowledge.termCount")).ToArray();
         if (extra.Length > 0) concepts.Add(new(MeaningLabel, extra, false));
+        // Reserve a query slot for each original concept before spending slots on alternative spellings.
         var budget = MaximumStems;
-        return concepts.Select(concept =>
+        var retained = concepts.Where(concept => concept.Stems.Count > 0).Take(budget).ToArray();
+        var remaining = budget - retained.Length;
+        for (var index = 0; index < retained.Length; index++)
         {
-            var stems = concept.Stems.Take(Math.Max(1, budget)).ToArray();
-            budget -= stems.Length;
-            return concept with { Stems = stems };
-        }).ToArray();
+            var concept = retained[index];
+            var count = Math.Min(concept.Stems.Count, remaining + 1);
+            remaining -= count - 1;
+            retained[index] = concept with { Stems = concept.Stems.Take(count).ToArray() };
+        }
+        return retained;
     }
 
     /// <summary>Counts a stem only at the start of a word, so "tern" never matches "pattern" or "internal".</summary>
-    internal static int WordStartCount(string text, string stem, int limit = 8)
+    internal static int WordStartCount(string text, string stem, int limit = int.MaxValue)
     {
         var count = 0;
         for (var index = text.IndexOf(stem, StringComparison.OrdinalIgnoreCase); index >= 0 && count < limit;
@@ -152,7 +152,7 @@ internal static partial class KnowledgeRanking
     internal static bool HasWordStart(string text, string stem) => WordStartCount(text, stem, 1) > 0;
 
     internal static (double Score, double Coverage) Score(string relativePath, string title, IReadOnlyList<HeadingInfo> headings, string text,
-        IReadOnlyList<SearchConcept> concepts, Func<string, double> rarity, bool asksForChanges)
+        IReadOnlyList<SearchConcept> concepts, Func<string, double> rarity)
     {
         var name = Path.GetFileNameWithoutExtension(relativePath);
         var headingText = string.Join('\n', headings.Select(heading => heading.Text));
@@ -168,10 +168,10 @@ internal static partial class KnowledgeRanking
             var best = 0d;
             foreach (var stem in concept.Stems)
             {
-                double value = (HasWordStart(name, stem) ? 6 : 0) + (HasWordStart(title, stem) ? 4 : 0) + (HasWordStart(headingText, stem) ? 3 : 0);
-                var body = WordStartCount(text, stem);
-                // A short note focused on the subject should not lose to a very long note that mentions it in passing.
-                if (body > 0) value += Math.Min(2, 0.5 + 0.5 * Math.Log2(1 + body)) + Math.Min(2, body * 400d / Math.Max(400, text.Length));
+                // Normalize frequency by field length so a long document cannot win on repetition alone.
+                // A match in a short identifying field naturally carries more weight than a passing body mention.
+                double value = FieldMatch(name, stem) + FieldMatch(title, stem) + FieldMatch(headingText, stem)
+                    + FieldMatch(text, stem);
                 best = Math.Max(best, value * rarity(stem));
             }
             if (best <= 0) continue;
@@ -180,9 +180,15 @@ internal static partial class KnowledgeRanking
             matchedConcepts++;
             if (optional) { possible += weight; possibleConcepts++; }
         }
-        if (asksForChanges && score > 0 && ReleaseHeadings(headings).Count >= 2) score += 3;
         // A note can answer most of a question without its rarest word, so either measure of fit is enough.
         return (score, possible > 0 ? Math.Max(matched / possible, matchedConcepts / (double)possibleConcepts) : 0);
+    }
+
+    private static double FieldMatch(string field, string stem)
+    {
+        if (field.Length == 0) return 0;
+        var count = WordStartCount(field, stem);
+        return Math.Log(1d + count) / Math.Log(1d + field.Length);
     }
 
     internal static IReadOnlyList<ReleaseSection> ReleaseHeadings(IReadOnlyList<HeadingInfo> headings)
@@ -202,6 +208,7 @@ internal static partial class KnowledgeRanking
     internal static ReleaseSection? NewestRelease(IReadOnlyList<HeadingInfo> headings)
     {
         var sections = ReleaseHeadings(headings);
+        var excerptLines = AIConfig.Limit("knowledge.excerptLines");
         if (sections.Count == 0) return null;
         return sections.Any(section => section.Number is not null)
             ? sections.Where(section => section.Number is not null).OrderByDescending(section => section.Number).ThenBy(section => section.HeadingIndex).First()
@@ -241,54 +248,58 @@ internal static partial class KnowledgeRanking
 
     /// <summary>Picks the sections that cover the most question words, best first, within the excerpt limit.</summary>
     internal static (int First, string? Heading, string Excerpt) BestPassages(string[] lines, IReadOnlyList<HeadingInfo> headings,
-        IReadOnlyList<string> stems, Func<string, double> weight, int limit, int fallbackLine)
+        IReadOnlyList<string> stems, Func<string, double> weight, int limit, int fallbackLine, IReadOnlySet<string>? questionStems = null)
     {
         var headingLines = headings.Select(heading => heading.Line - 1).Where(line => line >= 0 && line < lines.Length).ToHashSet();
         var starts = headingLines.Order().ToList();
         if (starts.Count == 0 || starts[0] > 0) starts.Insert(0, 0);
-        var sections = new List<(int Start, int End, double Score, int Best)>(starts.Count);
+        var sections = new List<(int Start, int End, double QuestionScore, double Score, int Best)>(starts.Count);
+        var weights = stems.Distinct(StringComparer.Ordinal).ToDictionary(stem => stem, weight, StringComparer.Ordinal);
         for (var index = 0; index < starts.Count; index++)
         {
             var start = starts[index];
             var end = index + 1 < starts.Count ? starts[index + 1] : lines.Length;
-            double score = 0;
-            foreach (var stem in stems)
-            {
-                var hits = 0;
-                for (var line = start; line < end && hits < 3; line++) hits += WordStartCount(lines[line], stem, 3 - hits);
-                if (hits == 0) continue;
-                score += weight(stem) * (2 + Math.Min(3, hits) + (headingLines.Contains(start) && HasWordStart(lines[start], stem) ? 3 : 0));
-            }
-            if (score <= 0) continue;
+            var matched = new HashSet<string>(StringComparer.Ordinal);
             var best = start;
-            var bestWords = -1;
+            (double Question, double All, bool Body) bestLine = default;
             for (var line = start; line < end; line++)
             {
-                var words = stems.Count(stem => HasWordStart(lines[line], stem)) * 2 - (headingLines.Contains(line) ? 1 : 0);
-                if (words > bestWords) { best = line; bestWords = words; }
+                double all = 0, question = 0;
+                foreach (var (stem, relevance) in weights)
+                {
+                    if (!HasWordStart(lines[line], stem)) continue;
+                    matched.Add(stem);
+                    all += relevance;
+                    if (questionStems?.Contains(stem) != false) question += relevance;
+                }
+                var lineRank = (question, all, !headingLines.Contains(line));
+                if (lineRank.CompareTo(bestLine) > 0) { best = line; bestLine = lineRank; }
             }
-            sections.Add((start, end, score, best));
+            var score = matched.Sum(stem => weights[stem]);
+            if (score > 0)
+                sections.Add((start, end, matched.Where(stem => questionStems?.Contains(stem) != false).Sum(stem => weights[stem]), score, best));
         }
         string? HeadingAt(int line) => headings.LastOrDefault(heading => heading.Line - 1 <= line)?.Text;
+        var excerptLines = AIConfig.Limit("knowledge.excerptLines");
         if (sections.Count == 0)
         {
             var first = Math.Max(0, fallbackLine - 2);
-            var plain = string.Join('\n', lines.Skip(first).Take(60));
+            var plain = string.Join('\n', lines.Skip(first).Take(excerptLines));
             return (first, HeadingAt(fallbackLine), plain[..Math.Min(plain.Length, limit)]);
         }
         var text = new StringBuilder();
         var firstLine = -1;
-        foreach (var section in sections.OrderByDescending(section => section.Score).ThenBy(section => section.Start))
+        foreach (var section in sections.OrderByDescending(section => section.QuestionScore).ThenByDescending(section => section.Score).ThenBy(section => section.Start))
         {
             var room = limit - text.Length - (text.Length > 0 ? 2 : 0);
-            if (room < 120 && text.Length > 0) break;
+            if (room < AIConfig.Limit("knowledge.minimumPassageRoom") && text.Length > 0) break;
             var from = section.Start;
-            var passage = string.Join('\n', lines[from..Math.Min(section.End, from + 60)]).TrimEnd();
+            var passage = string.Join('\n', lines[from..Math.Min(section.End, from + Math.Min(lines.Length - from, excerptLines))]).TrimEnd();
             if (passage.Length > room)
             {
                 // Keep the matching line inside the limit, with its heading when there is room.
                 from = Math.Max(section.Start, section.Best - 1);
-                passage = string.Join('\n', lines[from..Math.Min(section.End, from + 60)]).TrimEnd();
+                passage = string.Join('\n', lines[from..Math.Min(section.End, from + Math.Min(lines.Length - from, excerptLines))]).TrimEnd();
                 if (from > section.Start && headingLines.Contains(section.Start) && lines[section.Start].Length + 1 < room / 2)
                     passage = lines[section.Start] + "\n" + passage;
                 passage = passage[..Math.Min(passage.Length, room)];
@@ -305,7 +316,7 @@ internal static partial class KnowledgeRanking
     internal static (int Excluded, IReadOnlyList<string> Unsupported) FindOutOfScope(WorkspaceSession workspace, IReadOnlyList<string> stems, CancellationToken token)
     {
         if (stems.Count == 0) return (0, []);
-        var filter = new WorkspaceFilter(workspace.Root, workspace.Options);
+        var filter = new WorkspaceFilter(workspace.Root, workspace.Options, requireReadableIgnoreFile: true);
         var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
         var pending = new Stack<string>([workspace.Root]);
         var excluded = 0;

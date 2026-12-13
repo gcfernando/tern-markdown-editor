@@ -4,6 +4,9 @@ namespace Tern.Rendering.Tests;
 
 public sealed class MermaidParityTests
 {
+    private static readonly string[] ChainNodeIds = ["T", "MG", "S", "RG", "R"];
+    private static readonly string[] LeafNodeIds = ["C", "D", "N", "I", "O"];
+
     [Fact]
     public void Readme_study_map_wraps_consistent_nodes_and_routes_orthogonally()
     {
@@ -47,9 +50,9 @@ public sealed class MermaidParityTests
             """;
         Assert.True(MermaidDiagram.TryParse(source, out var parsed));
         var layout = parsed.Flowchart!.Layout();
-        var chain = new[] { "T", "MG", "S", "RG", "R" }.Select(id => layout.Nodes.Single(node => node.Node.Id == id)).ToArray();
+        var chain = ChainNodeIds.Select(id => layout.Nodes.Single(node => node.Node.Id == id)).ToArray();
         Assert.All(chain, node => Assert.InRange(Math.Abs(node.Bounds.Center.X - chain[0].Bounds.Center.X), 0, 0.1));
-        var leaves = new[] { "C", "D", "N", "I", "O" }.Select(id => layout.Nodes.Single(node => node.Node.Id == id)).ToArray();
+        var leaves = LeafNodeIds.Select(id => layout.Nodes.Single(node => node.Node.Id == id)).ToArray();
         Assert.Single(leaves.Select(node => node.Layer).Distinct());
         Assert.InRange(layout.Height, 250, 700);
         Assert.All(layout.Edges, AssertOrthogonal);

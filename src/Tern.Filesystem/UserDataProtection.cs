@@ -34,8 +34,14 @@ public static class UserDataProtection
                 ? CryptProtectData(ref source, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, out output)
                 : CryptUnprotectData(ref source, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, out output);
             if (!succeeded)
-                throw new IOException("Windows could not " + (protect ? "protect" : "unlock") +
-                    " this secondary copy for the current Windows user.", new Win32Exception(Marshal.GetLastWin32Error()));
+            {
+                var error = new Win32Exception(Marshal.GetLastWin32Error());
+                var message = "Windows could not " + (protect ? "protect" : "unlock") +
+                    " this secondary copy for the current Windows user.";
+                if (error.NativeErrorCode is 2 or 3)
+                    message += " Check that the Windows profile for this account is loaded and its protection keys are available.";
+                throw new IOException(message, error);
+            }
             if (output.Length < 0 || output.Length > 256 * 1024 * 1024)
                 throw new IOException("The protected secondary copy exceeds its supported size.");
             var result = new byte[output.Length];

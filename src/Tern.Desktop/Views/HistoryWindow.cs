@@ -5,6 +5,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Tern.Domain.Text;
+using Tern.Desktop.Services;
 using Tern.Recovery;
 
 namespace Tern.Desktop.Views;
@@ -42,8 +43,10 @@ public partial class MainWindow
             { activity.Cancel("History review closed; the original file and current draft were kept."); return; }
             if (_windowClosed) { activity.Cancel("Window closed; no history version was applied."); return; }
             activity.Report("Applying the reviewed version to an unsaved buffer");
+            var unchanged = false;
             if (choice.ReplaceOpenDocument && target is not null)
             {
+                unchanged = string.Equals(target.CurrentText, choice.Text, StringComparison.Ordinal);
                 if (!_shell.ReplaceContents(target, choice.Text, "the saved version"))
                 { activity.Fail("The target is closed or read-only; the history version was not applied."); return; }
             }
@@ -54,7 +57,8 @@ public partial class MainWindow
                 _shell.SetStatus("This older version opened as an unsaved copy. Your original file has not changed.", Tern.App.Shell.StatusSeverity.Success);
             }
             activity.Complete(outcome: choice.ReplaceOpenDocument && target is not null
-                ? "Version applied to buffer; not saved; Undo available" : "Version opened as unsaved copy; original unchanged");
+                ? unchanged ? "Version already matches the open document; no edit made" : "Version applied to buffer; not saved; Undo available"
+                : "Version opened as unsaved copy; original unchanged");
         }
         catch (OperationCanceledException)
         {
@@ -80,7 +84,9 @@ public sealed class HistoryWindow : Window
     {
         damaged ??= [];
         var empty = versions.Count == 0 && damaged.Count == 0;
-        DialogParts.Setup(this, "Version history — " + name, empty ? 560 : 1020, empty ? 350 : 620, DialogGuidance.History);
+        DialogParts.Setup(this, "Version history — " + name, empty ? 560 : 1020, empty ? 350 : 620, DialogGuidance.History,
+            sizeFamily: empty ? null : DialogSizeFamily.History);
+        CanMaximize = !empty;
         MinWidth = empty ? 360 : 700;
         MinHeight = empty ? 280 : 450;
         var cancel = new Button { Content = "Close", IsCancel = true };
@@ -107,17 +113,17 @@ public sealed class HistoryWindow : Window
                 if (item is DamagedVersion bad)
                 {
                     var when = bad.SavedAtUtc?.ToLocalTime();
-                    var line = GuideParts.Body((when?.ToString("d") ?? "Unknown date") + " (unreadable)");
+                    var line = GuideParts.Body((when?.ToString("d", System.Globalization.CultureInfo.CurrentCulture) ?? "Unknown date") + " (unreadable)");
                     line.Opacity = 0.6;
                     return GuideParts.Vertical(line, GuideParts.Caption(bad.Reason));
                 }
                 var version = (DocumentVersion)item!;
                 var saved = version.SavedAtUtc.ToLocalTime();
-                var date = GuideParts.Body(saved.ToString("d"));
+                var date = GuideParts.Body(saved.ToString("d", System.Globalization.CultureInfo.CurrentCulture));
                 date.FontWeight = FontWeight.SemiBold;
                 return version.Label is { Length: > 0 } label
-                    ? GuideParts.Vertical(date, GuideParts.Caption(saved.ToString("t")), GuideParts.Caption(label))
-                    : GuideParts.Vertical(date, GuideParts.Caption(saved.ToString("t")));
+                    ? GuideParts.Vertical(date, GuideParts.Caption(saved.ToString("t", System.Globalization.CultureInfo.CurrentCulture)), GuideParts.Caption(label))
+                    : GuideParts.Vertical(date, GuideParts.Caption(saved.ToString("t", System.Globalization.CultureInfo.CurrentCulture)));
             })
         };
         var diff = new DiffView("Saved version", "Current draft");
@@ -150,10 +156,9 @@ public sealed class HistoryWindow : Window
         panes.Children.Add(LabeledSource(new TextBlock { Text = "Saved versions", FontWeight = FontWeight.SemiBold }, list));
         Grid.SetColumn(diff, 1);
         panes.Children.Add(diff);
-        Content = GuideParts.Frame(title, panes, GuideParts.Vertical(
-            GuideParts.Caption(replaceLabel is null ? "Opening a copy leaves your current draft and saved file untouched."
-                : "Opening a copy leaves your draft and file untouched. Replacing changes only the open document until you save, and Undo reverses it."),
-            GuideParts.Actions(restore, cancel, replace)));
+        title.Children.Add(GuideParts.Caption(replaceLabel is null ? "Opening a copy leaves your current draft and saved file untouched."
+            : "Opening a copy leaves your draft and file untouched. Replacing changes only the open document until you save, and Undo reverses it."));
+        Content = GuideParts.Frame(title, panes, GuideParts.Actions(restore, cancel, replace));
         list.SelectedIndex = 0;
     }
 

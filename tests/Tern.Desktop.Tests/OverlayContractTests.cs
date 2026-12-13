@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -50,6 +51,77 @@ public sealed class OverlayContractTests
             await Task.CompletedTask;
         }
         finally { MotionPolicy.SystemAnimationsReader = reader; MotionPolicy.Apply(false); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(1.0)]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    [InlineData(2.5)]
+    public async Task Activity_protection_and_quick_start_keep_close_visible_when_the_owner_shrinks(double scale)
+    {
+        using var f = new DesktopFixture();
+        f.Shell.Settings.UiScale = scale;
+        f.Window.ApplySettings();
+        var tab = f.Shell.NewDocument("Keep this note");
+        for (var index = 0; index < 20; index++)
+            f.Shell.SetStatus("Synthetic activity item " + index, Tern.App.Shell.StatusSeverity.Info);
+        f.Window.Width = 1100;
+        f.Window.Height = 850;
+        Pump(f);
+        try
+        {
+            void OpenActivity() => f.Window.ActivityButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void OpenProtection() => f.Window.GetVisualDescendants().OfType<Button>()
+                .First(button => Avalonia.Automation.AutomationProperties.GetName(button) == "Document save and recovery details")
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void OpenWelcome() => _ = f.Window.RunCommandAsync(CommandIds.Welcome);
+            foreach (var (name, open, closeLabel) in new (string, Action, string)[]
+                { ("activity", OpenActivity, "Close activity"), ("protection", OpenProtection, "Close"), ("welcome", OpenWelcome, "Close") })
+            {
+                f.Window.Width = 1100;
+                f.Window.Height = 850;
+                Pump(f);
+                open();
+                Pump(f);
+                var card = Assert.Single(f.Window.OverlayLayer.Children.OfType<Border>());
+                var close = Assert.Single(card.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, closeLabel));
+                f.Window.Width = 700;
+                f.Window.Height = 440;
+                for (var pass = 0; pass < 4; pass++) Pump(f);
+                AssertVisibleWithin(close, card, name, scale);
+                if (name == "protection")
+                {
+                    var retry = Assert.Single(card.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Retry save"));
+                    AssertVisibleWithin(retry, card, name + " retry", scale);
+                }
+                foreach (var viewport in close.GetVisualAncestors().TakeWhile(ancestor => !ReferenceEquals(ancestor, card)).OfType<ScrollViewer>())
+                    AssertVisibleWithin(close, viewport, name + " scroll viewport", scale);
+                f.Window.Width = 1100;
+                f.Window.Height = 850;
+                for (var pass = 0; pass < 4; pass++) Pump(f);
+                Assert.Same(card, Assert.Single(f.Window.OverlayLayer.Children.OfType<Border>()));
+                Assert.Equal("Keep this note", tab.CurrentText);
+                close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.False(f.Window.IsOverlayOpen);
+            }
+        }
+        finally
+        {
+            f.Window.HideOverlay();
+            f.Shell.Settings.UiScale = 1;
+            f.Window.ApplySettings();
+        }
+        await Task.CompletedTask;
+    }
+
+    private static void AssertVisibleWithin(Control control, Control viewport, string name, double scale)
+    {
+        var position = control.TranslatePoint(default, viewport);
+        Assert.True(position is { } point && point.X >= -1 && point.Y >= -1
+            && point.X + control.Bounds.Width <= viewport.Bounds.Width + 1
+            && point.Y + control.Bounds.Height <= viewport.Bounds.Height + 1,
+            $"{name} close is clipped at {scale:P0}: position={position}, button={control.Bounds}, viewport={viewport.Bounds}.");
     }
 
     [AvaloniaFact]

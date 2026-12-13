@@ -107,7 +107,14 @@ public enum InlineStyle
 public sealed record HeadingNode(SourceLocation Source, int Level, string Anchor, string PlainText, IReadOnlyList<InlineNode> Inlines) : BlockNode(Source);
 
 /// <summary>A paragraph.</summary>
-public sealed record ParagraphNode(SourceLocation Source, IReadOnlyList<InlineNode> Inlines) : BlockNode(Source);
+public sealed record ParagraphNode(SourceLocation Source, IReadOnlyList<InlineNode> Inlines) : BlockNode(Source)
+{
+    /// <summary>Bounded, grapheme-aligned portions of an unusually large paragraph, when available.</summary>
+    public IReadOnlyList<ParagraphReadingPart>? ReadingParts { get; init; }
+}
+
+/// <summary>A bounded Reading presentation retaining its original inline formatting and source range.</summary>
+public sealed record ParagraphReadingPart(SourceLocation Source, IReadOnlyList<InlineNode> Inlines, int DisplayLength, bool IsLimited);
 
 /// <summary>One item of a list.</summary>
 public sealed record ListItemNode(SourceLocation Source, IReadOnlyList<BlockNode> Blocks, TaskState Task) : PreviewNode(Source);
@@ -134,7 +141,11 @@ public sealed record TableCellNode(SourceLocation Source, IReadOnlyList<InlineNo
 public sealed record TableRowNode(SourceLocation Source, IReadOnlyList<TableCellNode> Cells, bool IsHeader) : PreviewNode(Source);
 
 /// <summary>A GFM table.</summary>
-public sealed record TableNode(SourceLocation Source, IReadOnlyList<TableAlignment> Alignments, TableRowNode? Header, IReadOnlyList<TableRowNode> Body) : BlockNode(Source);
+public sealed record TableNode(SourceLocation Source, IReadOnlyList<TableAlignment> Alignments, TableRowNode? Header, IReadOnlyList<TableRowNode> Body) : BlockNode(Source)
+{
+    /// <summary>Maximum row width computed while building the model, or -1 for externally constructed models.</summary>
+    public int ColumnCount { get; init; } = -1;
+}
 
 /// <summary>One footnote definition. <paramref name="Number"/> matches <see cref="FootnoteRefNode.Number"/>.</summary>
 public sealed record FootnoteNode(SourceLocation Source, string Label, int Number, IReadOnlyList<BlockNode> Blocks) : PreviewNode(Source);

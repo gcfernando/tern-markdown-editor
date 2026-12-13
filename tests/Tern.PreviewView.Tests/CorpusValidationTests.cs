@@ -18,6 +18,8 @@ namespace Tern.PreviewView.Tests;
 
 public sealed class CorpusValidationTests
 {
+    private static readonly string[] VerifiedProperties = ["AST code payload preservation", "syntax token coverage", "literal inline retention", "table/list/heading counts", "heading anchor resolution", "source length/budget", "native top/middle/end realization", "finite geometry", "source SHA integrity"];
+
     private static readonly JsonSerializerOptions ReportOptions = new() { WriteIndented = true };
     [AvaloniaFact]
     public void Every_inventoried_document_preserves_semantic_blocks_and_realizes_native_preview()
@@ -36,9 +38,11 @@ public sealed class CorpusValidationTests
                 files.Add((file.GetProperty("id").GetString()!, file.GetProperty("localPath").GetString()!, roots[file.GetProperty("source").GetString()!]));
         }
         else
-            foreach (var folder in new[] { "MD Files Samples 01", "MD Files Samples 02" })
-                foreach (var path in Directory.EnumerateFiles(Path.Combine(root.FullName, folder), "*", SearchOption.AllDirectories).Where(p => Path.GetExtension(p).Equals(".md", StringComparison.OrdinalIgnoreCase)))
-                    files.Add((folder + ":" + Path.GetRelativePath(Path.Combine(root.FullName, folder), path), path, Path.Combine(root.FullName, folder)));
+        {
+            var bundled = Path.Combine(root.FullName, "tests", "Fixtures", "MarkdownSamples");
+            foreach (var path in Directory.EnumerateFiles(bundled, "*.md", SearchOption.AllDirectories))
+                files.Add(("bundled:" + Path.GetRelativePath(bundled, path), path, bundled));
+        }
         Assert.NotEmpty(files);
         var reports = new List<object>(); var failures = new List<string>();
         foreach (var file in files.OrderBy(f => f.Id, StringComparer.Ordinal))
@@ -96,7 +100,7 @@ public sealed class CorpusValidationTests
             var lists = nodes.OfType<ListNode>().Select(n => new { line = n.Source.StartLine, ordered = n.Ordered, start = n.StartNumber, tight = n.Tight, items = n.Items.Select(i => new { task = i.Task.ToString(), text = Text(i.Blocks) }).ToArray() }).ToArray();
             var links = nodes.OfType<LinkNode>().Select(n => new { line = n.Source.StartLine, text = Text(n.Children), destination = n.Destination }).ToArray();
             var images = nodes.OfType<ImageNode>().Select(n => new { line = n.Source.StartLine, alt = n.Alt, destination = n.Destination }).ToArray();
-            reports.Add(new { id = file.Id, localPath = file.Path, sha256 = hash, byteLength = bytes.Length, profile = "Extended", viewport = "1000x700", status = errors.Count == 0 ? "Pass" : "Fail", checks = new[] { "AST code payload preservation", "syntax token coverage", "literal inline retention", "table/list/heading counts", "heading anchor resolution", "source length/budget", "native top/middle/end realization", "finite geometry", "source SHA integrity" }, errors, nodeCounts = nodes.GroupBy(n => n.GetType().Name).ToDictionary(g => g.Key, g => g.Count()), visibleText = retainedText, headings, codeBlocks, tables, lists, links, images, resources, diagrams, mathematics, observations });
+            reports.Add(new { id = file.Id, localPath = file.Path, sha256 = hash, byteLength = bytes.Length, profile = "Extended", viewport = "1000x700", status = errors.Count == 0 ? "Pass" : "Fail", checks = VerifiedProperties, errors, nodeCounts = nodes.GroupBy(n => n.GetType().Name).ToDictionary(g => g.Key, g => g.Count()), visibleText = retainedText, headings, codeBlocks, tables, lists, links, images, resources, diagrams, mathematics, observations });
             failures.AddRange(errors.Select(e => file.Id + ": " + e));
             File.WriteAllText(Path.Combine(output, "corpus-results.json"), JsonSerializer.Serialize(new { inventoryPath, executed = reports.Count, total = files.Count, complete = reports.Count == files.Count, results = reports }, ReportOptions));
         }

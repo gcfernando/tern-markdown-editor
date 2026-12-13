@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Tern.Filesystem;
 using Tern.Workspaces;
 
 namespace Tern.Search;
@@ -14,7 +16,7 @@ public sealed class FtsUnavailableException : Exception
 }
 
 /// <summary>What is remembered about an indexed file so that unchanged files are skipped on the next run.</summary>
-public sealed record IndexStamp(long MtimeTicks, long Size, string Hash);
+public sealed record IndexStamp(long MtimeTicks, long Size, string Hash, FileContentStamp? ContentVersion = null);
 
 /// <summary>One row to write. <see cref="RelativePath"/> uses forward slashes and is relative to the workspace root.</summary>
 public sealed record IndexedDocument(string RelativePath, ExtractedDocument Content, IndexStamp Stamp);
@@ -28,7 +30,7 @@ public sealed record CorpusStats(int DocumentCount, double AverageTokenCount);
 /// </summary>
 public sealed class SearchIndex : IDisposable
 {
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     private const int SqliteCorrupt = 11;
     private const int SqliteNotADatabase = 26;
@@ -38,7 +40,9 @@ public sealed class SearchIndex : IDisposable
     private readonly string _connectionString;
     private SqliteConnection? _writer;
     private SqliteConnection? _reader;
+    private long _readerGeneration;
     private bool _disposed;
+    private readonly List<string> _rebuildCleanupWarnings = [];
 
     private SearchIndex(string databasePath, string workspaceRoot, bool memoryOnly = false)
     {
@@ -63,6 +67,10 @@ public sealed class SearchIndex : IDisposable
     public bool WasRecreated { get; private set; }
 
     public string? RecreationReason { get; private set; }
+    public IReadOnlyList<string> RebuildCleanupWarnings => _rebuildCleanupWarnings;
+
+    internal Action<int>? RebuildBackupStepCompleted { get; set; }
+    internal Action? RebuildBackupCommitted { get; set; }
 
     /// <summary>Verifies that the bundled SQLite has FTS5 and bm25. Throws <see cref="FtsUnavailableException"/> otherwise.</summary>
     public static void EnsureFtsAvailable()
@@ -91,6 +99,7 @@ public sealed class SearchIndex : IDisposable
     {
         EnsureFtsAvailable();
         var index = new SearchIndex(databasePath, workspaceRoot);
+        index._rebuildCleanupWarnings.AddRange(CleanupRebuildCandidates(index.DatabasePath));
         index.OpenOrRecreate();
         return index;
     }
@@ -106,6 +115,64 @@ public sealed class SearchIndex : IDisposable
     public static bool IsCorruption(SqliteException ex) =>
         ex.SqliteErrorCode is SqliteCorrupt or SqliteNotADatabase;
 
+    /// <summary>Removes abandoned, app-named rebuild caches without touching a candidate that is still in use.</summary>
+    public static IReadOnlyList<string> CleanupRebuildCandidates(string databasePath)
+    {
+        var fullPath = Path.GetFullPath(databasePath);
+        var directory = Path.GetDirectoryName(fullPath)!;
+        var prefix = Path.GetFileName(fullPath) + ".rebuild-";
+        var suffixes = new[] { string.Empty, "-wal", "-shm", "-journal" };
+        var candidates = new HashSet<string>(WorkspacePaths.Comparer);
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(directory, prefix + "*"))
+            {
+                var name = Path.GetFileName(path);
+                if (name.Length < prefix.Length + 32 || !name.StartsWith(prefix, StringComparison.Ordinal)
+                    || !Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out _)
+                    || !suffixes.Contains(name[(prefix.Length + 32)..], StringComparer.Ordinal))
+                    continue;
+                candidates.Add(Path.Combine(directory, name[..(prefix.Length + 32)]));
+            }
+        }
+        catch (DirectoryNotFoundException) { return []; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { return [$"Could not inspect temporary search indexes in {directory}: {ex.Message}"]; }
+
+        var warnings = new List<string>();
+        foreach (var candidate in candidates)
+        {
+            var operation = "checking";
+            try
+            {
+                foreach (var suffix in suffixes)
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(candidate + suffix) & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("A temporary index file is a link; it was not removed.");
+                    }
+                    catch (FileNotFoundException) { }
+                }
+                FileStream? guard;
+                operation = "opening";
+                try { guard = new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.Delete); }
+                catch (FileNotFoundException) { guard = null; }
+                using (guard)
+                    foreach (var suffix in suffixes)
+                    {
+                        operation = "removing";
+                        File.Delete(candidate + suffix);
+                    }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                warnings.Add($"Could not remove temporary search index {Path.GetFileName(candidate)} ({operation}): {ex.Message}");
+            }
+        }
+        return warnings;
+    }
+
     /// <summary>Deletes everything and starts with an empty index. Used when corruption is detected after opening.</summary>
     public void Reset(string reason)
     {
@@ -119,6 +186,68 @@ public sealed class SearchIndex : IDisposable
             WasRecreated = true;
             RecreationReason = reason;
         }
+    }
+
+    internal SearchIndex CreateRebuildCandidate()
+    {
+        var path = IsMemoryOnly ? string.Empty : DatabasePath + ".rebuild-" + Guid.NewGuid().ToString("N");
+        var candidate = new SearchIndex(path, Root, IsMemoryOnly);
+        try
+        {
+            candidate.CreateFresh();
+            return candidate;
+        }
+        catch
+        {
+            candidate.DisposeRebuildCandidate();
+            throw;
+        }
+    }
+
+    internal void ReplaceWith(SearchIndex candidate, string reason, Action validateBeforeStep, CancellationToken cancellationToken)
+    {
+        if (ReferenceEquals(candidate, this) || !WorkspacePaths.PathsEqual(Root, candidate.Root)
+            || IsMemoryOnly != candidate.IsMemoryOnly)
+            throw new ArgumentException("The replacement index does not match this workspace.", nameof(candidate));
+        lock (_writeGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            CloseReader();
+            // SQLite commits at SQLITE_DONE; a later cancellation must not report a rollback.
+            candidate.Read(source =>
+            {
+                var destination = Writer();
+                cancellationToken.ThrowIfCancellationRequested();
+                using var backup = SQLitePCL.raw.sqlite3_backup_init(destination.Handle, "main", source.Handle, "main");
+                if (backup.IsInvalid)
+                    SqliteException.ThrowExceptionForRC(SQLitePCL.raw.sqlite3_errcode(destination.Handle), destination.Handle);
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    validateBeforeStep();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var result = SQLitePCL.raw.sqlite3_backup_step(backup, 128);
+                    if (result == SQLitePCL.raw.SQLITE_DONE)
+                    {
+                        RebuildBackupCommitted?.Invoke();
+                        break;
+                    }
+                    SqliteException.ThrowExceptionForRC(result, destination.Handle);
+                    RebuildBackupStepCompleted?.Invoke(SQLitePCL.raw.sqlite3_backup_remaining(backup));
+                }
+                return 0;
+            }, CancellationToken.None);
+            WasRecreated = true;
+            RecreationReason = reason;
+        }
+    }
+
+    internal void DisposeRebuildCandidate()
+    {
+        Dispose();
+        if (IsMemoryOnly) return;
+        foreach (var suffix in new[] { string.Empty, "-wal", "-shm", "-journal" })
+            File.Delete(DatabasePath + suffix);
     }
 
     public int DocumentCount => Read(connection => Convert.ToInt32(Scalar(connection, "SELECT COUNT(*) FROM docs"), CultureInfo.InvariantCulture));
@@ -137,11 +266,11 @@ public sealed class SearchIndex : IDisposable
     {
         var result = new Dictionary<string, IndexStamp>(WorkspacePaths.Comparer);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT path, mtime_ticks, size, hash FROM docs";
+        command.CommandText = "SELECT path, mtime_ticks, size, hash, content_version FROM docs";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            result[reader.GetString(0)] = new IndexStamp(reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3));
+            result[reader.GetString(0)] = new IndexStamp(reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3), ReadContentVersion(reader, 4));
         }
 
         return result;
@@ -150,14 +279,15 @@ public sealed class SearchIndex : IDisposable
     public IndexStamp? GetStamp(string relativePath) => Read(connection =>
     {
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT mtime_ticks, size, hash FROM docs WHERE path = @path";
+        command.CommandText = "SELECT mtime_ticks, size, hash, content_version FROM docs WHERE path = @path";
         command.Parameters.AddWithValue("@path", relativePath);
         using var reader = command.ExecuteReader();
-        return reader.Read() ? new IndexStamp(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)) : null;
+        return reader.Read() ? new IndexStamp(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), ReadContentVersion(reader, 3)) : null;
     });
 
     /// <summary>Applies upserts, removals of single files and removals of whole folders (prefix with trailing slash) in one transaction.</summary>
-    public void Apply(IEnumerable<IndexedDocument> upserts, IEnumerable<string> removals, IEnumerable<string>? removedFolders = null)
+    public void Apply(IEnumerable<IndexedDocument> upserts, IEnumerable<string> removals, IEnumerable<string>? removedFolders = null,
+        IEnumerable<(string RelativePath, IndexStamp Stamp)>? touches = null)
     {
         lock (_writeGate)
         {
@@ -174,9 +304,28 @@ public sealed class SearchIndex : IDisposable
                 RemoveFolder(connection, transaction, folder.EndsWith('/') ? folder : folder + "/");
             }
 
-            foreach (var document in upserts)
+            // Reuse compiled statements throughout the batch. Keep the document row id stable
+            // when replacing its search content so readers see one committed version.
+            using var documentCommand = connection.CreateCommand();
+            documentCommand.Transaction = transaction;
+            documentCommand.CommandText = "INSERT INTO docs (path, mtime_ticks, size, hash, content_version, title, tags, token_count) VALUES (@p, @m, @s, @h, @v, @t, @g, @c) "
+                + "ON CONFLICT(path) DO UPDATE SET mtime_ticks = excluded.mtime_ticks, size = excluded.size, hash = excluded.hash, content_version = excluded.content_version, title = excluded.title, tags = excluded.tags, token_count = excluded.token_count RETURNING id";
+            using var delete = connection.CreateCommand();
+            delete.Transaction = transaction;
+            delete.CommandText = "DELETE FROM fts WHERE rowid = @id";
+            using var fts = connection.CreateCommand();
+            fts.Transaction = transaction;
+            fts.CommandText = "INSERT INTO fts (rowid, title, headings, tags, path, body) VALUES (@id, @t, @hd, @g, @p, @b)";
+            foreach (var document in upserts) Upsert(documentCommand, delete, fts, document);
+
+            using var touch = connection.CreateCommand();
+            touch.Transaction = transaction;
+            touch.CommandText = "UPDATE docs SET mtime_ticks = @m, size = @s, hash = @h, content_version = @v WHERE path = @p";
+            foreach (var (path, stamp) in touches ?? [])
             {
-                Upsert(connection, transaction, document);
+                touch.Parameters.Clear();
+                BindStamp(touch, path, stamp);
+                touch.ExecuteNonQuery();
             }
 
             transaction.Commit();
@@ -218,42 +367,14 @@ public sealed class SearchIndex : IDisposable
         }
     }
 
-    /// <summary>Updates many stamps in one transaction, for example after a checkout changes timestamps but not content.</summary>
-    public void TouchMany(IReadOnlyCollection<(string RelativePath, IndexStamp Stamp)> stamps)
-    {
-        if (stamps.Count == 0) return;
-        lock (_writeGate)
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            var connection = Writer();
-            using var transaction = connection.BeginTransaction();
-            using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = "UPDATE docs SET mtime_ticks = @m, size = @s, hash = @h WHERE path = @p";
-            var mtime = command.Parameters.Add("@m", SqliteType.Integer);
-            var size = command.Parameters.Add("@s", SqliteType.Integer);
-            var hash = command.Parameters.Add("@h", SqliteType.Text);
-            var path = command.Parameters.Add("@p", SqliteType.Text);
-            foreach (var (relativePath, stamp) in stamps)
-            {
-                mtime.Value = stamp.MtimeTicks; size.Value = stamp.Size; hash.Value = stamp.Hash; path.Value = relativePath;
-                command.ExecuteNonQuery();
-            }
-            transaction.Commit();
-        }
-    }
-
     public void Touch(string relativePath, IndexStamp stamp)
     {
         lock (_writeGate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             using var command = Writer().CreateCommand();
-            command.CommandText = "UPDATE docs SET mtime_ticks = @m, size = @s, hash = @h WHERE path = @p";
-            command.Parameters.AddWithValue("@m", stamp.MtimeTicks);
-            command.Parameters.AddWithValue("@s", stamp.Size);
-            command.Parameters.AddWithValue("@h", stamp.Hash);
-            command.Parameters.AddWithValue("@p", relativePath);
+            command.CommandText = "UPDATE docs SET mtime_ticks = @m, size = @s, hash = @h, content_version = @v WHERE path = @p";
+            BindStamp(command, relativePath, stamp);
             command.ExecuteNonQuery();
         }
     }
@@ -272,20 +393,29 @@ public sealed class SearchIndex : IDisposable
     }
 
     // One long-lived reader: opening a WAL database costs tens of milliseconds, far more than a typical query.
-    internal T Read<T>(Func<SqliteConnection, T> action)
+    internal T Read<T>(Func<SqliteConnection, T> action, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (IsMemoryOnly)
         {
-            lock (_writeGate) return ReadCore(action);
+            lock (_writeGate) return ReadCore(action, cancellationToken);
         }
-        return ReadCore(action);
+        return ReadCore(action, cancellationToken);
     }
 
-    private T ReadCore<T>(Func<SqliteConnection, T> action)
+    internal (long Reader, long Data) ReadRevision(SqliteConnection connection)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA data_version";
+        return (_readerGeneration, Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture));
+    }
+
+    private T ReadCore<T>(Func<SqliteConnection, T> action, CancellationToken cancellationToken)
+    {
         lock (_readGate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_reader is null)
             {
                 var opened = new SqliteConnection(_connectionString);
@@ -293,6 +423,7 @@ public sealed class SearchIndex : IDisposable
                 {
                     opened.Open();
                     if (IsMemoryOnly) Execute(opened, null, "PRAGMA temp_store = MEMORY");
+                    opened.CreateCollation("TERN_PATH", (left, right) => WorkspacePaths.Comparer.Compare(left, right));
                 }
                 catch
                 {
@@ -301,15 +432,37 @@ public sealed class SearchIndex : IDisposable
                 }
 
                 _reader = opened;
+                _readerGeneration++;
             }
 
             try
             {
-                return action(_reader);
+                // The registration is disposed before the reader lock is released or the
+                // connection is closed, so an interrupt cannot target a later query.
+                var handle = _reader.Handle;
+                if (cancellationToken.CanBeCanceled)
+                    SQLitePCL.raw.sqlite3_progress_handler(handle, 1000,
+                        static state => ((CancellationToken)state).IsCancellationRequested ? 1 : 0, cancellationToken);
+                try
+                {
+                    using var interrupt = cancellationToken.Register(
+                        static state => SQLitePCL.raw.sqlite3_interrupt((SQLitePCL.sqlite3)state!), handle);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var result = action(_reader);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return result;
+                }
+                finally
+                {
+                    if (cancellationToken.CanBeCanceled)
+                        SQLitePCL.raw.sqlite3_progress_handler(handle, 0, null!, null!);
+                }
             }
-            catch (SqliteException)
+            catch (SqliteException ex)
             {
                 CloseReader();
+                if (ex.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested)
+                    throw new OperationCanceledException("Search was canceled.", ex, cancellationToken);
                 throw;
             }
         }
@@ -399,19 +552,26 @@ public sealed class SearchIndex : IDisposable
         var connection = Writer();
         Execute(connection, null, "PRAGMA journal_mode = WAL");
         var version = MetaValue(connection, "schema_version");
-        if (version != SchemaVersion.ToString(CultureInfo.InvariantCulture))
-        {
-            return $"Index schema version {version ?? "(none)"} does not match {SchemaVersion}.";
-        }
-
         var root = MetaValue(connection, "root");
         if (root is null || !WorkspacePaths.PathsEqual(root, Root))
         {
             return "The index belongs to a different workspace folder.";
         }
 
+        if (version == "1")
+        {
+            using var transaction = connection.BeginTransaction();
+            Execute(connection, transaction, "ALTER TABLE docs ADD COLUMN content_version TEXT");
+            SetMeta(connection, transaction, "schema_version", SchemaVersion.ToString(CultureInfo.InvariantCulture));
+            transaction.Commit();
+        }
+        else if (version != SchemaVersion.ToString(CultureInfo.InvariantCulture))
+        {
+            return $"Index schema version {version ?? "(none)"} does not match {SchemaVersion}.";
+        }
+
         // Touch both tables so damaged pages surface now rather than during the first search.
-        _ = Scalar(connection, "SELECT COUNT(*) FROM docs");
+        _ = Scalar(connection, "SELECT COUNT(content_version) FROM docs");
         _ = Scalar(connection, "SELECT COUNT(*) FROM fts");
         return null;
     }
@@ -436,6 +596,7 @@ public sealed class SearchIndex : IDisposable
                 mtime_ticks INTEGER NOT NULL,
                 size INTEGER NOT NULL,
                 hash TEXT NOT NULL,
+                content_version TEXT,
                 title TEXT NOT NULL,
                 tags TEXT NOT NULL,
                 token_count INTEGER NOT NULL)
@@ -467,47 +628,20 @@ public sealed class SearchIndex : IDisposable
         }
     }
 
-    private static void Upsert(SqliteConnection connection, SqliteTransaction transaction, IndexedDocument document)
+    private static void Upsert(SqliteCommand documentCommand, SqliteCommand delete, SqliteCommand fts, IndexedDocument document)
     {
-        long id;
-        using (var find = connection.CreateCommand())
-        {
-            find.Transaction = transaction;
-            find.CommandText = "SELECT id FROM docs WHERE path = @p";
-            find.Parameters.AddWithValue("@p", document.RelativePath);
-            id = find.ExecuteScalar() is long existing ? existing : -1;
-        }
-
         var content = document.Content;
         var tags = string.Join(' ', content.Tags);
-        if (id >= 0)
-        {
-            using var delete = connection.CreateCommand();
-            delete.Transaction = transaction;
-            delete.CommandText = "DELETE FROM fts WHERE rowid = @id";
-            delete.Parameters.AddWithValue("@id", id);
-            delete.ExecuteNonQuery();
+        documentCommand.Parameters.Clear();
+        documentCommand.Parameters.AddWithValue("@p", document.RelativePath);
+        BindDoc(documentCommand, document, tags);
+        var id = Convert.ToInt64(documentCommand.ExecuteScalar(), CultureInfo.InvariantCulture);
 
-            using var update = connection.CreateCommand();
-            update.Transaction = transaction;
-            update.CommandText = "UPDATE docs SET mtime_ticks = @m, size = @s, hash = @h, title = @t, tags = @g, token_count = @c WHERE id = @id";
-            BindDoc(update, document, tags);
-            update.Parameters.AddWithValue("@id", id);
-            update.ExecuteNonQuery();
-        }
-        else
-        {
-            using var insert = connection.CreateCommand();
-            insert.Transaction = transaction;
-            insert.CommandText = "INSERT INTO docs (path, mtime_ticks, size, hash, title, tags, token_count) VALUES (@p, @m, @s, @h, @t, @g, @c); SELECT last_insert_rowid()";
-            insert.Parameters.AddWithValue("@p", document.RelativePath);
-            BindDoc(insert, document, tags);
-            id = Convert.ToInt64(insert.ExecuteScalar(), CultureInfo.InvariantCulture);
-        }
+        delete.Parameters.Clear();
+        delete.Parameters.AddWithValue("@id", id);
+        delete.ExecuteNonQuery();
 
-        using var fts = connection.CreateCommand();
-        fts.Transaction = transaction;
-        fts.CommandText = "INSERT INTO fts (rowid, title, headings, tags, path, body) VALUES (@id, @t, @hd, @g, @p, @b)";
+        fts.Parameters.Clear();
         fts.Parameters.AddWithValue("@id", id);
         fts.Parameters.AddWithValue("@t", content.Title);
         fts.Parameters.AddWithValue("@hd", string.Join('\n', content.Headings));
@@ -517,14 +651,38 @@ public sealed class SearchIndex : IDisposable
         fts.ExecuteNonQuery();
     }
 
+    private static void BindStamp(SqliteCommand command, string relativePath, IndexStamp stamp)
+    {
+        command.Parameters.AddWithValue("@m", stamp.MtimeTicks);
+        command.Parameters.AddWithValue("@s", stamp.Size);
+        command.Parameters.AddWithValue("@h", stamp.Hash);
+        command.Parameters.AddWithValue("@v", SerializeContentVersion(stamp.ContentVersion));
+        command.Parameters.AddWithValue("@p", relativePath);
+    }
+
     private static void BindDoc(SqliteCommand command, IndexedDocument document, string tags)
     {
         command.Parameters.AddWithValue("@m", document.Stamp.MtimeTicks);
         command.Parameters.AddWithValue("@s", document.Stamp.Size);
         command.Parameters.AddWithValue("@h", document.Stamp.Hash);
+        command.Parameters.AddWithValue("@v", SerializeContentVersion(document.Stamp.ContentVersion));
         command.Parameters.AddWithValue("@t", document.Content.Title);
         command.Parameters.AddWithValue("@g", tags);
         command.Parameters.AddWithValue("@c", document.Content.TokenCount);
+    }
+
+    private static object SerializeContentVersion(FileContentStamp? version) =>
+        version?.Usn is not null ? JsonSerializer.Serialize(version) : DBNull.Value;
+
+    private static FileContentStamp? ReadContentVersion(SqliteDataReader reader, int ordinal)
+    {
+        if (reader.GetValue(ordinal) is not string serialized) return null;
+        try
+        {
+            var version = JsonSerializer.Deserialize<FileContentStamp>(serialized);
+            return version?.Usn is not null ? version : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     private static void RemoveOne(SqliteConnection connection, SqliteTransaction transaction, string path)

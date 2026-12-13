@@ -11,7 +11,6 @@ public sealed class DisabledCommandFeedbackTests
 {
     [AvaloniaTheory]
     [InlineData(CommandIds.Replace, false, "document")]
-    [InlineData(CommandIds.ShowHistory, true, "Save")]
     [InlineData(CommandIds.Undo, true, "undo")]
     public async Task Unavailable_commands_explain_why_in_status_and_Activity(string id, bool draft, string reason)
     {

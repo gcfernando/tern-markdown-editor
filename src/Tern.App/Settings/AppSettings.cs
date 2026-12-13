@@ -16,6 +16,13 @@ public enum ThemeChoice
     Harbor,
     Linen,
     Mist,
+    WindowsLight,
+    WindowsDark,
+    OfficeWhite,
+    OfficeColorful,
+    OfficeDarkGray,
+    Sepia,
+    Nord,
 }
 
 public enum ViewMode
@@ -27,12 +34,17 @@ public enum ViewMode
 
 public enum RemoteImagePolicy { Ask, Always, Never }
 
+
 /// <summary>User preferences. Every property has a safe default so a missing or partial file never breaks startup.</summary>
 public sealed class AppSettings
 {
     public const double MinimumUiScale = 11.0 / 12;
     public const int CurrentVersion = 2;
     public int Version { get; set; } = CurrentVersion;
+
+    public bool KnowledgeAssistantEnabled { get; set; } = true;
+    public bool KnowledgeAllowRemote { get; set; }
+    public List<Tern.App.Knowledge.ReportTemplate> ReportTemplates { get; set; } = [];
 
     public ThemeChoice Theme { get; set; } = ThemeChoice.System;
 
@@ -94,8 +106,6 @@ public sealed class AppSettings
     public bool OnboardingDismissed { get; set; }
     public bool ShowContextGuidance { get; set; } = true;
 
-    /// <summary>Disk budget, in MiB, for the saved-version history of one document (1-1024). Applies after restart.</summary>
-    public int HistoryBudgetMiB { get; set; } = 32;
     /// <summary>Reload an unmodified document automatically when it changes on disk; modified ones always ask.</summary>
     public bool AutoReloadCleanDocuments { get; set; } = true;
 
@@ -108,6 +118,8 @@ public sealed class AppSettings
     public bool ReduceMotion { get; set; }
 
     public double UiScale { get; set; } = 1.0;
+
+    /// <summary>Control sizes and spacing. Interface and document text sizes are not affected.</summary>
 
     /// <summary>Also multiply the editor and preview text sizes by <see cref="UiScale"/>.</summary>
     public bool ScaleDocumentText { get; set; }
@@ -126,7 +138,13 @@ public sealed class AppSettings
     /// <summary>Overrides of the default key bindings: command id to gesture text such as "Ctrl+Shift+P".</summary>
     public Dictionary<string, string> KeyBindings { get; set; } = [];
 
+    [JsonInclude]
+    internal JsonNode? ShortcutBindingMetadata { get; set; }
+
     public List<string> WorkspaceExclusions { get; set; } = [];
+    /// <summary>Folder names every Library scan and search index skips, at any depth. Editable in Settings.</summary>
+    public List<string> SkippedFolders { get; set; } = [.. DefaultSkippedFolders];
+    public static readonly IReadOnlyList<string> DefaultSkippedFolders = [".git", "node_modules", "__pycache__", "bin", "obj", ".obsidian"];
     public Dictionary<string, List<string>> SavedWorkspaceSearches { get; set; } = [];
     public bool FindMatchCase { get; set; }
     public bool FindWholeWord { get; set; }
@@ -135,10 +153,10 @@ public sealed class AppSettings
 
     public bool AllowExternalLinkOpening { get; set; } = true;
 
+    public bool OpenLinkedNotesInNewTabs { get; set; }
+
     public RemoteImagePolicy RemoteImages { get; set; } = RemoteImagePolicy.Ask;
     public bool OfflineMode { get; set; }
-    public bool KnowledgeAssistantEnabled { get; set; } = true;
-    public bool KnowledgeAllowRemote { get; set; }
     /// <summary>Document identity keys approved explicitly by the user; never image URLs.</summary>
     public List<string> RemoteImageTrustedFiles { get; set; } = [];
 
@@ -154,7 +172,6 @@ public sealed class AppSettings
         AutoSaveIdleSeconds = Math.Clamp(AutoSaveIdleSeconds, 30, 3600);
         ExportPreferences ??= new();
         ExportPreferences.Normalize();
-        HistoryBudgetMiB = Math.Clamp(HistoryBudgetMiB, 1, 1024);
         UiScale = Bounded(UiScale, MinimumUiScale, 2.5, 1.0);
         SidebarWidth = Bounded(SidebarWidth, 180, 800, 280);
         InspectorWidth = Bounded(InspectorWidth, 180, 800, 260);
@@ -167,7 +184,8 @@ public sealed class AppSettings
 
         KeyBindings ??= [];
         WorkspaceExclusions ??= [];
-        SavedWorkspaceSearches ??= [];
+        SkippedFolders = SkippedFolders is null ? [.. DefaultSkippedFolders]
+            : [.. SkippedFolders.Select(name => name.Trim().Trim('/', '\\')).Where(name => name.Length > 0 && name.IndexOfAny(['/', '\\', '*', '?']) < 0).Distinct(StringComparer.OrdinalIgnoreCase)];
         RemoteImageTrustedFiles ??= [];
         if (!Enum.IsDefined(Theme)) Theme = ThemeChoice.System;
         if (!TextEncodingIds.IsSupported(DefaultEncoding)) DefaultEncoding = TextEncodingKind.Utf8;
@@ -178,6 +196,52 @@ public sealed class AppSettings
         if (!Enum.IsDefined(RemoteImages)) RemoteImages = RemoteImagePolicy.Ask;
     }
 
+    internal bool TryGetExplicitShortcutIds(out IReadOnlyCollection<string> ids)
+    {
+        ids = [];
+        if (ShortcutBindingMetadata is not JsonObject metadata
+            || metadata[nameof(Version)] is not JsonValue version
+            || !version.TryGetValue<int>(out var number) || number != 1)
+            return false;
+        if (!metadata.TryGetPropertyValue("ExplicitIds", out var value)) return true;
+        if (value is not JsonArray entries) return false;
+        var parsed = new List<string>(entries.Count);
+        foreach (var entry in entries)
+        {
+            if (entry is not JsonValue item || !item.TryGetValue<string>(out var id) || string.IsNullOrEmpty(id))
+                return false;
+            parsed.Add(id);
+        }
+        ids = parsed;
+        return true;
+    }
+
+    internal void UpdateShortcutBindingMetadata(IReadOnlyCollection<string> ids)
+    {
+        if (ShortcutBindingMetadata is not null && !TryGetExplicitShortcutIds(out _)) return;
+        var metadata = ShortcutBindingMetadata?.DeepClone().AsObject() ?? new JsonObject();
+        metadata[nameof(Version)] = 1;
+        var entries = new JsonArray();
+        foreach (var id in ids.Order(StringComparer.Ordinal)) entries.Add(id);
+        metadata["ExplicitIds"] = entries;
+        ShortcutBindingMetadata = metadata;
+    }
+
+    internal AppSettings Snapshot()
+    {
+        var copy = (AppSettings)MemberwiseClone();
+        copy.ReportTemplates = ReportTemplates is null ? [] : [.. ReportTemplates];
+        copy.KeyBindings = KeyBindings is null ? [] : new Dictionary<string, string>(KeyBindings);
+        copy.ShortcutBindingMetadata = ShortcutBindingMetadata?.DeepClone();
+        copy.WorkspaceExclusions = WorkspaceExclusions is null ? [] : [.. WorkspaceExclusions];
+        copy.SkippedFolders = SkippedFolders is null ? [.. DefaultSkippedFolders] : [.. SkippedFolders];
+        copy.SavedWorkspaceSearches = SavedWorkspaceSearches is null ? []
+            : SavedWorkspaceSearches.ToDictionary(pair => pair.Key, pair => new List<string>(pair.Value ?? []));
+        copy.RemoteImageTrustedFiles = RemoteImageTrustedFiles is null ? [] : [.. RemoteImageTrustedFiles];
+        copy.ExportPreferences = ExportPreferences?.Clone() ?? new ExportPreferences();
+        return copy;
+    }
+
     // Math.Clamp passes NaN straight through, so a non-finite value falls back to the default instead.
     private static double Bounded(double value, double min, double max, double fallback) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
@@ -186,7 +250,7 @@ public sealed class AppSettings
 /// <summary>Loads and saves <see cref="AppSettings"/> as JSON, atomically, tolerating corrupt or missing files.</summary>
 public sealed class SettingsStore(string directory)
 {
-    private static readonly Lock SaveGate = new();
+    private static readonly SemaphoreSlim SaveGate = new(1, 1);
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
@@ -204,7 +268,8 @@ public sealed class SettingsStore(string directory)
 
     public AppSettings Load()
     {
-        lock (SaveGate)
+        SaveGate.Wait();
+        try
         {
             LastLoadProblem = null;
             _saveBlocked = false;
@@ -241,6 +306,7 @@ public sealed class SettingsStore(string directory)
                 return LoadBackupOrDefaults("Settings could not be read after retry. The original was not renamed; automatic settings saves are blocked until a successful reload. " + ex.Message);
             }
         }
+        finally { SaveGate.Release(); }
     }
 
     private AppSettings LoadBackupOrDefaults(string? problem)
@@ -276,9 +342,11 @@ public sealed class SettingsStore(string directory)
         }
     }
 
+    /// <summary>Blocking save kept for startup/tooling and test seeding; the running application persists through <see cref="SaveAsync"/>.</summary>
     public void Save(AppSettings settings)
     {
-        lock (SaveGate)
+        SaveGate.Wait();
+        try
         {
             if (_saveBlocked)
                 throw new IOException("Automatic settings saves are blocked because the original preferences could not be read or preserved. Reload settings or restart Tern after resolving the reported problem.");
@@ -296,6 +364,46 @@ public sealed class SettingsStore(string directory)
                 AtomicFile.WriteAllBytes(BackupPath, bytes);
             AtomicFile.WriteAllBytes(FilePath, bytes);
         }
+        finally { SaveGate.Release(); }
+    }
+
+    /// <summary>
+    /// Captures the supplied settings before returning and persists that snapshot off the caller's thread.
+    /// Cancellation is observed before the atomic backup and primary-file commit begins.
+    /// </summary>
+    public Task SaveAsync(AppSettings settings, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var snapshot = settings.Snapshot();
+        return Task.Run(() => SaveSnapshotAsync(snapshot, cancellationToken), cancellationToken);
+    }
+
+    private async Task SaveSnapshotAsync(AppSettings snapshot, CancellationToken cancellationToken)
+    {
+        await SaveGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_saveBlocked)
+                throw new IOException("Automatic settings saves are blocked because the original preferences could not be read or preserved. Reload settings or restart Tern after resolving the reported problem.");
+            Migrate(snapshot);
+            snapshot.Normalize();
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, Options);
+            byte[]? previous = null;
+            var createBackup = false;
+            if (File.Exists(FilePath))
+            {
+                previous = await ReadWithRetryAsync(FilePath, cancellationToken).ConfigureAwait(false);
+                try { _ = Deserialize(previous, out _); }
+                catch (JsonException ex) { throw new IOException("The existing settings file is invalid. Reload settings before replacing it so its original bytes can be preserved.", ex); }
+            }
+            else createBackup = !File.Exists(BackupPath);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (previous is not null) await AtomicFile.WriteAllBytesAsync(BackupPath, previous, cancellationToken).ConfigureAwait(false);
+            else if (createBackup) await AtomicFile.WriteAllBytesAsync(BackupPath, bytes, cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteAllBytesAsync(FilePath, bytes, cancellationToken).ConfigureAwait(false);
+        }
+        finally { SaveGate.Release(); }
     }
 
     private static byte[] ReadWithRetry(string path)
@@ -307,6 +415,18 @@ public sealed class SettingsStore(string directory)
             catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException
                 && elapsed.Elapsed < TimeSpan.FromSeconds(3))
             { Thread.Sleep(100); }
+        }
+    }
+
+    private static async Task<byte[]> ReadWithRetryAsync(string path, CancellationToken cancellationToken)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try { return await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false); }
+            catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException
+                && elapsed.Elapsed < TimeSpan.FromSeconds(3))
+            { await Task.Delay(100, cancellationToken).ConfigureAwait(false); }
         }
     }
 
@@ -361,6 +481,7 @@ public sealed class SettingsStore(string directory)
             case 1:
                 settings.KeyBindings ??= [];
                 settings.WorkspaceExclusions ??= [];
+                settings.SkippedFolders ??= [.. AppSettings.DefaultSkippedFolders];
                 settings.RemoteImageTrustedFiles ??= [];
                 settings.Version = AppSettings.CurrentVersion;
                 break;

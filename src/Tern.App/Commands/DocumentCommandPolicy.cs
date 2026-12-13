@@ -5,7 +5,7 @@ namespace Tern.App.Commands;
 
 public sealed record DocumentCommandContext(DocumentSession? Document, bool HasWorkspace = false,
     int OpenDocumentCount = 0, bool CanUndo = false, bool CanRedo = false,
-    bool IsBusy = false, bool HasDirtyDocuments = false, bool HasFolder = false, bool HasBrowsedFolder = false, bool HasHistorySource = false);
+    bool IsBusy = false, bool HasDirtyDocuments = false, bool HasFolder = false, bool HasBrowsedFolder = false);
 
 /// <summary>Shared eligibility rules. Hosts must check these again when executing a command.</summary>
 public static class DocumentCommandPolicy
@@ -15,9 +15,22 @@ public static class DocumentCommandPolicy
 
     public static bool IsOutputCommand(string id) => id is CommandIds.Print or CommandIds.ExportAs or CommandIds.ExportHtml or CommandIds.ExportPdf;
 
+    private static bool RequiresLoadedContent(string id) =>
+        id.StartsWith("format.", StringComparison.Ordinal) || id.StartsWith("insert.", StringComparison.Ordinal)
+        || id is CommandIds.Save or CommandIds.SaveAs or CommandIds.Print or CommandIds.ExportAs or CommandIds.ExportHtml
+            or CommandIds.ExportPdf or CommandIds.Undo or CommandIds.Redo or CommandIds.Cut or CommandIds.Copy
+            or CommandIds.Paste or CommandIds.PastePlain or CommandIds.PasteTable or CommandIds.SelectAll
+            or CommandIds.Find or CommandIds.Replace or CommandIds.GoToLine or CommandIds.GoToHeading
+            or CommandIds.FoldSection or CommandIds.ToggleTaskAtCaret or CommandIds.AskAI
+            or CommandIds.ChangeEncoding or CommandIds.ChangeLineEnding or CommandIds.ReopenWithEncoding
+            or CommandIds.GitDiff or CommandIds.ReadCurrentLine
+            or CommandIds.Rename or CommandIds.MoveDocument or CommandIds.DuplicateDocument;
+
     public static string? DisabledReason(string id, DocumentCommandContext context)
     {
         if (CanExecute(id, context)) return null;
+        if (context.Document?.IsContentPending == true && RequiresLoadedContent(id))
+            return "Load this restored document before using its contents.";
         if (context.IsBusy && CanExecute(id, context with { IsBusy = false }))
             return "Please wait for the current operation to finish.";
         if (id is CommandIds.FindInWorkspace or CommandIds.ReplaceInWorkspace or CommandIds.LibrarySearch or CommandIds.LibraryBrokenLinks
@@ -38,7 +51,7 @@ public static class DocumentCommandPolicy
         if (IsOutputCommand(id)) return "Open a file or write something first.";
         var document = context.Document;
         if (document is null) return "Open a document first.";
-        if (id is CommandIds.ShowHistory or CommandIds.ReloadFromDisk or CommandIds.RevealInExplorer
+        if (id is CommandIds.ReloadFromDisk or CommandIds.RevealInExplorer
             or CommandIds.ReopenWithEncoding or CommandIds.LibraryBacklinks or CommandIds.ClearFileHistory or CommandIds.GitDiff
             && !document.HasFile)
             return "Save this document to a local file first.";
@@ -60,6 +73,7 @@ public static class DocumentCommandPolicy
     public static bool CanExecute(string id, DocumentCommandContext context)
     {
         var document = context.Document;
+        if (document?.IsContentPending == true && RequiresLoadedContent(id)) return false;
         var editable = document is { IsReadOnly: false } && !context.IsBusy;
         return id switch
         {
@@ -88,7 +102,6 @@ public static class DocumentCommandPolicy
             CommandIds.LibrarySearch or CommandIds.LibraryBrokenLinks or CommandIds.LibraryTasks or CommandIds.LibraryTags => context.HasWorkspace,
             CommandIds.ReloadFromDisk or CommandIds.RevealInExplorer => document is { HasFile: true } && !context.IsBusy,
             CommandIds.ReviewSaveFragments => context.HasWorkspace || context.HasFolder,
-            CommandIds.ShowHistory => (document is { HasFile: true } || context.HasHistorySource) && !context.IsBusy,
             CommandIds.Print or CommandIds.ExportAs or CommandIds.ExportHtml or CommandIds.ExportPdf => document is not null && !context.IsBusy
                 && (document.HasFile || !string.IsNullOrWhiteSpace(document.Buffer.GetText())),
             CommandIds.Copy or CommandIds.SelectAll or CommandIds.Find or CommandIds.GoToLine or CommandIds.GoToHeading or CommandIds.CloseTab

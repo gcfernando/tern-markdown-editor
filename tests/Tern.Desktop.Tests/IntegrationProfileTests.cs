@@ -11,6 +11,56 @@ namespace Tern.Desktop.Tests;
 public sealed class IntegrationProfileTests
 {
     [Fact]
+    public void Profile_lock_storage_is_bounded_and_reuses_the_same_path_lock()
+    {
+        var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "synthetic-profile-roots");
+        var path = System.IO.Path.Combine(root, "first", "integration-connections.json");
+        var held = ProfileStorageLocks.For(path);
+        Assert.Same(held, ProfileStorageLocks.For(path.ToUpperInvariant()));
+        var gates = new HashSet<object>(ReferenceEqualityComparer.Instance) { held };
+        for (var i = 0; i < 10_000; i++)
+            gates.Add(ProfileStorageLocks.For(System.IO.Path.Combine(root, i.ToString(System.Globalization.CultureInfo.InvariantCulture), "integration-connections.json")));
+        Assert.InRange(gates.Count, 1, 128);
+        Assert.Same(held, ProfileStorageLocks.For(path));
+    }
+
+    [Fact]
+    public async Task Concurrent_instances_keep_all_same_file_integration_updates()
+    {
+        using var folder = new Folder();
+        var vault = new Vault();
+        var profiles = Enumerable.Range(0, 32).Select(i =>
+            new IntegrationProfile(Guid.NewGuid().ToString("N"), "mcp", "Tools " + i, "https://synthetic.example/mcp")).ToArray();
+        await Task.WhenAll(profiles.Select(profile => Task.Run(() =>
+            new IntegrationProfileStore(folder.Path, vault).Save(profile, "synthetic-token"))));
+        var reopened = new IntegrationProfileStore(folder.Path, vault);
+        Assert.Equal(profiles.Select(profile => profile.Id).Order(), reopened.Load().Select(profile => profile.Id).Order());
+        Assert.All(profiles, profile => Assert.Equal("synthetic-token", reopened.ReadSecret(profile)));
+    }
+
+    [Fact]
+    public async Task Concurrent_ai_profile_readers_and_writers_observe_complete_files()
+    {
+        using var folder = new Folder();
+        var initial = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Initial", "ollama-chat", "http://localhost:11434/api/chat", "model");
+        new AIProfileStore(folder.Path).Save([initial]);
+        var writers = Enumerable.Range(0, 4).Select(worker => Task.Run(() =>
+        {
+            var store = new AIProfileStore(folder.Path);
+            for (var i = 0; i < 40; i++)
+                store.Save([initial with { Name = $"Writer {worker} update {i}" }]);
+        }));
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            var store = new AIProfileStore(folder.Path);
+            for (var i = 0; i < 80; i++)
+                Assert.Equal(initial.Id, Assert.Single(store.Load()).Id);
+        }));
+        await Task.WhenAll(writers.Concat(readers));
+        Assert.Equal(initial.Id, Assert.Single(new AIProfileStore(folder.Path).Load()).Id);
+    }
+
+    [Fact]
     public void Multiple_integration_profiles_roundtrip_without_secrets_and_delete_removes_token()
     {
         using var folder = new Folder(); var vault = new Vault(); var store = new IntegrationProfileStore(folder.Path, vault);

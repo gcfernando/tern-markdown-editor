@@ -33,7 +33,8 @@ public sealed class MultipleWorkspaceWindowTests
         Assert.IsType<Blocked>(Image().Resolution);
         var revision = document.Session.Revision;
         Assert.True(await fixture.Shell.OpenWorkspaceAsync(project));
-        for (var attempt = 0; attempt < 40 && Image().Resolution is not LocalFile; attempt++)
+        // Ownership invalidation clears the old preview before installing its replacement.
+        for (var attempt = 0; attempt < 40 && (fixture.Window.PreviewControl.Document is null || Image().Resolution is not LocalFile); attempt++)
         { Settle(fixture); await Task.Delay(25); }
         Assert.Equal(imagePath, Assert.IsType<LocalFile>(Image().Resolution).CanonicalPath);
         Assert.Equal(revision, document.Session.Revision);

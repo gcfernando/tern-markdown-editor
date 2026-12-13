@@ -1,7 +1,9 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Tern.App.Settings;
@@ -99,6 +101,15 @@ public sealed class AdvancedWritingWorkflowTests
         Assert.True(Application.Current!.TryGetResource(Tern.Desktop.Themes.ThemeManager.Muted, Application.Current.ActualThemeVariant, out var muted));
         Assert.Equal(muted?.ToString(), heading.Elements[0].TextRunProperties.ForegroundBrush?.ToString());
         var checkbox = Find<CheckBox>(editor, "Source task: actual task");
+        Assert.True(checkbox.Focus());
+        f.Window.KeyPress(Key.Space, RawInputModifiers.None, PhysicalKey.Space, null);
+        f.Window.KeyRelease(Key.Space, RawInputModifiers.None, PhysicalKey.Space, null);
+        Assert.Contains("- [x] actual task", tab.CurrentText);
+        await f.Window.RunCommandAsync(CommandIds.Undo);
+        Assert.Equal(original, tab.CurrentText);
+        await Ready(tab);
+        Pump(f.Window);
+        checkbox = Find<CheckBox>(editor, "Source task: actual task");
         checkbox.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Assert.Contains("- [x] actual task", tab.CurrentText);
         await f.Window.RunCommandAsync(CommandIds.Undo);
@@ -161,6 +172,40 @@ public sealed class AdvancedWritingWorkflowTests
     }
 
     [AvaloniaFact]
+    public async Task Export_keeps_the_written_copy_and_reports_a_failed_async_preferences_save()
+    {
+        using var f = new DesktopFixture();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var output = Path.Combine(f.Docs, "copy.html");
+        var window = new ExportWindow("source.md", null, "# Note", MarkdownProfile.Extended, f.Docs, ExportFormat.Html,
+            preferences: new ExportPreferences(), savePreferencesAsync: async () =>
+            {
+                started.TrySetResult();
+                await release.Task;
+                return false;
+            });
+        window.Show(f.Window);
+        try
+        {
+            var export = window.ExportAsync(output);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(window.IsExporting);
+            Assert.True(File.Exists(output));
+            release.TrySetResult();
+            Assert.True(await export.WaitAsync(TimeSpan.FromSeconds(10)));
+            var notes = Assert.Single(window.GetVisualDescendants().OfType<Expander>(),
+                item => item.Header?.ToString()?.StartsWith("Export notes", StringComparison.Ordinal) == true);
+            notes.IsExpanded = true;
+            Pump(window);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBox>(),
+                box => box.Text?.Contains("export preferences could not be saved", StringComparison.OrdinalIgnoreCase) == true);
+            Assert.Contains("Note", await File.ReadAllTextAsync(output));
+        }
+        finally { release.TrySetResult(); window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task Outline_menu_moves_and_shifts_the_entire_subtree_in_one_undo_and_folding_survives_tab_switches()
     {
         using var f = new DesktopFixture();
@@ -193,6 +238,104 @@ public sealed class AdvancedWritingWorkflowTests
         Pump(f.Window);
         Assert.NotEmpty(f.Window.HeadingFolds!.AllFoldings);
         Assert.Equal(original, tab.CurrentText);
+    }
+
+    [AvaloniaFact]
+    public async Task Stale_outline_analysis_runs_off_ui_and_applies_only_to_the_captured_revision()
+    {
+        using var f = new DesktopFixture();
+        var tab = f.Shell.NewDocument("# First\nbody");
+        await Ready(tab);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Window.BeforeOutlineAnalysis = () => { entered.TrySetResult(); return release.Task; };
+        tab.ApplyEdits([TextEdit.Insert(tab.CurrentText.Length, "\nchanged")]);
+        var captured = tab.CurrentText;
+        var command = f.Window.RunCommandAsync(CommandIds.DemoteSection);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(command.IsCompleted);
+        Assert.Equal(captured, tab.CurrentText);
+        release.TrySetResult();
+        await command.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.StartsWith("## First", tab.CurrentText);
+
+        await Ready(tab);
+        entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Window.BeforeOutlineAnalysis = () => { entered.TrySetResult(); return release.Task; };
+        tab.ApplyEdits([TextEdit.Insert(tab.CurrentText.Length, "\nnew edit")]);
+        command = f.Window.RunCommandAsync(CommandIds.DemoteSection);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        tab.ApplyEdits([TextEdit.Insert(tab.CurrentText.Length, "\nnewer edit")]);
+        var newest = tab.CurrentText;
+        release.TrySetResult();
+        await command.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(newest, tab.CurrentText);
+    }
+
+    [AvaloniaFact]
+    public async Task Outline_worker_uses_the_caret_position_at_command_invocation()
+    {
+        using var f = new DesktopFixture();
+        var tab = f.Shell.NewDocument("# First\none\n\n# Second\ntwo");
+        await Ready(tab);
+        tab.ApplyEdits([TextEdit.Insert(tab.CurrentText.Length, "\nchanged")]);
+        f.Window.EditorControl.CaretOffset = tab.CurrentText.IndexOf("one", StringComparison.Ordinal);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Window.BeforeOutlineAnalysis = () => { entered.TrySetResult(); return release.Task; };
+        var command = f.Window.RunCommandAsync(CommandIds.DemoteSection);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        f.Window.EditorControl.CaretOffset = tab.CurrentText.IndexOf("two", StringComparison.Ordinal);
+        release.TrySetResult();
+        await command.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.StartsWith("## First\none", tab.CurrentText);
+        Assert.Contains("\n# Second\ntwo", tab.CurrentText);
+    }
+
+    [AvaloniaFact]
+    public async Task Outline_worker_refuses_to_apply_analysis_from_a_previous_markdown_profile()
+    {
+        using var f = new DesktopFixture();
+        var tab = f.Shell.NewDocument("# Heading\nbody");
+        await Ready(tab);
+        tab.ApplyEdits([TextEdit.Insert(tab.CurrentText.Length, "\nchanged")]);
+        var before = tab.CurrentText;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Window.BeforeOutlineAnalysis = () => { entered.TrySetResult(); return release.Task; };
+        var command = f.Window.RunCommandAsync(CommandIds.DemoteSection);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        tab.SetProfile(MarkdownProfile.CommonMark);
+        release.TrySetResult();
+        await command.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(before, tab.CurrentText);
+        Assert.Contains("changed", f.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [AvaloniaFact]
+    public async Task Newer_outline_command_supersedes_pending_preparation()
+    {
+        using var f = new DesktopFixture();
+        var tab = f.Shell.NewDocument("# First\none\n\n# Second\ntwo");
+        await Ready(tab);
+        tab.ApplyEdits([TextEdit.Insert(tab.CurrentText.Length, "\nchanged")]);
+        var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = 0;
+        f.Window.BeforeOutlineAnalysis = () => ++entered == 1 ? firstRelease.Task : secondRelease.Task;
+        f.Window.EditorControl.CaretOffset = tab.CurrentText.IndexOf("one", StringComparison.Ordinal);
+        var first = f.Window.RunCommandAsync(CommandIds.DemoteSection);
+        f.Window.EditorControl.CaretOffset = tab.CurrentText.IndexOf("two", StringComparison.Ordinal);
+        var second = f.Window.RunCommandAsync(CommandIds.DemoteSection);
+        Assert.Equal(2, entered);
+        firstRelease.TrySetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.StartsWith("# First\none", tab.CurrentText);
+        secondRelease.TrySetResult();
+        await second.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.StartsWith("# First\none", tab.CurrentText);
+        Assert.Contains("\n## Second\ntwo", tab.CurrentText);
     }
 
     [AvaloniaFact]

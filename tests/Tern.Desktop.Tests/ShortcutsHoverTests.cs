@@ -31,7 +31,7 @@ public sealed class ShortcutsHoverTests
         using (var frame = f.Window.CaptureRenderedFrame())
         {
             Assert.NotNull(frame);
-            frame.Save(Path.Combine(Screenshots.Folder, $"shortcuts-hover-{theme}.png"));
+            frame.Save(Path.Combine(Screenshots.Folder, $"shortcuts-hover-{theme}.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
         }
         f.Window.MouseDown(point, Avalonia.Input.MouseButton.Left);
         Pump(f);

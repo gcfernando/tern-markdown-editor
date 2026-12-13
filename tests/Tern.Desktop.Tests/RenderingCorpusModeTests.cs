@@ -14,7 +14,8 @@ public sealed class RenderingCorpusModeTests
     public async Task Every_original_corpus_path_preserves_source_and_preview_across_window_modes()
     {
         var root = FindRoot();
-        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(root, "artifacts", "rendering-validation", "inventory.json")));
+        var inventoryPath = Path.Combine(root, "artifacts", "rendering-validation", "inventory.json");
+        using var manifest = JsonDocument.Parse(File.Exists(inventoryPath) ? await File.ReadAllTextAsync(inventoryPath) : BundledInventory(root));
         var records = manifest.RootElement.GetProperty("files").EnumerateArray().Select(f => f.Clone()).ToArray();
         Assert.NotEmpty(records);
         var results = new List<object>();
@@ -82,9 +83,19 @@ public sealed class RenderingCorpusModeTests
             }
         }
         var output = Path.Combine(root, "artifacts", "rendering-validation", "tern-modes.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         await File.WriteAllTextAsync(output, JsonSerializer.Serialize(new { schemaVersion = 1, testedAt = DateTimeOffset.UtcNow, discovered = records.Length, tested = results.Count, results }, JsonOptions));
         Assert.Equal(records.Length, results.Count);
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    // Without the external corpus inventory, validate the markdown samples bundled with the tests.
+    private static string BundledInventory(string root)
+    {
+        var folder = Path.Combine(root, "tests", "Fixtures", "MarkdownSamples");
+        var files = Directory.EnumerateFiles(folder, "*.md", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Select(path => new { id = "bundled:" + Path.GetRelativePath(folder, path), source = "bundled", localPath = path, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray();
+        return JsonSerializer.Serialize(new { sources = new[] { new { id = "bundled", root = folder } }, files });
     }
 
     private static string FindRoot()

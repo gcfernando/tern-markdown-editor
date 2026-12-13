@@ -1,6 +1,5 @@
-using System.Collections.Specialized;
+﻿using System.Collections.Specialized;
 using System.ComponentModel;
-using System.Reflection;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -16,6 +15,7 @@ using Tern.App.Shell;
 using Tern.Desktop.Editing;
 using Tern.Desktop.Services;
 using Tern.Desktop.Themes;
+using Tern.Domain.Documents;
 using Tern.Rendering.Preview;
 using Tern.Rendering.Resources;
 using Tern.Filesystem;
@@ -29,9 +29,13 @@ namespace Tern.Desktop.Views;
 /// </summary>
 public sealed partial class MainWindow : Window, IDisposable
 {
+    internal enum UiRefreshMetric { Status, Chrome, CommandAvailability, TreeRow, Inspector }
+    internal Action<UiRefreshMetric>? ObserveUiRefresh { get; set; }
+
     private static readonly TimeSpan PreviewDelay = TimeSpan.FromMilliseconds(150);
 
     private readonly ShellViewModel _shell;
+    internal DialogSizeStore DialogSizes { get; }
     private readonly Dictionary<DocumentTab, TabContext> _contexts = [];
     private readonly Dictionary<DocumentTab, IDisposable> _cacheLeases = [];
     private readonly MarkdownColorizer _colorizer = new();
@@ -42,9 +46,11 @@ public sealed partial class MainWindow : Window, IDisposable
     private DocumentTab? _shown;
     private DocumentTab? _renderedPreviewTab;
     private long _renderedPreviewRevision = -1;
+    private Tern.Markdown.MarkdownProfile _renderedPreviewProfile;
     private bool _syncingTabs;
     private bool _syncingScroll;
     private bool _switchingDocument;
+    private bool _previewCopyBusy;
     private long _previewGeneration;
     private bool _windowClosed;
     private bool _exitApproved;
@@ -54,12 +60,8 @@ public sealed partial class MainWindow : Window, IDisposable
     private readonly HashSet<object> _externalChecksRerun = new();
     private Task _previewWork = Task.CompletedTask;
     private CancellationTokenSource? _previewCancellation;
+    private long _requestedPreviewGeneration;
     private bool _focusMode;
-    private bool _focusSidebar;
-    private bool _focusInspector;
-    private GridLength _focusSidebarWidth;
-    private GridLength _focusInspectorWidth;
-
     internal bool IsFocusMode => _focusMode;
 
     private void ToggleFocusMode()
@@ -67,22 +69,11 @@ public sealed partial class MainWindow : Window, IDisposable
         _focusMode = !_focusMode;
         if (_focusMode)
         {
-            _focusSidebar = Sidebar.IsVisible;
-            _focusInspector = RightPanel.IsVisible;
-            _focusSidebarWidth = Body.ColumnDefinitions[0].Width;
-            _focusInspectorWidth = Body.ColumnDefinitions[4].Width;
             _libraryMotion!.SetVisible(false);
             _inspectorMotion!.SetVisible(false);
             Body.ColumnDefinitions[0].Width = Body.ColumnDefinitions[4].Width = new GridLength(0);
         }
-        else
-        {
-            _libraryMotion!.SetVisible(_focusSidebar);
-            _inspectorMotion!.SetVisible(_focusInspector);
-            Body.ColumnDefinitions[0].Width = _focusSidebarWidth;
-            Body.ColumnDefinitions[4].Width = _focusInspectorWidth;
-        }
-
+        UpdateResponsiveLayout();
         FocusButton.IsChecked = _focusMode;
         UpdatePanelRestoreButtons();
         if (_shell.ViewMode == ViewMode.Reading) Preview.Focus(); else Editor.TextArea.Focus();
@@ -116,15 +107,24 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void OnWindowOpened(object? sender, EventArgs e)
     {
-        WindowSizing.ApplyInitial(this, _shell.Settings.UiScale);
+        WindowSizing.ApplyInitial(this, _shell.Settings.UiScale, _shell.InitialSessionLayout);
         UpdateCaptionButtons();
         UpdateResponsiveLayout();
+        if (Screens is { } screens) screens.Changed += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(RecoverFromDisplayChange, Avalonia.Threading.DispatcherPriority.Background);
+        ScalingChanged += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(RecoverFromDisplayChange, Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private void RecoverFromDisplayChange()
+    {
+        if (_windowClosed) return;
+        if (WindowSizing.Recover(this, _shell.Settings.UiScale)) UpdateResponsiveLayout();
     }
 
     public MainWindow(ShellViewModel shell, DesktopDialogs? dialogs = null, RemoteImageLoader? remoteImages = null, AIWorkspaceService? aiWorkspace = null,
         IExternalLauncher? launcher = null)
     {
         _shell = shell;
+        DialogSizes = new DialogSizeStore(shell.Paths.SettingsDirectory);
         _dialogs = dialogs;
         _launcher = launcher ?? new SystemLauncher();
         _remoteImages = remoteImages;
@@ -140,24 +140,22 @@ public sealed partial class MainWindow : Window, IDisposable
         InitializeComponent();
         ConfigureSurfaceMotion();
         ConfigureGitAwareness();
-        VersionLabel.Text = "v" + (typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
-            ?? throw new InvalidOperationException("The application version metadata is missing."));
+        VersionLabel.Text = "v" + ProductVersion.Current;
         FindBar.AddHandler(KeyDownEvent, OnFindBarKeyDown, RoutingStrategies.Tunnel);
         TabStrip.AddHandler(PointerPressedEvent, OnTabMiddlePressed, RoutingStrategies.Tunnel);
-        ContextGuidance.SetDismissAction(() =>
+        ContextGuidance.SetDismissAction(async () =>
         {
             _shell.Settings.ShowContextGuidance = false;
-            _shell.SaveSettings();
             UpdateResponsiveLayout();
+            await _shell.SaveSettingsAsync();
         });
-        ConfigureCompactAI();
         ConfigureWelcome();
         ConfigureAuthoringToolbar();
         _shell.Activities.Changed += OnActivityChanged;
         WireStatusHold();
-        _shell.BannerChanged += (_, _) => RefreshNotificationBanner();
+        _shell.BannerChanged += OnBannerChanged;
         _shell.ErrorReportRequested += OnErrorReportRequested;
-        _shell.SaveFragmentsReviewRequested += (_, _) => Dispatcher.UIThread.Post(async () => { if (!_windowClosed) await ShowSaveFragmentsAsync(); });
+        _shell.SaveFragmentsReviewRequested += OnSaveFragmentsReviewRequested;
         ConfigureContextMenus();
         Closed += (_, _) => { foreach (var request in _onlineRequests.Values.ToArray()) request.Cancel(); };
         SideList.AddHandler(PointerPressedEvent, TrackLibraryPointer, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -166,6 +164,12 @@ public sealed partial class MainWindow : Window, IDisposable
         FileTree.AddHandler(PointerPressedEvent, TrackLibraryPointer, RoutingStrategies.Tunnel, handledEventsToo: true);
         FileTree.AddHandler(KeyDownEvent, (_, _) => _libraryRightPress = false, RoutingStrategies.Tunnel);
         FileTree.AddHandler(KeyDownEvent, OnLibraryDeleteKeyDown, RoutingStrategies.Tunnel);
+        FileTree.AddHandler(KeyDownEvent, OnTreeActivateKeyDown, RoutingStrategies.Tunnel);
+        FileTree.AddHandler(TappedEvent, OnTreeTapped, RoutingStrategies.Bubble, handledEventsToo: true);
+        FileTree.AddHandler(DoubleTappedEvent, OnTreeTapped, RoutingStrategies.Bubble, handledEventsToo: true);
+        DragDrop.SetAllowDrop(FileTree, true);
+        FileTree.AddHandler(DragDrop.DragOverEvent, OnTreeBackgroundDragOver);
+        FileTree.AddHandler(DragDrop.DropEvent, OnTreeBackgroundDrop);
         // A document-scoped loader is attached when its preview is built.
         ApplyTheme();
         ConfigureEditor();
@@ -191,7 +195,7 @@ public sealed partial class MainWindow : Window, IDisposable
         AddHandler(KeyUpEvent, (_, e) =>
         {
             if (e.Key is Key.LeftAlt or Key.RightAlt)
-                if (OverlayLayer.Children.OfType<AIPromptPanel>().FirstOrDefault() is { } prompt)
+                if (WritingPanel is { } prompt)
                 { prompt.FocusQuestion(); e.Handled = true; }
         }, RoutingStrategies.Tunnel);
         // Avalonia drag events bubble; a tunnel-only handler never receives native drops.
@@ -202,6 +206,8 @@ public sealed partial class MainWindow : Window, IDisposable
             OnMotionPolicyChanged(this, EventArgs.Empty);
             UpdateResponsiveLayout();
         };
+        // Placement is applied before the first paint; Opened re-applies it once the real monitor is known.
+        WindowSizing.ApplyInitial(this, _shell.Settings.UiScale, _shell.InitialSessionLayout);
         Opened += OnWindowOpened;
         PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty) UpdateCaptionButtons(); };
         Closing += OnWindowClosing;
@@ -209,10 +215,12 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             MotionPolicy.Apply(_shell.Settings.ReduceMotion);
             Preview.ReduceMotion = MotionPolicy.IsReduced;
-            _knowledgeAssistant?.RefreshSettings();
+            InvalidateLinkHealth();
+            RefreshPanels();
             await CheckExternalChangesAsync();
         };
         Closed += (_, _) => Dispose();
+        AIUsage.Observed += OnAIUsageObserved;
         ActualThemeVariantChanged += OnActualThemeChanged;
     }
 
@@ -221,6 +229,15 @@ public sealed partial class MainWindow : Window, IDisposable
         _endWalkthrough?.Invoke();
         if (_windowClosed) return;
         _windowClosed = true;
+        _analysisReuseLifetime.Cancel();
+        AIUsage.Observed -= OnAIUsageObserved;
+        if (_referencePinnedTab is not null) _referencePinnedTab.PreventAutomaticUnload = false;
+        _referencePinnedTab = null;
+        StopGitAwareness();
+        CancelSidebarSearch();
+        _resultActivationCancellation?.Cancel();
+        StopRecentProbes();
+        StopLinkHealth();
         _commandControls?.Dispose();
         _commandControls = null;
         foreach (var directory in _observedTreeDirectories) directory.PropertyChanged -= OnTreeDirectoryChanged;
@@ -236,24 +253,32 @@ public sealed partial class MainWindow : Window, IDisposable
         _headingBaselines.Clear();
         _mentionCancellation?.Cancel();
         _taskRefreshCancellation?.Cancel();
-        CloseKnowledgeAssistant();
+        _activeTaskScan?.Cancel();
         ActualThemeVariantChanged -= OnActualThemeChanged;
         _shell.Activities.Changed -= OnActivityChanged;
+        _shell.BannerChanged -= OnBannerChanged;
+        _shell.ErrorReportRequested -= OnErrorReportRequested;
+        _shell.SaveFragmentsReviewRequested -= OnSaveFragmentsReviewRequested;
         StopObservingAIConnections();
-        foreach (var prompt in OverlayLayer.Children.OfType<AIPromptPanel>()) prompt.Dispose();
+        _writingWindow?.Close();
         _previewGeneration++;
         _previewTimer.Stop();
         _previewCancellation?.Cancel();
-        Preview.Document = null;
+        ClearPreviewResources();
+        foreach (var session in _remoteImageSessions.Values) session.Dispose();
+        _remoteImageSessions.Clear();
         _remoteImages?.Dispose();
         _findCancellation?.Cancel();
+        ClearFindSelectionColors();
         foreach (var lease in _cacheLeases.Values) lease.Dispose();
         _cacheLeases.Clear();
         foreach (var (tab, context) in _contexts)
         {
-            context.Monitor?.Dispose();
-            tab.PropertyChanged -= OnTabPropertyChanged;
+            context.Dispose();
+            tab.AnalysisChanged -= OnTabAnalysisChanged;
         }
+        _contexts.Clear();
+        foreach (var tab in _shell.Tabs) tab.PropertyChanged -= OnTabPropertyChanged;
         _shell.Tabs.CollectionChanged -= OnTabsChanged;
         _shell.OpenWorkspaces.CollectionChanged -= OnOpenWorkspacesChanged;
         _shell.Recent.Changed -= OnRecentChanged;
@@ -272,7 +297,12 @@ public sealed partial class MainWindow : Window, IDisposable
 
     internal PreviewView.PreviewView PreviewControl => Preview;
 
-    private sealed class TabContext(AvaloniaDocumentBuffer buffer)
+    private void OnBannerChanged(object? sender, EventArgs e) => RefreshNotificationBanner();
+
+    private void OnSaveFragmentsReviewRequested(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(async () => { if (!_windowClosed) await ShowSaveFragmentsAsync(); });
+
+    private sealed class TabContext(AvaloniaDocumentBuffer buffer, EventHandler<BufferChangedEventArgs> changed, EventHandler longLineChanged) : IDisposable
     {
         public AvaloniaDocumentBuffer Buffer { get; } = buffer;
 
@@ -283,12 +313,22 @@ public sealed partial class MainWindow : Window, IDisposable
         public double ScrollY { get; set; }
         public int ReadingLine { get; set; } = 1;
         public string? PendingAnchor { get; set; }
+        public bool WrapLongSourceLines { get; set; }
+        public bool WrapLongReferenceLines { get; set; }
         public FileChangeMonitor? Monitor { get; set; }
         public string? MonitoredPath { get; set; }
+
+        public void Dispose()
+        {
+            Buffer.Changed -= changed;
+            Buffer.LongLineStateChanged -= longLineChanged;
+            Monitor?.Dispose();
+        }
     }
 
     private TabContext ContextFor(DocumentTab tab)
     {
+        if (tab.IsContentPending) throw new InvalidOperationException("The restored document has not loaded.");
         if (_contexts.TryGetValue(tab, out var existing))
         {
             return existing;
@@ -297,8 +337,9 @@ public sealed partial class MainWindow : Window, IDisposable
         // The editor document becomes the session's only copy of the text.
         var buffer = new AvaloniaDocumentBuffer(tab.Session.Buffer.GetText());
         tab.Session.AttachBuffer(buffer);
-        buffer.Changed += (_, _) =>
+        EventHandler<BufferChangedEventArgs> changed = (_, _) =>
         {
+            ScheduleTaskRefresh();
             if (ReferenceEquals(tab, _shown))
             {
                 _previewCancellation?.Cancel();
@@ -309,24 +350,42 @@ public sealed partial class MainWindow : Window, IDisposable
                 ScheduleSpelling();
             }
         };
-        tab.AnalysisChanged += (_, _) =>
+        EventHandler longLineChanged = (_, _) =>
         {
-            ScheduleHeadingRepair(tab);
-            ScheduleTaskRefresh();
-            if (ReferenceEquals(tab, _shown))
-            {
-                RefreshPanels();
-                if (_shell.ViewMode == ViewMode.Source) RefreshSourceRemoteImageConsent();
-                UpdateStatus();
-                ScheduleSpelling();
-            }
+            if (ReferenceEquals(tab, _shown) || ReferenceEquals(tab, _referencePinnedTab))
+                RefreshLongLineWrapping();
         };
-        tab.PropertyChanged += OnTabPropertyChanged;
+        buffer.Changed += changed;
+        buffer.LongLineStateChanged += longLineChanged;
+        tab.AnalysisChanged += OnTabAnalysisChanged;
 
-        var context = new TabContext(buffer);
+        var context = new TabContext(buffer, changed, longLineChanged);
         _contexts[tab] = context;
         MonitorTab(tab, context);
         return context;
+    }
+
+    private void OnTabAnalysisChanged(object? sender, EventArgs e)
+    {
+        if (sender is not DocumentTab tab) return;
+        ScheduleHeadingRepair(tab);
+        if (ReferenceEquals(tab, _shown))
+        {
+            RefreshPanels();
+            if (_shell.ViewMode == ViewMode.Source) RefreshSourceRemoteImageConsent();
+            UpdateStatus();
+            ScheduleSpelling();
+        }
+    }
+
+    private void ReleaseTabContext(DocumentTab tab)
+    {
+        tab.AnalysisChanged -= OnTabAnalysisChanged;
+        if (_contexts.Remove(tab, out var context)) context.Dispose();
+        _headingBaselines.Remove(tab);
+        if (_headingRepairs.Remove(tab, out var headingRepair)) headingRepair.Cancel();
+        if (_cacheLeases.Remove(tab, out var lease)) lease.Dispose();
+        CloseRemoteImageSession(tab);
     }
 
     private void MonitorTab(DocumentTab tab, TabContext context)
@@ -340,6 +399,12 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             context.Monitor = new FileChangeMonitor(path);
             context.Monitor.Changed += (_, _) => Dispatcher.UIThread.Post(async () => await CheckExternalChangesAsync(tab));
+            context.Monitor.MonitoringError += (_, e) => Dispatcher.UIThread.Post(() =>
+            {
+                if (!_windowClosed && _shell.Tabs.Contains(tab))
+                    _shell.SetStatus("File monitoring reported a problem; changes are also checked on focus and save: "
+                        + _shell.PlainProblem(e.GetException()), StatusSeverity.Warning);
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -349,7 +414,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
     internal async Task CheckExternalChangesAsync(DocumentTab? only = null)
     {
-        if (_windowClosed || OwnedWindows.Any()) return;
+        if (_windowClosed || OwnedWindows.Count > 0) return;
         var key = only ?? (object)this;
         if (!_externalChecksRunning.Add(key)) { _externalChecksRerun.Add(key); return; }
         try
@@ -357,7 +422,7 @@ public sealed partial class MainWindow : Window, IDisposable
             do
             {
                 _externalChecksRerun.Remove(key);
-                if (_windowClosed || OwnedWindows.Any()) return;
+                if (_windowClosed || OwnedWindows.Count > 0) return;
                 try { await _shell.CheckForExternalChangesAsync(only); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { _shell.StatusMessage = "Could not check disk changes: " + _shell.PlainProblem(ex); }
@@ -373,12 +438,48 @@ public sealed partial class MainWindow : Window, IDisposable
         _shell.OpenWorkspaces.CollectionChanged += OnOpenWorkspacesChanged;
         _shell.PropertyChanged += OnShellPropertyChanged;
         _shell.NavigationRequested += OnNavigationRequested;
+        TabStrip.ContainerClearing += ClearDocumentContainerContext;
+        ReferenceTabs.ContainerClearing += ClearDocumentContainerContext;
         TabStrip.ItemsSource = _shell.Tabs;
         ReferenceTabs.ItemsSource = _shell.Tabs;
         foreach (var tab in _shell.Tabs)
         {
-            ContextFor(tab);
+            tab.PropertyChanged += OnTabPropertyChanged;
+            _treeTabPaths[tab] = tab.FilePath;
+            if (!tab.IsContentPending) ContextFor(tab);
         }
+    }
+
+    private static void ClearDocumentContainerContext(object? sender, ContainerClearingEventArgs e)
+    {
+        if (e.Container.DataContext is DocumentTab)
+            e.Container.ClearValue(StyledElement.DataContextProperty);
+    }
+
+    private bool _restoredTabRefreshScheduled;
+
+    [Flags]
+    private enum PendingUiRefresh { None = 0, Status = 1, Chrome = 2, Commands = 4 }
+    private PendingUiRefresh _pendingUiRefresh;
+    private bool _uiRefreshScheduled;
+    private readonly Dictionary<DocumentTab, string?> _treeTabPaths = [];
+
+    private void ScheduleUiRefresh(PendingUiRefresh refresh)
+    {
+        if (_windowClosed) return;
+        _pendingUiRefresh |= refresh;
+        if (_uiRefreshScheduled) return;
+        _uiRefreshScheduled = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _uiRefreshScheduled = false;
+            var pending = _pendingUiRefresh;
+            _pendingUiRefresh = PendingUiRefresh.None;
+            if (_windowClosed) return;
+            if ((pending & PendingUiRefresh.Status) != 0) UpdateStatus();
+            if ((pending & PendingUiRefresh.Chrome) != 0) UpdateChrome();
+            else if ((pending & PendingUiRefresh.Commands) != 0) RefreshCommandAvailability();
+        }, DispatcherPriority.Normal);
     }
 
     private void OnTabsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -389,7 +490,9 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             foreach (DocumentTab tab in e.NewItems)
             {
-                ContextFor(tab);
+                tab.PropertyChanged += OnTabPropertyChanged;
+                _treeTabPaths[tab] = tab.FilePath;
+                if (!tab.IsContentPending) ContextFor(tab);
             }
         }
 
@@ -398,25 +501,44 @@ public sealed partial class MainWindow : Window, IDisposable
             foreach (DocumentTab tab in e.OldItems)
             {
                 tab.PropertyChanged -= OnTabPropertyChanged;
-                if (_contexts.TryGetValue(tab, out var context)) context.Monitor?.Dispose();
-                _contexts.Remove(tab);
-                _headingBaselines.Remove(tab);
-                if (_headingRepairs.Remove(tab, out var headingRepair)) headingRepair.Cancel();
-                if (_cacheLeases.Remove(tab, out var lease)) lease.Dispose();
+                _treeTabPaths.Remove(tab);
+                ReleaseTabContext(tab);
             }
         }
 
+        if (e.OldItems is null && e.NewItems is not null && e.NewItems.Cast<DocumentTab>().All(tab => tab.IsContentPending))
+        {
+            if (!_restoredTabRefreshScheduled)
+            {
+                _restoredTabRefreshScheduled = true;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _restoredTabRefreshScheduled = false;
+                    if (!_windowClosed) RefreshTabsAfterChange();
+                }, DispatcherPriority.Background);
+            }
+            return;
+        }
+        RefreshTabsAfterChange();
+    }
+
+    private void RefreshTabsAfterChange()
+    {
+        InvalidateLinkHealth();
         UpdateChrome();
         RefreshTreeDirtyState();
+        UpdateBadges();
+        ScheduleTaskRefresh();
+        if (_nav == "Broken") SideList.ItemsSource = RowsFor(_nav);
     }
 
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        RefreshCommandAvailability();
         switch (e.PropertyName)
         {
             case nameof(ShellViewModel.ActiveTab):
                 ShowTab(_shell.ActiveTab);
+                ScheduleTaskRefresh();
                 break;
             case nameof(ShellViewModel.ViewMode):
                 ApplyViewMode();
@@ -431,10 +553,18 @@ public sealed partial class MainWindow : Window, IDisposable
                 else MotionPolicy.Stop(StatusMessage);
                 break;
             case nameof(ShellViewModel.ActiveDocumentState):
-                UpdateStatus();
+                if (ReferenceEquals(_shown, _shell.ActiveTab)) UpdateProtection(_shown);
+                ScheduleUiRefresh(PendingUiRefresh.Status | PendingUiRefresh.Commands);
+                break;
+            case nameof(ShellViewModel.IsBusy):
+            case nameof(ShellViewModel.HasWorkspace):
+                ScheduleUiRefresh(PendingUiRefresh.Commands);
                 break;
             case nameof(ShellViewModel.Workspace):
                 _picker?.InvalidateScopeIfChanged();
+                if (_pickerSearchWorkspace is not null && !ReferenceEquals(_pickerSearchWorkspace, _shell.Workspace))
+                    _pickerSearchWorkspace = null;
+                InvalidateSidebarSearchIfScopeChanged();
                 RefreshWorkspace();
                 break;
             case nameof(ShellViewModel.WorkspaceRevealPath):
@@ -449,19 +579,58 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             return;
         }
+        if (e.PropertyName == nameof(DocumentTab.IsContentPending))
+        {
+            if (tab.IsContentPending) ReleaseTabContext(tab);
+            if (ReferenceEquals(tab, _shown)) ShowTab(tab);
+            else if (!tab.IsContentPending) ContextFor(tab);
+            if (!tab.IsContentPending && ReferenceEquals(ReferenceTabs.SelectedItem, tab))
+            {
+                RefreshLongLineWrapping();
+                ReferenceEditor.Document = ContextFor(tab).Buffer.Document;
+            }
+            InvalidateLinkHealth();
+            ScheduleTaskRefresh();
+        }
         if (_contexts.TryGetValue(tab, out var context)) MonitorTab(tab, context);
         if (e.PropertyName is nameof(DocumentTab.DisplayName) or nameof(DocumentTab.FilePath)) _tabNameLookup = null;
-
-        if (e.PropertyName is nameof(DocumentTab.IsDirty) or nameof(DocumentTab.DisplayName) or nameof(DocumentTab.Conflict) or nameof(DocumentTab.IsChangedOnDisk))
+        if (e.PropertyName is nameof(DocumentTab.FilePath) or nameof(DocumentTab.LinkedImageFiles))
         {
-            RefreshTreeDirtyState();
+            InvalidateLinkHealth();
+            if (!ReferenceEquals(tab, _shown))
+            {
+                UpdateBadges();
+                if (_nav == "Broken") SideList.ItemsSource = RowsFor(_nav);
+            }
         }
+        if (e.PropertyName is nameof(DocumentTab.FilePath) or nameof(DocumentTab.IsDirty) or nameof(DocumentTab.Profile))
+            ScheduleTaskRefresh();
+        if (!ReferenceEquals(tab, _shown)
+            && e.PropertyName is nameof(DocumentTab.IsDirty) or nameof(DocumentTab.FilePath) or nameof(DocumentTab.IsContentPending))
+            ScheduleUiRefresh(PendingUiRefresh.Commands);
 
+        if (e.PropertyName == nameof(DocumentTab.FilePath))
+        {
+            _treeTabPaths.TryGetValue(tab, out var previousPath);
+            _treeTabPaths[tab] = tab.FilePath;
+            RefreshTreeDirtyStateForPathChange(previousPath, tab.FilePath);
+        }
+        else if (e.PropertyName is nameof(DocumentTab.IsDirty) or nameof(DocumentTab.DisplayName) or nameof(DocumentTab.IsChangedOnDisk))
+            RefreshTreeDirtyState(tab);
+
+        if (e.PropertyName == nameof(DocumentTab.FilePath)) CloseRemoteImageSession(tab);
         if (ReferenceEquals(tab, _shown))
         {
+            InvalidateChangedPreviewResources(tab, e.PropertyName);
             Editor.IsReadOnly = tab.IsReadOnly;
-            UpdateStatus();
-            UpdateChrome();
+            if (e.PropertyName is nameof(DocumentTab.IsAnalysisPending) or nameof(DocumentTab.IsAnalysisDeferred) or nameof(DocumentTab.AnalysisError)
+                or nameof(DocumentTab.FilePath) or nameof(DocumentTab.LinkedImageFiles))
+                RefreshPanels();
+            var refresh = PendingUiRefresh.Status;
+            if (e.PropertyName is nameof(DocumentTab.IsDirty) or nameof(DocumentTab.DisplayName) or nameof(DocumentTab.FilePath)
+                or nameof(DocumentTab.IsExternalDraft) or nameof(DocumentTab.IsContentPending))
+                refresh |= PendingUiRefresh.Chrome;
+            ScheduleUiRefresh(refresh);
         }
     }
 
@@ -498,9 +667,10 @@ public sealed partial class MainWindow : Window, IDisposable
         ResetScrollIntent();
         Tern.PreviewView.SmoothScrolling.CancelWithin(Editor);
         Tern.PreviewView.SmoothScrolling.CancelWithin(Preview);
+        _previewCancellation?.Cancel();
         ++_previewGeneration;
-        _renderedPreviewTab = null;
-        Preview.Document = null;
+        ClearPreviewResources();
+        ClearRemoteImageConsent();
         // Selection geometry belongs to the old document, including while close awaits a safety copy.
         Editor.Select(0, 0);
         DetachHeadingFolds();
@@ -511,15 +681,18 @@ public sealed partial class MainWindow : Window, IDisposable
         TabStrip.SelectedItem = tab;
         _syncingTabs = false;
 
-        if (tab is null)
+        if (tab is null || tab.IsContentPending)
         {
+            RefreshLongLineWrapping();
             Editor.Document = new AvaloniaEdit.Document.TextDocument();
+            Editor.IsReadOnly = true;
             _colorizer.Attach(null);
             Preview.Document = null;
         }
         else
         {
             var context = ContextFor(tab);
+            RefreshLongLineWrapping();
             Editor.Document = context.Buffer.Document;
             _colorizer.Attach(context.Buffer.Document);
             Editor.IsReadOnly = tab.IsReadOnly;
@@ -535,6 +708,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
         _switchingDocument = false;
         ScheduleSpelling();
+        UpdateResponsiveLayout();
         UpdateChrome();
         RefreshPanels();
         UpdateStatus();
@@ -568,9 +742,9 @@ public sealed partial class MainWindow : Window, IDisposable
         Editor.TextArea.TextView.BackgroundRenderers.Add(_findHighlight);
         Editor.TextArea.TextView.BackgroundRenderers.Add(_spelling);
         Editor.TextArea.TextView.ScrollOffsetChanged += (_, _) => ScheduleSpelling();
-        Editor.TextArea.Caret.PositionChanged += (_, _) => { UpdateStatus(); RefreshHybridCaret(); };
+        Editor.TextArea.Caret.PositionChanged += (_, _) => { UpdateCaretStatus(); RefreshHybridCaret(); };
         Editor.TextArea.TextView.ScrollOffsetChanged += OnEditorScrolled;
-        Editor.TextArea.SelectionChanged += (_, _) => UpdateStatus();
+        Editor.TextArea.SelectionChanged += (_, _) => { UpdateCaretStatus(); UpdateFindSelectionColors(); };
         Editor.AddHandler(KeyDownEvent, OnEditorKeyDown, RoutingStrategies.Tunnel);
         Editor.TextArea.TextEntered += (_, e) => { if (e.Text == "[") TryShowWikiCompletion(); };
         Editor.TextArea.TextView.CurrentLineBackground = null;
@@ -625,12 +799,14 @@ public sealed partial class MainWindow : Window, IDisposable
     internal void ApplySettings()
     {
         var s = _shell.Settings;
+        if (_taskProfile is { } taskProfile && taskProfile != s.DefaultProfile) ScheduleTaskRefresh();
         MotionPolicy.Apply(s.ReduceMotion);
-        if (!s.KnowledgeAssistantEnabled) CloseKnowledgeAssistant(); else _knowledgeAssistant?.RefreshSettings();
+        if (s.KnowledgeAssistantEnabled) _knowledgeAssistant?.RefreshSettings();
+        else CloseKnowledgeAssistant();
         RefreshNetworkState();
         Editor.FontFamily = new Avalonia.Media.FontFamily(s.EditorFontFamily);
         Editor.FontSize = s.EditorFontSize * s.DocumentTextScale;
-        Editor.WordWrap = s.WordWrap;
+        ProseBox.Configure(s.EditorFontFamily, s.EditorFontSize * s.DocumentTextScale, s.SpellCheckEnabled);
         RefreshHybridSource(force: true);
         _spellingUnavailable = false;
         ScheduleSpelling();
@@ -653,7 +829,7 @@ public sealed partial class MainWindow : Window, IDisposable
         Editor.Options.EnableEmailHyperlinks = false;
         ReferenceEditor.FontFamily = Editor.FontFamily;
         ReferenceEditor.FontSize = s.EditorFontSize * s.DocumentTextScale;
-        ReferenceEditor.WordWrap = s.WordWrap;
+        RefreshLongLineWrapping();
         Preview.FontSize = s.PreviewFontSize * s.DocumentTextScale;
         // Document typography follows the Windows/browser reading stack rather
         // than inheriting the Inter font used by the application chrome.
@@ -678,6 +854,7 @@ public sealed partial class MainWindow : Window, IDisposable
         RefreshCommandHints();
         ApplyEditorColors();
         UpdateResponsiveLayout();
+        if (OverlayLayer.IsVisible) FitOverlayToOwner(OverlayLayer.Bounds.Size);
         UpdatePanelRestoreButtons();
     }
 
@@ -723,9 +900,31 @@ public sealed partial class MainWindow : Window, IDisposable
             if (_focusMode) ToggleFocusMode();
             if (_shown is not null) _shell.RememberViewState(_shown, Editor.CaretOffset, Editor.VerticalOffset);
             var layout = new WindowLayoutHint(Position.X, Position.Y, Width, Height, WindowState == WindowState.Maximized, Sidebar.Bounds.Width, _shell.Settings.SidebarVisible);
-            if (await _shell.PrepareExitAsync(layout))
+            var store = ExploreTaskStore.For(_shell);
+            long taskVersion = 0, panelRevision = 0;
+            KnowledgeAssistantPanel? panel = null;
+            async Task<bool> ConfirmExploreExitAsync()
+            {
+                panel = _knowledgeAssistant;
+                if (panel is not null && !await panel.FlushPendingAsync()) return false;
+                panelRevision = panel?.CheckpointRevision ?? 0;
+                var snapshot = store.ExitSnapshot();
+                taskVersion = snapshot.Version;
+                return snapshot.PrivateTasks == 0 || await PromptWindow.AskAsync(this, "Close private Explore tasks?",
+                    "Unfinished private Explore tasks are held in memory. Closing Tern will discard them.",
+                    ["Keep Tern open", "Close and discard"], 0, 0, 1) == 1;
+            }
+            bool ExploreStillReady()
+            {
+                if (store.ExitSnapshot().Version == taskVersion && panel == _knowledgeAssistant
+                    && (panel is null || panel.ClosePreparedAt(panelRevision))) return true;
+                _shell.SetStatus("An Explore task changed while Tern was closing. Review it and try again.", StatusSeverity.Warning);
+                return false;
+            }
+            if (await _shell.PrepareExitAsync(layout, ConfirmExploreExitAsync, ExploreStillReady))
             {
                 _exitApproved = true;
+                IsEnabled = false;
                 Dispatcher.UIThread.Post(Close);
             }
         }
@@ -743,46 +942,63 @@ public sealed partial class MainWindow : Window, IDisposable
     private void RebuildPreview() => _ = RebuildPreviewAsync();
 
     internal Func<Task>? BeforePreviewBuild { get; set; }
+    internal Func<string, PreviewOptions, CancellationToken, PreviewDocument>? PreviewBuildOverride { get; set; }
+    internal Action? PreviewSnapshotCaptured { get; set; }
     private string? _previewFailureMessage;
 
     internal Task RebuildPreviewAsync()
     {
         _previewCancellation?.Cancel();
-        var generation = ++_previewGeneration;
+        _requestedPreviewGeneration = ++_previewGeneration;
         PreviewProblem.IsVisible = false;
+        if (_shown?.IsContentPending == true)
+        {
+            ClearPreviewResources();
+            ClearRemoteImageConsent();
+            return Task.CompletedTask;
+        }
         if (_shell.ViewMode == ViewMode.Source) { RefreshSourceRemoteImageConsent(); return Task.CompletedTask; }
-        var cancellation = _previewCancellation = new CancellationTokenSource();
-        _previewWork = RunPreviewAsync(_previewWork, generation, cancellation);
+        if (!_previewWork.IsCompleted) return _previewWork;
+        _previewWork = RunPreviewAsync();
         return _previewWork;
     }
 
-    private async Task RunPreviewAsync(Task previous, long generation, CancellationTokenSource cancellation)
+    private async Task RunPreviewAsync()
     {
-        try { await BuildPreviewAsync(previous, generation, cancellation.Token); }
-        catch (OperationCanceledException) { }
-        // Each build waits for the one before it, so a failure that escaped here would stop every later preview.
-        catch (Exception ex)
-        { if (!_windowClosed && generation == _previewGeneration) ShowPreviewFailure(ex); }
-        finally
+        // Publish the worker before it can process a request; synchronous bursts
+        // then replace the pending generation without capturing old snapshots.
+        await Task.Yield();
+        while (!_windowClosed && _shell.ViewMode != ViewMode.Source)
         {
-            if (ReferenceEquals(_previewCancellation, cancellation)) _previewCancellation = null;
-            cancellation.Dispose();
+            var generation = _requestedPreviewGeneration;
+            if (generation != _previewGeneration) return;
+            using var cancellation = new CancellationTokenSource();
+            _previewCancellation = cancellation;
+            try { await BuildPreviewAsync(generation, cancellation.Token); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (Exception ex)
+            { if (!_windowClosed && generation == _previewGeneration) ShowPreviewFailure(ex); }
+            finally
+            {
+                if (ReferenceEquals(_previewCancellation, cancellation)) _previewCancellation = null;
+            }
+            if (_requestedPreviewGeneration == generation) return;
         }
     }
 
-    private async Task BuildPreviewAsync(Task previous, long generation, CancellationToken token)
+    private async Task BuildPreviewAsync(long generation, CancellationToken token)
     {
         if (_shown is null)
         {
             Preview.Document = null;
             Preview.RemoteImageLoader = null;
-            RemoteImagesBanner.IsVisible = false;
+            ClearRemoteImageConsent();
             return;
         }
 
         if (_shown is { FilePath: null, ResourceDocumentPath: null, SourceUrl: { } remoteSource } online)
         {
-            var cached = await MarkdownUrlCache.ReadAsync(MarkdownUrlCache.Root(_shell.Paths.StateDirectory), remoteSource, includeAssets: false);
+            var cached = await MarkdownUrlCache.ReadAsync(MarkdownUrlCache.Root(_shell.Paths.StateDirectory), remoteSource, token, includeAssets: false);
             if (cached is not null && !_windowClosed && generation == _previewGeneration && ReferenceEquals(online, _shown))
             {
                 online.ResourceDocumentPath = cached.CachedPath;
@@ -795,35 +1011,38 @@ public sealed partial class MainWindow : Window, IDisposable
             }
         }
         if (_shown is null || _windowClosed || generation != _previewGeneration) return;
-        var options = new PreviewOptions
-        {
-            Profile = _shown.Profile,
-            DocumentPath = _shown.FilePath ?? _shown.ResourceDocumentPath,
-            WorkspaceRoot = WorkspaceRootFor(_shown),
-            Resolver = new ResourceResolverOptions { AdditionalImageFiles = _shown.LinkedImageFiles },
-        };
-
-        var tab = _shown;
-        var snapshot = tab.Session.GetSnapshot();
-        var topLine = _shell.ViewMode == ViewMode.Split ? EditorTopLine() : ContextFor(tab).ReadingLine;
-        await previous;
         try
         {
-            if (_windowClosed || generation != _previewGeneration) return;
-            // Supersede queued generations without throwing expected cancellation into
-            // the parser. Bounded work already running finishes off the UI thread;
-            // generation/revision checks discard obsolete results before presentation.
             if (BeforePreviewBuild is { } before) await before();
-            if (_windowClosed || generation != _previewGeneration) return;
-            var document = await Task.Run(() => PreviewBuilder.Build(snapshot.Text, options));
+            if (_shown is null || _windowClosed || generation != _previewGeneration || token.IsCancellationRequested) return;
+            var tab = _shown;
+            var options = new PreviewOptions
+            {
+                Profile = tab.Profile,
+                DocumentPath = tab.FilePath ?? tab.ResourceDocumentPath,
+                WorkspaceRoot = WorkspaceRootFor(tab),
+                Resolver = new ResourceResolverOptions { AdditionalImageFiles = [.. tab.LinkedImageFiles] },
+            };
+            var snapshot = tab.Session.GetSnapshot();
+            PreviewSnapshotCaptured?.Invoke();
+            var topLine = _shell.ViewMode == ViewMode.Split ? EditorTopLine() : ContextFor(tab).ReadingLine;
+            var builder = PreviewBuildOverride;
+            var document = await Task.Run(() => builder is null
+                ? PreviewBuilder.Build(snapshot.Text, options, null, token)
+                : builder(snapshot.Text, options, token), token);
             if (_windowClosed || generation != _previewGeneration || !ReferenceEquals(tab, _shown)
                 || !tab.Session.IsCurrent(snapshot.Revision)) return;
+            if (!PreviewOptionsAreCurrent(tab, options))
+            {
+                RebuildPreview();
+                return;
+            }
             // A navigation request may arrive while this build is awaiting parsing.
             // Read the latest position only after the tab/revision checks, and before
             // replacing the view can emit position notifications for its old content.
             var context = ContextFor(tab);
             var restoreLine = _shell.ViewMode == ViewMode.Reading ? context.ReadingLine : topLine;
-            BindRemoteImages(tab, document);
+            BindRemoteImages(tab, document, options);
             Preview.Document = document;
             PreviewProblem.IsVisible = false;
             if (_previewFailureMessage is { } failure)
@@ -834,6 +1053,7 @@ public sealed partial class MainWindow : Window, IDisposable
             }
             _renderedPreviewTab = tab;
             _renderedPreviewRevision = snapshot.Revision;
+            _renderedPreviewProfile = options.Profile;
             Preview.CanToggleTasks = !tab.IsReadOnly;
             RefreshPreviewFindHighlight();
             UpdateFirstNoteChecklist();
@@ -883,7 +1103,13 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         Preview.LinkActivated += async (_, e) =>
         {
-            var result = await _shell.ActivateLinkAsync(e.Resolution);
+            if (_renderedPreviewTab is not { } source || !ReferenceEquals(source, _shown)
+                || !source.Session.IsCurrent(_renderedPreviewRevision))
+            {
+                _shell.StatusMessage = "The preview changed. Wait for Reading to update, then try the link again.";
+                return;
+            }
+            var result = await _shell.ActivateLinkAsync(e.Resolution, e.OpenInNewTab ? true : null);
             if (result.Outcome == LinkOutcome.ScrolledToAnchor && result.Fragment is { } fragment)
             {
                 Preview.ScrollToAnchor(fragment);
@@ -901,8 +1127,41 @@ public sealed partial class MainWindow : Window, IDisposable
         };
         Preview.SourceLineActivated += (_, e) =>
         {
-            if (ReferenceEquals(_renderedPreviewTab, _shown) && _shown?.Session.IsCurrent(_renderedPreviewRevision) == true) GoToLine(e.Line, 0);
+            if (ReferenceEquals(_renderedPreviewTab, _shown) && _shown?.Session.IsCurrent(_renderedPreviewRevision) == true)
+            {
+                if (e.EditSource && _shell.ViewMode == ViewMode.Reading) SetMode(ViewMode.Source);
+                GoToLine(e.Line, 0);
+            }
             else _shell.StatusMessage = "The preview changed. Wait for Reading to update, then try again.";
+        };
+        Preview.SourceCopyRequested += async (_, e) =>
+        {
+            if (_previewCopyBusy) { _shell.StatusMessage = "A source copy is already being prepared."; return; }
+            var tab = _renderedPreviewTab;
+            bool Current() => !_windowClosed && !_switchingDocument && tab is not null
+                && ReferenceEquals(tab, _shown) && ReferenceEquals(tab, _renderedPreviewTab)
+                && ReferenceEquals(e.Document, Preview.Document) && tab.Profile == _renderedPreviewProfile
+                && tab.Session.IsCurrent(_renderedPreviewRevision);
+            if (!Current()) { _shell.StatusMessage = "The preview changed. Wait for Reading to update, then try copying again."; return; }
+            if (e.Start < 0 || e.Length < 0 || e.Start > Editor.Document.TextLength - e.Length)
+            { _shell.StatusMessage = "The source range is no longer available. Wait for Reading to update, then try again."; return; }
+            if (Clipboard is not { } clipboard)
+            { _shell.StatusMessage = "The clipboard is unavailable. Open Source to copy the text."; return; }
+
+            _previewCopyBusy = true;
+            try
+            {
+                var snapshot = Editor.Document.CreateSnapshot();
+                var text = await Task.Run(() => snapshot.GetText(e.Start, e.Length));
+                if (!Current()) { _shell.StatusMessage = "The note changed before copying. Wait for Reading to update, then try again."; return; }
+                await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text);
+                _shell.StatusMessage = "Copied complete block source.";
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or ArgumentOutOfRangeException or System.Runtime.InteropServices.ExternalException)
+            {
+                _shell.StatusMessage = "Could not copy the block source: " + _shell.PlainProblem(ex);
+            }
+            finally { _previewCopyBusy = false; }
         };
         Preview.ImageActionRequested += async (_, e) => await RepairPreviewImageAsync(e);
         Preview.TaskActivated += async (_, e) =>
@@ -910,23 +1169,34 @@ public sealed partial class MainWindow : Window, IDisposable
             if (_taskActivationBusy) return;
             var tab = _renderedPreviewTab;
             if (tab is null || !ReferenceEquals(tab, _shown) || !ReferenceEquals(e.Document, Preview.Document)
-                || !tab.Session.IsCurrent(_renderedPreviewRevision) || !CanRunCommand(CommandIds.ToggleTask))
+                || !tab.Session.IsCurrent(_renderedPreviewRevision) || tab.Profile != _renderedPreviewProfile
+                || !CanRunCommand(CommandIds.ToggleTask))
             { _shell.StatusMessage = "The task preview changed. Wait for Reading to update, then try again."; return; }
             var snapshot = tab.Session.GetSnapshot();
             var profile = tab.Profile;
+            bool Current() => !_windowClosed && _shell.Tabs.Contains(tab) && ReferenceEquals(tab, _shown)
+                && tab.Session.IsCurrent(snapshot.Revision) && tab.Profile == profile && !tab.IsReadOnly
+                && CanRunCommand(CommandIds.ToggleTask);
             _taskActivationBusy = true;
             try
             {
-                var analysis = tab.Analysis ?? await Task.Run(() => Tern.Markdown.MarkdownAnalyzer.Analyze(snapshot.Text, profile));
-                if (_windowClosed || !ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(snapshot.Revision) || tab.IsReadOnly || !ReferenceEquals(e.Document, Preview.Document)) return;
-                var task = analysis.Tasks.SingleOrDefault(t => t.Line == e.Line);
-                if (task is null || task.Checked != e.WasChecked || task.Marker.Start < 0 || task.Marker.End > tab.CurrentText.Length) return;
-                var marker = tab.CurrentText[task.Marker.Start..task.Marker.End];
+                var analysis = await AnalyzeCurrentPreviewAsync(tab, snapshot, profile, Current);
+                if (analysis is null || !Current())
+                {
+                    if (!_windowClosed) _shell.StatusMessage = "The note changed while preparing the task. Your text was kept.";
+                    return;
+                }
+                var matches = analysis.Tasks.Where(t => t.Line == e.Line).ToArray();
+                if (matches.Length != 1) { _shell.StatusMessage = "Choose the exact task in Source to update it."; return; }
+                var task = matches[0];
+                if (task.Checked != e.WasChecked || task.Marker.Start < 0 || task.Marker.End > snapshot.Text.Length) return;
+                var marker = snapshot.Text[task.Marker.Start..task.Marker.End];
                 var replacement = marker switch { "[ ]" => "[x]", "[x]" or "[X]" => "[ ]", " " => "x", "x" or "X" => " ", _ => null };
                 if (replacement is null) return;
                 tab.ApplyEdits([new Tern.Domain.Text.TextEdit(task.Marker.Start, task.Marker.Length, replacement)]);
                 _shell.StatusMessage = "Task updated in the note. Undo to revert; Save to update the file.";
             }
+            catch (Exception ex) { if (!_windowClosed) _shell.ReportUnexpectedError("Update preview task", ex); }
             finally { _taskActivationBusy = false; }
         };
         Preview.TopSourceLineChanged += (_, e) =>
@@ -1043,18 +1313,8 @@ public sealed partial class MainWindow : Window, IDisposable
         SourceButton.IsChecked = mode == ViewMode.Source;
         SplitButton.IsChecked = mode == ViewMode.Split;
         ReadingButton.IsChecked = mode == ViewMode.Reading;
-        SyncScrollingCheck.IsEnabled = mode == ViewMode.Split;
-        EditorHost.IsVisible = mode != ViewMode.Reading;
-        PreviewHost.IsVisible = mode != ViewMode.Source;
-        ContentSplitter.IsVisible = _shown is not null && mode == ViewMode.Split;
-        var columns = ContentGrid.ColumnDefinitions;
-        columns[0].Width = mode == ViewMode.Reading ? new GridLength(0) : new GridLength(mode == ViewMode.Split ? _shell.Settings.SourceShare : 1, GridUnitType.Star);
-        columns[1].Width = mode == ViewMode.Split ? new GridLength(1) : new GridLength(0);
-        columns[2].Width = mode == ViewMode.Source ? new GridLength(0) : new GridLength(mode == ViewMode.Split ? 1 - _shell.Settings.SourceShare : 1, GridUnitType.Star);
-        if (mode != ViewMode.Source)
-        {
-            RebuildPreview();
-        }
+        UpdateResponsiveLayout();
+        RebuildPreview();
         Dispatcher.UIThread.Post(() =>
         {
             if (FindBar.IsVisible) FindBox.Focus();
@@ -1072,25 +1332,24 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private void UpdateChrome()
     {
+        ObserveUiRefresh?.Invoke(UiRefreshMetric.Chrome);
         var hasSavedFile = _shown?.FilePath is not null;
-        this.FindControl<Button>("HistoryOpenButton")!.IsEnabled = hasSavedFile;
-        this.FindControl<TextBlock>("HistoryStartHint")!.IsVisible = !hasSavedFile;
         var tab = _shown;
         var hasTab = tab is not null;
         var online = tab is { IsExternalDraft: true, FilePath: null };
-        LocationBadge.IsVisible = hasTab && Width >= 1180 * Math.Max(1, _shell.Settings.UiScale);
+        LocationBadge.IsVisible = hasTab && Width >= 1180 * ThemeMetrics.LayoutScale(_shell.Settings);
         LocationBadgeText.Text = online ? tab!.IsCachedSource ? "From URL · cached copy" : "From URL" : tab?.FilePath is not null ? tab.SourceUrl is null ? "Local file" : "Saved local copy" : "Unsaved draft";
         ToolTip.SetTip(LocationBadge, online
             ? "This tab was opened from a URL. Save As creates a local file; changes are not uploaded."
             : "This tab is a local file or a new local document. Linked web images may still load from their source.");
-        EmptyText.IsVisible = !hasTab || _welcomeIsOpen && tab is { IsUntitled: true } && tab.CurrentText.Length == 0;
+        EmptyText.IsVisible = !hasTab || _welcomeIsOpen && tab is { IsUntitled: true } && tab.Session.Buffer.Length == 0;
         SetWelcomeDetailsVisibility();
         UpdateFirstNoteChecklist();
-        ContentSplitter.IsVisible = hasTab && _shell.ViewMode == ViewMode.Split;
+        ContentSplitter.IsVisible = hasTab && _shell.ViewMode == ViewMode.Split && !_previewSpaceSuppressed;
         InspectorContent.IsVisible = hasTab;
         InspectorEmpty.IsVisible = !hasTab;
         EditorHost.IsVisible = hasTab && _shell.ViewMode != ViewMode.Reading;
-        PreviewHost.IsVisible = hasTab && _shell.ViewMode != ViewMode.Source;
+        PreviewHost.IsVisible = hasTab && _shell.ViewMode != ViewMode.Source && !_previewSpaceSuppressed;
         Title = tab is null ? "Tern" : $"{(tab.IsDirty ? "● " : string.Empty)}{tab.DisplayName} — Tern";
         Breadcrumb.Text = BreadcrumbFor(tab);
         DocumentCaption.Text = tab is null ? "Your writing desk" : tab.DisplayName + (tab.IsDirty ? "  ·  Unsaved changes" : string.Empty);
@@ -1103,7 +1362,8 @@ public sealed partial class MainWindow : Window, IDisposable
         RefreshMenuState();
         RestoreLibraryButton.IsVisible = !Sidebar.IsVisible;
         RestoreInspectorButton.IsVisible = !RightPanel.IsVisible;
-        RestoreReadingButton.IsVisible = _shown is not null && _shell.ViewMode == ViewMode.Source;
+        RestoreReferenceButton.IsVisible = _shown is not null && _referenceRequested && !ReferencePane.IsVisible;
+        RestoreReadingButton.IsVisible = _shown is not null && (_shell.ViewMode == ViewMode.Source || _previewSpaceSuppressed);
     }
 
     private string BreadcrumbFor(DocumentTab? tab)
@@ -1148,12 +1408,8 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             var id = mode switch { ViewMode.Source => CommandIds.ViewSource, ViewMode.Reading => CommandIds.ViewReading, _ => CommandIds.ViewSplit };
             if (!CanRunCommand(id)) return;
-            var changed = _shell.ViewMode != mode;
-            _shell.ViewMode = mode;
-            if (changed) _shell.StatusMessage = mode + " view";
+            SetMode(mode);
         }
-
-        ApplyViewMode();
     }
 
     private void OnSearchBoxClick(object? sender, RoutedEventArgs e) => ShowQuickOpen(string.Empty);

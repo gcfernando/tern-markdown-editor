@@ -45,6 +45,32 @@ public sealed class AIReplyFailureTests
     }
 
     [Fact]
+    public async Task Each_saved_writer_controls_its_own_transient_attempts()
+    {
+        using var installed = new Installed();
+        var folder = System.IO.Path.GetDirectoryName(installed.Path)!;
+        var store = new IntegrationProfileStore(folder, new Vault());
+        var once = new IntegrationProfile(Guid.NewGuid().ToString("N"), "copilot", "A", installed.Path)
+            { LimitsJson = """{"copilot.transportAttempts":1}""" };
+        var three = once with { Id = Guid.NewGuid().ToString("N"), Name = "B",
+            LimitsJson = """{"copilot.transportAttempts":3,"copilot.retryMilliseconds":1}""" };
+        store.Save(once, "");
+        store.Save(three, "");
+        var calls = 0;
+        var service = new AIWorkspaceService(folder, new Vault(), createCopilotClient: () =>
+            new CopilotTextClient((_, _) => Task.FromResult(++calls == 3
+                ? new CopilotProcessResult(0, "Complete") : new CopilotProcessResult(1, "", "ECONNRESET"))));
+        service.Reload();
+        service.Select(three.Id);
+        var question = Guid.NewGuid().ToString("N");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SendAsync(once.Id, question, TestContext.Current.CancellationToken));
+        Assert.Equal(1, calls);
+        calls = 0;
+        Assert.Equal("Complete", await service.SendAsync(three.Id, question, TestContext.Current.CancellationToken));
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
     public void Internal_events_are_never_returned_as_the_answer()
     {
         const string events = "{\"type\":\"session.started\",\"data\":{}}\n{\"type\":\"result\",\"exitCode\":0}\n";
@@ -186,15 +212,16 @@ public sealed class AIReplyFailureTests
     }
 
     [Theory]
-    [InlineData("chat-completions", """{"choices":[{"finish_reason":"length","message":{"content":"x"}}]}""")]
-    [InlineData("chat-completions", """{"unexpected":true}""")]
-    [InlineData("ollama-chat", """{"done_reason":"length","message":{"content":"x"}}""")]
-    [InlineData("ollama-chat", """{"unexpected":true}""")]
-    [InlineData("anthropic-messages", """{"stop_reason":"max_tokens","content":[]}""")]
-    [InlineData("anthropic-messages", """{"unexpected":true}""")]
-    public async Task A_cut_short_or_unusable_reply_shows_the_error_level(string provider, string body)
+    [InlineData("chat-completions", """{"choices":[{"finish_reason":"length","message":{"content":"x"}}]}""", true)]
+    [InlineData("chat-completions", """{"unexpected":true}""", false)]
+    [InlineData("ollama-chat", """{"done_reason":"length","message":{"content":"x"}}""", true)]
+    [InlineData("ollama-chat", """{"unexpected":true}""", false)]
+    [InlineData("anthropic-messages", """{"stop_reason":"max_tokens","content":[]}""", true)]
+    [InlineData("anthropic-messages", """{"unexpected":true}""", false)]
+    public async Task A_cut_short_or_unusable_reply_shows_the_error_level(string provider, string body, bool truncated)
     {
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Send(body, provider));
+        var expectedType = truncated ? typeof(Tern.App.AIReplyIncompleteException) : typeof(InvalidOperationException);
+        var error = await Assert.ThrowsAsync(expectedType, () => Send(body, provider));
         Assert.Equal(MessageTone.Error, MessageTones.Classify(error.Message));
     }
 

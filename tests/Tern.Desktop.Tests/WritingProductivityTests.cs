@@ -137,14 +137,15 @@ public sealed class WritingProductivityTests
     {
         using var f = new DesktopFixture();
         var tab = f.Shell.NewDocument("selected");
+        var clipboard = f.Window.Clipboard ?? throw new InvalidOperationException("Headless clipboard is unavailable.");
         f.Window.EditorControl.Select(0, tab.CurrentText.Length);
-        await f.Window.Clipboard!.SetTextAsync("https://example.com");
+        await clipboard.SetTextAsync("https://example.com");
         await f.Window.RunCommandAsync(CommandIds.PastePlain);
         Assert.Equal("https://example.com", tab.CurrentText);
         await f.Window.RunCommandAsync(CommandIds.Undo);
         f.Window.EditorControl.Select(0, tab.CurrentText.Length);
         const string grid = "a\tb\nc\td";
-        await f.Window.Clipboard.SetTextAsync(grid);
+        await clipboard.SetTextAsync(grid);
         f.Window.KeyPress(Key.V, RawInputModifiers.Control | RawInputModifiers.Shift, PhysicalKey.V, null);
         await WaitUntil(() => tab.CurrentText == grid, f.Window);
         Assert.Empty(f.Window.OwnedWindows);

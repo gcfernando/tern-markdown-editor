@@ -10,30 +10,59 @@ try {
     if (Test-Path -LiteralPath $ResultsDirectory) { throw 'Choose a fresh capture results directory.' }
     $started = [DateTime]::UtcNow
     $filter = 'FullyQualifiedName~GuiWorkspaceFeaturesTests.Capture_latest_application_gui_samples|FullyQualifiedName~GuiDocumentationCaptureTests|FullyQualifiedName~DocumentSearchWorkflowTests.Search_ui_captures|FullyQualifiedName~Release105Tests'
-    # This tool publishes the captures, so it asks the tests to keep them.
+    $publicRoot = [Environment]::GetEnvironmentVariable('PUBLIC', 'Process')
+    if (-not $publicRoot -or -not [IO.Directory]::Exists($publicRoot)) {
+        throw 'A public synthetic-data directory is required to avoid recording a private profile path in documentation screenshots.'
+    }
+    $scratch = Join-Path $publicRoot ('TernDocumentationCapture-' + [Guid]::NewGuid().ToString('N'))
+    if (Test-Path -LiteralPath $scratch) { throw 'The synthetic capture directory already exists.' }
+    [void][IO.Directory]::CreateDirectory($scratch)
+    $oldOutput = [Environment]::GetEnvironmentVariable('TERN_TEST_OUTPUT', 'Process')
+    $oldTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    $oldTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
     $captures = Join-Path $ResultsDirectory 'captures'
-    $env:TERN_TEST_OUTPUT = $captures
-    try { & $DotNetExecutable test 'tests\Tern.Desktop.Tests\Tern.Desktop.Tests.csproj' -c Release --no-restore --filter $filter --logger trx --results-directory $ResultsDirectory }
-    finally { Remove-Item Env:TERN_TEST_OUTPUT -ErrorAction SilentlyContinue }
-    if ($LASTEXITCODE -ne 0) { throw 'Current-build documentation capture checks failed.' }
+    $scratchCaptures = Join-Path $scratch 'captures'
+    $copied = $false
+    try {
+        $env:TERN_TEST_OUTPUT = $scratchCaptures
+        $env:TEMP = Join-Path $scratch 'temp'
+        $env:TMP = $env:TEMP
+        [void][IO.Directory]::CreateDirectory($env:TEMP)
+        & $DotNetExecutable test 'tests\Tern.Desktop.Tests\Tern.Desktop.Tests.csproj' -c Release --no-restore --filter $filter --logger trx --results-directory $ResultsDirectory
+        $testExitCode = $LASTEXITCODE
+        if (Test-Path -LiteralPath $scratchCaptures) {
+            [void][IO.Directory]::CreateDirectory($ResultsDirectory)
+            Copy-Item -LiteralPath $scratchCaptures -Destination $captures -Recurse
+        }
+        $copied = $true
+    }
+    finally {
+        [Environment]::SetEnvironmentVariable('TERN_TEST_OUTPUT', $oldOutput, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $oldTemp, 'Process')
+        [Environment]::SetEnvironmentVariable('TMP', $oldTmp, 'Process')
+        if ($copied) { [IO.Directory]::Delete($scratch, $true) }
+        else { Write-Warning "Synthetic capture evidence remains at $scratch." }
+    }
+    if ($testExitCode -ne 0) { throw 'Current-build documentation capture checks failed.' }
     $metadata = Get-Content -LiteralPath (Join-Path $captures 'screenshots\latest-gui\capture-metadata.json') -Raw | ConvertFrom-Json
     $version = $metadata.Version
     if (-not $version) { throw 'Capture assembly version metadata is missing.' }
+    $captionVersion = ($version -split '\+', 2)[0]
     $pages = [ordered]@{}
     foreach ($page in @('docs\gui-tasks.md', 'docs\search-improvements.md', 'docs\workflows-1.0.5.md')) {
-        $text = Get-Content -LiteralPath $page -Raw
-        # Informational versions include the source commit. Refresh captions with the
-        # captures instead of requiring a manual edit for every version or commit.
+        $original = [IO.File]::ReadAllBytes((Join-Path $repository $page))
+        $text = [Text.Encoding]::UTF8.GetString($original)
+        if ($text.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)) { $text = $text.Substring(1) }
         $text = [regex]::Replace($text, '(!\[Tern v)[^\s\]]+( )', [System.Text.RegularExpressions.MatchEvaluator]{
             param($match)
-            $match.Groups[1].Value + $version + $match.Groups[2].Value
+            $match.Groups[1].Value + $captionVersion + $match.Groups[2].Value
         })
         foreach ($caption in [regex]::Matches($text, '!\[([^\]]*)\]\(')) {
-            if (-not $caption.Groups[1].Value.StartsWith("Tern v$version ")) {
-                throw "Update screenshot version captions in $page for assembly version $version."
+            if (-not $caption.Groups[1].Value.StartsWith("Tern v$captionVersion ")) {
+                throw "Update screenshot version captions in $page for assembly version $captionVersion."
             }
         }
-        $pages[$page] = $text
+        $pages[$page] = [pscustomobject]@{ Original = $original; Updated = [Text.UTF8Encoding]::new($false).GetBytes($text) }
     }
     $images = [ordered]@{
         'latest-gui\01-paper-workspace.png' = 'gui\split-paper.png'
@@ -57,20 +86,87 @@ try {
         'v1.0.5\complete-print-preview.png' = 'gui\v105\complete-print-preview.png'
         'v1.0.5\ask-and-learn-offline.png' = 'gui\v105\ask-and-learn-offline.png'
     }
+    $updates = [Collections.Generic.List[object]]::new()
     $evidence = foreach ($image in $images.GetEnumerator()) {
         $source = Join-Path (Join-Path $captures 'screenshots') $image.Key
         $target = Join-Path 'docs\images' $image.Value
         $file = Get-Item -LiteralPath $source
         if ($file.Length -eq 0 -or $file.LastWriteTimeUtc -lt $started) { throw "Missing or stale screenshot: $source" }
-        Copy-Item -LiteralPath $source -Destination $target -Force
-        [pscustomobject]@{ Path = $target; Version = $version; Bytes = $file.Length; Sha256 = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() }
+        $data = [IO.File]::ReadAllBytes($source)
+        $updates.Add([pscustomobject]@{ Path = (Join-Path $repository $target); Updated = $data; Expected = $null })
+        [pscustomobject]@{ Path = $target; Version = $version; Bytes = $file.Length; Sha256 = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() }
     }
-    # Do not relabel existing screenshots if a new capture is missing or stale.
+    $embeddedEvidence = foreach ($name in @('help-replay', 'starter-templates', 'metadata-tags', 'save-before-image',
+        'insert-link-web', 'complete-print-preview', 'ask-and-learn-offline')) {
+        $source = Join-Path (Join-Path $captures 'screenshots\v1.0.5') ($name + '.png')
+        $target = Join-Path 'src\Tern.Desktop\Assets\Help\v105' ($name + '.png')
+        $file = Get-Item -LiteralPath $source
+        if ($file.Length -eq 0 -or $file.LastWriteTimeUtc -lt $started) { throw "Missing or stale screenshot: $source" }
+        $data = [IO.File]::ReadAllBytes($source)
+        $updates.Add([pscustomobject]@{ Path = (Join-Path $repository $target); Updated = $data; Expected = $null })
+        [pscustomobject]@{ Path = $target; Version = $version; Bytes = $file.Length; Sha256 = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() }
+    }
     foreach ($page in $pages.GetEnumerator()) {
-        [IO.File]::WriteAllText((Join-Path $repository $page.Key), $page.Value, [Text.UTF8Encoding]::new($false))
+        $updates.Add([pscustomobject]@{ Path = (Join-Path $repository $page.Key); Updated = $page.Value.Updated; Expected = $page.Value.Original })
     }
-    [pscustomobject]@{ Version = $version; CapturedAtUtc = $metadata.CapturedAtUtc; Evidence = $metadata.Evidence; Images = @($evidence) } |
-        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $ResultsDirectory 'documentation-screenshots.json') -Encoding utf8
-    Write-Output "Updated $($images.Count) documentation screenshots from Tern v$version. Evidence: $ResultsDirectory"
+
+    $opened = [Collections.Generic.List[object]]::new()
+    try {
+        # Acquire all destinations before changing any of them, so a locked page
+        # or image cannot leave captions and screenshots from different builds.
+        foreach ($update in $updates) {
+            $stream = [IO.File]::Open($update.Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+            try {
+                $original = [byte[]]::new([int]$stream.Length)
+                $stream.ReadExactly($original, 0, $original.Length)
+                if ($null -ne $update.Expected -and
+                    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($original)) -ne
+                    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($update.Expected))) {
+                    throw "Documentation changed during capture: $($update.Path)"
+                }
+                $opened.Add([pscustomobject]@{ Path = $update.Path; Stream = $stream; Original = $original; Updated = $update.Updated; Touched = $false })
+            }
+            catch { $stream.Dispose(); throw }
+        }
+        foreach ($item in $opened) {
+            $item.Stream.Position = 0
+            if ($item.Updated.Length -lt $item.Original.Length) {
+                $item.Stream.SetLength($item.Updated.Length)
+                $item.Touched = $true
+            }
+            $item.Touched = $true
+            $item.Stream.Write($item.Updated, 0, $item.Updated.Length)
+            $item.Stream.Flush($true)
+        }
+        [pscustomobject]@{ Version = $version; CaptionVersion = $captionVersion; CapturedAtUtc = $metadata.CapturedAtUtc; Evidence = $metadata.Evidence; Images = @($evidence); EmbeddedImages = @($embeddedEvidence) } |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $ResultsDirectory 'documentation-screenshots.json') -Encoding utf8
+    }
+    catch {
+        $failure = $_
+        $rollbackFailures = [Collections.Generic.List[string]]::new()
+        for ($i = $opened.Count - 1; $i -ge 0; $i--) {
+            $item = $opened[$i]
+            if (-not $item.Touched) { continue }
+            try {
+                if ($item.Stream.Length -gt $item.Original.Length) { $item.Stream.SetLength($item.Original.Length) }
+                $item.Stream.Position = 0
+                $item.Stream.Write($item.Original, 0, $item.Original.Length)
+                $item.Stream.Flush($true)
+            }
+            catch {
+                $backup = Join-Path $ResultsDirectory ("screenshot-rollback-" + [Guid]::NewGuid().ToString('N') + '.bak')
+                [IO.File]::WriteAllBytes($backup, $item.Original)
+                $rollbackFailures.Add("$($item.Path): $($_.Exception.Message); original saved at $backup")
+            }
+        }
+        if ($rollbackFailures.Count -gt 0) {
+            throw "Screenshot update failed: $failure. Rollback also failed: $($rollbackFailures -join '; ')"
+        }
+        throw $failure
+    }
+    finally {
+        foreach ($item in $opened) { $item.Stream.Dispose() }
+    }
+    Write-Output "Updated $($images.Count) documentation and $($embeddedEvidence.Count) embedded guide screenshots from Tern v$version. Evidence: $ResultsDirectory"
 }
 finally { Pop-Location }

@@ -179,6 +179,14 @@ public sealed class SmoothScrolling : AvaloniaObject
             else if (viewer.FlowDirection == Avalonia.Media.FlowDirection.RightToLeft) delta = new(-delta.X, delta.Y);
             return delta;
         }
+        // Avalonia's focused TextBox consumes the wheel before the spinner sees it, so spin the value here and keep the page still.
+        private static void SpinFocusedNumeric(NumericUpDown numeric, PointerWheelEventArgs e)
+        {
+            if (!numeric.IsKeyboardFocusWithin || !numeric.IsEnabled || numeric.IsReadOnly || !numeric.AllowSpin || Math.Abs(e.Delta.Y) < .001) return;
+            var next = (numeric.Value ?? 0) + (e.Delta.Y > 0 ? 1 : -1) * numeric.Increment;
+            numeric.Value = Math.Clamp(next, numeric.Minimum, numeric.Maximum);
+            e.Handled = true;
+        }
         private static bool Coarse(double value) => value == 0 || Math.Abs(value) >= 1 && Math.Abs(value - Math.Round(value)) < .001;
         private static Vector Step(ScrollViewer viewer, Vector delta)
         {
@@ -204,7 +212,13 @@ public sealed class SmoothScrolling : AvaloniaObject
             if (e.Source is not Visual source || e.Handled || !GetIsEnabled(_viewer)) return;
             var root = TopLevel.GetTopLevel(_viewer);
             var hub = root is not null ? Hubs.GetValue(root, value => new WheelHub(value)) : null;
-            if (source.GetSelfAndVisualAncestors().Any(visual => visual is ComboBox or NumericUpDown or Slider)) { hub?.StopAll(); return; }
+            if (source.GetSelfAndVisualAncestors().OfType<NumericUpDown>().FirstOrDefault() is { } numeric)
+            {
+                hub?.StopAll();
+                SpinFocusedNumeric(numeric, e);
+                return;
+            }
+            if (source.GetSelfAndVisualAncestors().Any(visual => visual is ComboBox or Slider)) { hub?.StopAll(); return; }
             var buttons = e.GetCurrentPoint(_viewer).Properties;
             if ((e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0
                 || buttons.IsLeftButtonPressed || buttons.IsMiddleButtonPressed || buttons.IsRightButtonPressed

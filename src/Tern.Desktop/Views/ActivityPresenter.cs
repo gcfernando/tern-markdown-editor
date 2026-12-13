@@ -25,7 +25,13 @@ internal sealed class ActivityPresenter : UserControl
         _feed = feed;
         _older.Click += (_, _) => { _page++; Refresh(); };
         _newer.Click += (_, _) => { _page = Math.Max(0, _page - 1); Refresh(); };
-        Content = GuideParts.Vertical(GuideParts.ButtonRow(_newer, _older), _pageLabel, new ScrollViewer { Content = _rows, MaxHeight = 420 });
+        var navigation = GuideParts.ButtonRow(_newer, _older);
+        var rows = new ScrollViewer { Content = _rows, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        var content = new Grid { RowDefinitions = new("Auto,Auto,*"), [!Grid.RowSpacingProperty] = GuideParts.Space(8).ToBinding(),
+            Children = { navigation, _pageLabel, rows } };
+        Grid.SetRow(_pageLabel, 1);
+        Grid.SetRow(rows, 2);
+        Content = content;
         AttachedToVisualTree += (_, _) => { _attached = true; _feed.Changed += Changed; Refresh(); };
         DetachedFromVisualTree += (_, _) => { _attached = false; _feed.Changed -= Changed; };
         Refresh();

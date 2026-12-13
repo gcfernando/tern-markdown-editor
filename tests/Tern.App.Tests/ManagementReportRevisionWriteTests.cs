@@ -8,13 +8,16 @@ namespace Tern.App.Tests;
 
 public sealed class ManagementReportRevisionWriteTests
 {
+    private static readonly string[] SummaryConditions = ["Subject to approval"];
+    private static readonly int[] EvidenceIds = [9];
+
     private const string Condition = "The budget could be reserved, subject to approval: €2,400.";
     private static readonly KnowledgeSource Source = new(4, @"C:\synthetic", @"C:\synthetic\plan.md", "plan.md", "Plan", null, 1, "", "", []);
     private static DecisionReport Draft(string original) => KnowledgeReportBuilder.Read(JsonSerializer.Serialize(new
     {
         title = "Current edited report", headline = "Review the conditional budget", recommendation = "Seek approval; the budget could be reserved.",
-        background = "UNAFFECTED_CURRENT_EDIT_CANARY", summaryConditions = new[] { "Subject to approval" },
-        findings = new[] { new { title = "Budget", kind = "Fact", detail = Condition, evidenceIds = new[] { 9 } } },
+        background = "UNAFFECTED_CURRENT_EDIT_CANARY", summaryConditions = SummaryConditions,
+        findings = new[] { new { title = "Budget", kind = "Fact", detail = Condition, evidenceIds = EvidenceIds } },
         evidence = new[] { new { id = 9, sourceId = Source.Id, quote = original } },
     }), "Which budget conditions apply?", [(Source, original)], "Current author", DateTimeOffset.UnixEpoch).Report;
 

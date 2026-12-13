@@ -27,11 +27,11 @@ public sealed class UnifiedConnectionManagerTests
             var saved = Find<ComboBox>(window, "Saved AI connections"); Assert.Equal(2, saved.ItemCount);
             saved.SelectedIndex = 1; Pump(window);
             Assert.Equal("MCP server", Find<ComboBox>(window, "AI service preset").SelectedItem);
-            Assert.False(Find<TextBox>(window, "Model name").IsEnabled);
+            Assert.False(Find<TextBox>(window, "Smart model").IsEnabled);
             Assert.Empty(window.OwnedWindows);
             saved.SelectedIndex = 0; Pump(window);
-            Assert.True(Find<TextBox>(window, "Model name").IsEnabled);
-            Assert.Equal("local-model", Find<TextBox>(window, "Model name").Text);
+            Assert.True(Find<TextBox>(window, "Smart model").IsEnabled);
+            Assert.Equal("local-model", Find<TextBox>(window, "Smart model").Text);
             Assert.StartsWith("Step 1", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
             Click(Find<Button>(window, "Delete AI connection")); Pump(window);
             Assert.Empty(apiStore.Load()); Assert.Equal(tools.Id, Assert.Single(integrations.Load()).Id);
@@ -62,7 +62,7 @@ public sealed class UnifiedConnectionManagerTests
                 Assert.Empty(window.OwnedWindows);
                 Assert.StartsWith("Step 1", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
                 Assert.True(Find<Button>(window, "Delete AI connection").IsEnabled);
-                var configure = Find<Button>(window, "Next step"); Assert.Equal("Configure connection", configure.Content);
+                var configure = Find<Button>(window, "Next step"); Assert.Equal("Next", configure.Content);
                 Assert.Equal(original, File.ReadAllText(store.FilePath)); Assert.Equal(0, transport.Calls);
                 Click(configure); await Settle(window);
                 var editor = Assert.Single(window.OwnedWindows);
@@ -76,8 +76,8 @@ public sealed class UnifiedConnectionManagerTests
                 Assert.Equal(profile.Destination, Find<TextBox>(editor, kind == "mcp" ? "MCP server endpoint" : "Installed native copilot.exe").Text);
                 var secret = Find<TextBox>(editor, kind == "mcp" ? "Bearer token (optional)" : "GitHub token with Copilot Requests permission");
                 Assert.Equal("saved-test-token", secret.Text); Assert.Equal('●', secret.PasswordChar);
-                Assert.Contains(editor.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == (kind == "mcp" ? "Configure your MCP server" : "Configure GitHub Copilot"));
-                Assert.False(editor.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Validate connection") || Equals(b.Content, "Connect and discover tools")).IsEffectivelyVisible);
+                Assert.Contains(editor.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text == (kind == "mcp" ? "Configure your MCP server" : "Connect"));
+                Assert.False(editor.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Validate connection") || Equals(b.Content, "Validate")).IsEffectivelyVisible);
                 editor.Close(); await Settle(window);
                 Assert.Equal(original, File.ReadAllText(store.FilePath));
                 Assert.Equal("saved-test-token", store.ReadSecret(profile)); Assert.Equal(0, transport.Calls);
@@ -97,7 +97,7 @@ public sealed class UnifiedConnectionManagerTests
         using var f = new DesktopFixture(); var vault = new Vault(); var transport = new NoNetwork();
         var service = AIServices.Get(serviceId);
         var profile = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Saved API", service.Protocol,
-            serviceId == "compatible" ? "https://api.example/chat" : service.Endpoint, "saved-model", serviceId);
+            serviceId == "compatible" ? "https://api.example/chat" : service.Endpoint, "saved-model", serviceId) { FastModel = "saved-model" };
         var store = new AIProfileStore(f.Shell.Paths.SettingsDirectory); store.Save([profile]); vault.Save(profile.Id, "test-token");
         var original = File.ReadAllText(store.FilePath);
         using var window = new AIConnectionsWindow(f.Shell.Paths.SettingsDirectory, vault, connectionClient: new AIConnectionClient(transport));
@@ -111,7 +111,7 @@ public sealed class UnifiedConnectionManagerTests
             Assert.True(Find<Button>(window, "Delete AI connection").IsEnabled);
             Click(Find<Button>(window, "Next step")); Pump(window);
             Assert.StartsWith("Step 2", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
-            Assert.Equal("saved-model", Find<TextBox>(window, "Model name").Text);
+            Assert.Equal("saved-model", Find<TextBox>(window, "Smart model").Text);
             Assert.Equal(original, File.ReadAllText(store.FilePath)); Assert.Equal(0, transport.Calls);
         }
         finally { window.Close(); }
@@ -142,7 +142,7 @@ public sealed class UnifiedConnectionManagerTests
             menu.SelectedIndex = 0; Pump(window);
             Assert.Equal(AIServices.Get("openai").Documentation, ToolTip.GetTip(Find<Button>(window, "AI service setup guide")));
             Click(Find<Button>(window, "Next step")); Pump(window);
-            Assert.True(Find<TextBox>(window, "Model name").IsEnabled);
+            Assert.True(Find<TextBox>(window, "Smart model").IsEnabled);
             Assert.True(Find<TextBox>(window, "API key (saved only when you choose Save connection)").IsEnabled);
         }
         finally { window.Close(); }

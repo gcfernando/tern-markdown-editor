@@ -19,6 +19,26 @@ public sealed class KnowledgeReplyHandlingTests
     private static KnowledgeAnswer Read(string reply) { var (conversation, request) = Prepared(); return conversation.ReadAnswer(reply, request); }
 
     [Fact]
+    public void Repeated_citations_preserve_the_first_selected_source_reason_and_explicit_order()
+    {
+        var (conversation, request) = Prepared();
+        request = request with { Sources = [First, Second, Second with { Title = "Later alias" }] };
+        var answer = conversation.ReadAnswer("""
+            {"answer":"Launch [1, 2]. Budget [2].","interpretation":"See [1].",
+             "sources":[{"id":2,"reason":"Budget figures"},{"id":2,"reason":"Repeated explanation"}]}
+            """, request);
+        Assert.Equal([2, 1], answer.Citations.Select(citation => citation.Source.Id));
+        Assert.Same(Second, answer.Citations[0].Source);
+        Assert.Equal("Budget figures", answer.Citations[0].Reason);
+    }
+
+    [Theory]
+    [InlineData("""{"insufficientEvidence":true,"answer":"No date [Note 876]."}""")]
+    [InlineData("""{"insufficientEvidence":true,"answer":"No date [876].","sources":[{"id":876}]}""")]
+    public void Missing_evidence_cannot_bypass_citation_checks(string reply) =>
+        Assert.Throws<InvalidOperationException>(() => Read(reply));
+
+    [Fact]
     public void A_sentence_around_the_json_does_not_lose_the_answer()
     {
         var answer = Read("Here is the answer:\n{\"answer\":\"- Launch is 14 April [1]\",\"sources\":[{\"id\":1,\"reason\":\"Plan\"}]}\nHope that helps.");

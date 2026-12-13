@@ -20,6 +20,27 @@ namespace Tern.Desktop.Tests;
 public sealed class WorkflowPolishTests
 {
     [AvaloniaFact]
+    public void Activity_card_resizes_with_owner_without_dismissing()
+    {
+        using var f = new DesktopFixture();
+        var activityButton = f.Window.GetVisualDescendants().OfType<Button>()
+            .Single(button => AutomationProperties.GetName(button) == "Session activity and notifications");
+        activityButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var card = Assert.Single(f.Window.OverlayLayer.Children.OfType<Border>());
+        var originalHeight = card.MaxHeight;
+
+        f.Window.Height = 440;
+        Pump(f.Window);
+        var compactHeight = card.MaxHeight;
+        f.Window.Height = 900;
+        Pump(f.Window);
+
+        Assert.True(compactHeight < originalHeight);
+        Assert.True(card.MaxHeight > compactHeight);
+        Assert.True(f.Window.IsOverlayOpen);
+    }
+
+    [AvaloniaFact]
     public async Task Reading_options_use_the_shared_popup_and_only_offer_navigation_when_the_toolbar_hides_it()
     {
         using var f = new DesktopFixture();
@@ -39,7 +60,7 @@ public sealed class WorkflowPolishTests
     }
 
     [AvaloniaFact]
-    public void Main_guidance_dismissal_is_saved_without_hiding_dialog_guidance()
+    public async Task Main_guidance_dismissal_is_saved_without_hiding_dialog_guidance()
     {
         using var f = new DesktopFixture();
         Pump(f.Window);
@@ -48,7 +69,7 @@ public sealed class WorkflowPolishTests
             button => Equals(button.Content, "Dismiss guidance"));
         dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.False(f.Window.ContextGuidance.IsVisible);
-        Assert.False(new SettingsStore(f.Shell.Paths.SettingsDirectory).Load().ShowContextGuidance);
+        Assert.False((await f.WaitForSettingsAsync(settings => !settings.ShowContextGuidance)).ShowContextGuidance);
         var window = new SettingsWindow(f.Shell.Settings);
         window.Show(f.Window);
         try
@@ -113,7 +134,7 @@ public sealed class WorkflowPolishTests
         Assert.Equal("tag:\"planning\"", picker.Input.Text);
         await picker.QueryWork;
         Assert.NotEmpty(picker.Results.Items);
-        Assert.Equal(5, picker.GetVisualDescendants().OfType<Button>().Count(button => AutomationProperties.GetName(button)?.StartsWith("Insert search filter ") == true));
+        Assert.Equal(5, picker.GetVisualDescendants().OfType<Button>().Count(button => AutomationProperties.GetName(button)?.StartsWith("Insert search filter ", StringComparison.Ordinal) == true));
         var title = picker.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "title:"));
         picker.Input.CaretIndex = picker.Input.SelectionStart = picker.Input.SelectionEnd = picker.Input.Text!.Length;
         title.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -121,7 +142,7 @@ public sealed class WorkflowPolishTests
         Assert.True(picker.Input.IsKeyboardFocusWithin);
         picker.Open("Other picker", "", _ => [], _ => { }, () => { });
         Assert.DoesNotContain(picker.GetVisualDescendants().OfType<Button>(), button => button.IsEffectivelyVisible
-            && AutomationProperties.GetName(button)?.StartsWith("Insert search filter ") == true);
+            && AutomationProperties.GetName(button)?.StartsWith("Insert search filter ", StringComparison.Ordinal) == true);
     }
 
     [AvaloniaFact]

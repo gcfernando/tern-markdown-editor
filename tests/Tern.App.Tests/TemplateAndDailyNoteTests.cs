@@ -59,7 +59,8 @@ public sealed class TemplateAndDailyNoteTests
         await File.WriteAllBytesAsync(oversized, new byte[StarterTemplates.MaximumTemplateBytes + 1]);
         var source = await f.WriteAsync("private-source.md", "# Do not follow");
         var linked = Path.Combine(directory, "linked.md");
-        File.CreateSymbolicLink(linked, source);
+        try { File.CreateSymbolicLink(linked, source); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // File symlinks need Developer Mode or elevation on Windows; nothing to verify without them.
         var catalog = await f.Shell.LoadStarterTemplatesAsync();
         Assert.DoesNotContain(catalog.Items, item => item.SourcePath == oversized || item.SourcePath == linked);
         Assert.Contains(catalog.Warnings, warning => warning.Contains(oversized));
@@ -112,10 +113,11 @@ public sealed class TemplateAndDailyNoteTests
         Directory.CreateDirectory(outside);
         var existing = Path.Combine(outside, "2026-11-19.md");
         await File.WriteAllTextAsync(existing, "# Private existing note");
-        Directory.CreateSymbolicLink(Path.Combine(workspace, "Journal"), outside);
+        WorkspaceWorkingContextTests.CreateDirectoryLink(Path.Combine(workspace, "Journal"), outside);
         Assert.True(await f.Shell.OpenWorkspaceAsync(workspace));
         Assert.Null(await f.Shell.OpenTodaysNoteAsync(Time));
         Assert.Empty(f.Shell.Tabs);
         Assert.Equal("# Private existing note", await File.ReadAllTextAsync(existing));
+        Directory.Delete(Path.Combine(workspace, "Journal"));
     }
 }

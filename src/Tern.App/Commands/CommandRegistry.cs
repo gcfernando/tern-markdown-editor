@@ -28,6 +28,8 @@ public static class CommandIds
     public const string AIConnections = "app.aiConnections";
     public const string AskAI = "edit.askAI";
     public const string AskKnowledge = "edit.askKnowledge";
+    public const string ExploreNotes = "edit.exploreNotes";
+    public const string ConnectWithMcp = "edit.connectMcp";
     public const string Reset = "app.reset";
     public const string ClearRecent = "history.clear";
     public const string Rename = "file.rename";
@@ -75,7 +77,6 @@ public static class CommandIds
     public const string ToggleSidebar = "view.toggleSidebar";
     public const string ToggleRightPanel = "view.toggleRightPanel";
     public const string ToggleTheme = "view.toggleTheme";
-    public const string ShowHistory = "file.history";
     public const string ToggleReference = "view.toggleReference";
     public const string ResetLayout = "view.resetLayout";
     public const string Welcome = "help.welcome";
@@ -84,6 +85,8 @@ public static class CommandIds
     public const string ZoomOut = "view.zoomOut";
     public const string ZoomReset = "view.zoomReset";
     public const string ReadCurrentLine = "view.readCurrentLine";
+    public const string LinkBack = "view.linkBack";
+    public const string LinkForward = "view.linkForward";
     public const string ReadDocumentStatus = "view.readDocumentStatus";
     public const string Bold = "format.bold";
     public const string Italic = "format.italic";
@@ -154,8 +157,26 @@ public readonly record struct Gesture(bool Ctrl, bool Alt, bool Shift, bool Meta
         ["-"] = "OemMinus",
         ["comma"] = "OemComma",
         [","] = "OemComma",
+        ["."] = "OemPeriod",
+        ["/"] = "OemQuestion",
+        ["["] = "OemOpenBrackets",
+        ["]"] = "OemCloseBrackets",
+        [";"] = "OemSemicolon",
+        ["'"] = "OemQuotes",
+        ["`"] = "OemTilde",
+        ["\\"] = "OemBackslash",
+        ["oem1"] = "OemSemicolon",
+        ["oem2"] = "OemQuestion",
+        ["oem3"] = "OemTilde",
+        ["oem4"] = "OemOpenBrackets",
+        ["oem5"] = "OemPipe",
+        ["oem6"] = "OemCloseBrackets",
+        ["oem7"] = "OemQuotes",
+        ["oem102"] = "OemBackslash",
         ["pgup"] = "PageUp",
         ["pgdn"] = "PageDown",
+        ["prior"] = "PageUp",
+        ["next"] = "PageDown",
     };
 
     public static bool TryParse(string? text, out Gesture gesture)
@@ -242,6 +263,7 @@ public readonly record struct Gesture(bool Ctrl, bool Alt, bool Shift, bool Meta
 
     /// <summary>True for keys that type a character on some layout (letters, digits, punctuation, Space).</summary>
     public bool IsPrintableKey => Key.Length == 1 || Key == "Space" || Key.StartsWith("Oem", StringComparison.Ordinal)
+        || Key.StartsWith("NumPad", StringComparison.Ordinal)
         || Key.Length == 2 && Key[0] == 'D' && char.IsAsciiDigit(Key[1]);
 
     /// <summary>Windows reports AltGr as Ctrl+Alt, so Ctrl+Alt(+Shift)+printable can be a typed character instead of a shortcut.</summary>
@@ -274,9 +296,16 @@ public readonly record struct Gesture(bool Ctrl, bool Alt, bool Shift, bool Meta
         return string.Join('+', parts);
     }
 
-    private static readonly System.Text.RegularExpressions.Regex ValidKey = new(
-        @"^(Oem[A-Za-z0-9]+|[A-Z]|D[0-9]|F([1-9]|1[0-9]|2[0-4])|NumPad[0-9]|Enter|Escape|Tab|Space|Back|Delete|Insert|Home|End|PageUp|PageDown|Up|Down|Left|Right)$",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly Dictionary<string, string> NamedKeys = new[]
+    {
+        "Enter", "Escape", "Tab", "Space", "Back", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
+        "Up", "Down", "Left", "Right", "OemSemicolon", "Oem1", "OemPlus", "OemComma", "OemMinus",
+        "OemPeriod", "OemQuestion", "Oem2", "OemTilde", "Oem3", "OemOpenBrackets", "Oem4", "OemPipe",
+        "Oem5", "OemCloseBrackets", "Oem6", "OemQuotes", "Oem7", "Oem8", "OemBackslash", "Oem102",
+        "OemAttn", "OemFinish", "OemCopy", "OemAuto", "OemEnlw", "OemBackTab", "OemClear",
+    }.Concat(Enumerable.Range(0, 10).SelectMany(n => new[] { $"D{n}", $"NumPad{n}" }))
+        .Concat(Enumerable.Range(1, 12).Select(n => $"F{n}"))
+        .ToDictionary(key => key, key => key, StringComparer.OrdinalIgnoreCase);
 
     private static string Normalize(string key)
     {
@@ -285,21 +314,23 @@ public readonly record struct Gesture(bool Ctrl, bool Alt, bool Shift, bool Meta
             return char.IsDigit(key[0]) ? "D" + key : key.ToUpperInvariant();
         }
 
-        return char.ToUpperInvariant(key[0]) + key[1..];
+        return NamedKeys.TryGetValue(key, out var named) ? named : key;
     }
 
-    public static bool IsValidKey(string key) => ValidKey.IsMatch(key);
+    public static bool IsValidKey(string key) => key.Length == 1 && key[0] is >= 'A' and <= 'Z'
+        || NamedKeys.ContainsKey(key);
 }
 
 public enum BindingProblem
 {
     None,
     Invalid,
+    Unsafe,
     Conflict,
     UnknownCommand,
 }
 
-public sealed record BindingResult(BindingProblem Problem, string? ConflictingCommandId = null)
+public sealed record BindingResult(BindingProblem Problem, string? ConflictingCommandId = null, string? Detail = null)
 {
     public bool Succeeded => Problem == BindingProblem.None;
 }
@@ -308,44 +339,13 @@ public sealed record BindingResult(BindingProblem Problem, string? ConflictingCo
 public sealed class CommandRegistry
 {
     // New defaults may not displace a shortcut a user assigned in an earlier build.
-    private static readonly IReadOnlyDictionary<string, string> AdditionalDefaultGestures = new Dictionary<string, string>
+    private static readonly Dictionary<string, string> AdditionalDefaultGestures = new Dictionary<string, string>
     {
-        [CommandIds.LibraryFiles] = "Ctrl+Shift+F1",
-        [CommandIds.LibraryRecent] = "Ctrl+Shift+F2",
-        [CommandIds.LibrarySearch] = "Ctrl+Shift+F3",
-        [CommandIds.LibraryBacklinks] = "Ctrl+Shift+F4",
-        [CommandIds.LibraryBrokenLinks] = "Ctrl+Shift+F5",
-        [CommandIds.LibraryTasks] = "Ctrl+Shift+F6",
-        [CommandIds.ReplaceInWorkspace] = "Ctrl+Alt+Shift+F13",
-        [CommandIds.LibraryTags] = "Ctrl+Shift+F14",
-        [CommandIds.LibraryMentions] = "Ctrl+Shift+F15",
-        [CommandIds.LibraryGraph] = "Ctrl+Shift+F16",
-        [CommandIds.FoldSection] = "Ctrl+Alt+Shift+F14",
-        [CommandIds.MoveSectionUp] = "Ctrl+Alt+Shift+F15",
-        [CommandIds.MoveSectionDown] = "Ctrl+Alt+Shift+F16",
-        [CommandIds.PromoteSection] = "Ctrl+Alt+Shift+F17",
-        [CommandIds.DemoteSection] = "Ctrl+Alt+Shift+F18",
-        [CommandIds.WorkspacePrivacy] = "Ctrl+Alt+Shift+F19",
-        [CommandIds.ClearFileHistory] = "Ctrl+Alt+Shift+F20",
-        [CommandIds.ClearWorkspaceHistory] = "Ctrl+Alt+Shift+F21",
-        [CommandIds.RecentlyDiscarded] = "Ctrl+Alt+Shift+F22",
-        [CommandIds.GitDiff] = "Ctrl+Alt+Shift+F23",
-        [CommandIds.CreateWorkspace] = "Ctrl+Shift+F7",
-        [CommandIds.OpenWorkspace] = "Ctrl+Alt+Shift+F11",
-        [CommandIds.PromoteFolder] = "Ctrl+Alt+Shift+F7",
-        [CommandIds.MoveDocument] = "Ctrl+Alt+Shift+F5",
-        [CommandIds.DuplicateDocument] = "Ctrl+Alt+Shift+F6",
-        [CommandIds.CloseAllWorkspaces] = "Ctrl+Shift+F9",
         [CommandIds.AIConnections] = "Ctrl+Shift+A",
-        [CommandIds.AskAI] = "Ctrl+Shift+Space",
-        [CommandIds.AskKnowledge] = "Ctrl+Alt+F2",
-        // Irreversible commands use a four-key chord on non-printable keys so they cannot be typed by accident.
-        [CommandIds.Reset] = "Ctrl+Alt+Shift+F9",
-        [CommandIds.ClearRecent] = "Ctrl+Alt+Shift+F8",
-        [CommandIds.ReviewSaveFragments] = "Ctrl+Alt+Shift+F4",
+        [CommandIds.AskAI] = "F9",
+        [CommandIds.ExploreNotes] = "F11",
         [CommandIds.OpenUrl] = "Ctrl+Shift+U",
         [CommandIds.NewWorkspaceFile] = "Ctrl+Shift+N",
-        [CommandIds.NewFolder] = "Ctrl+Shift+F8",
         [CommandIds.ReloadFromDisk] = "F5",
         [CommandIds.RevealInExplorer] = "Ctrl+Shift+L",
         [CommandIds.ReopenWithEncoding] = "Ctrl+Shift+D",
@@ -361,60 +361,31 @@ public sealed class CommandRegistry
         [CommandIds.ExportAs] = "Ctrl+Shift+E",
         [CommandIds.About] = "Shift+F1",
         [CommandIds.PastePlain] = "Ctrl+Shift+V",
-        [CommandIds.PasteTable] = "Ctrl+Alt+Shift+Insert",
         [CommandIds.Indent] = "Ctrl+OemCloseBrackets",
         [CommandIds.Outdent] = "Ctrl+OemOpenBrackets",
-        [CommandIds.TableInsertRowAbove] = "Ctrl+Alt+F4",
-        [CommandIds.TableInsertRowBelow] = "Ctrl+Alt+F5",
-        [CommandIds.TableInsertColumnLeft] = "Ctrl+Alt+F6",
-        [CommandIds.TableInsertColumnRight] = "Ctrl+Alt+F7",
-        [CommandIds.TableDeleteRow] = "Ctrl+Alt+F8",
-        [CommandIds.TableDeleteColumn] = "Ctrl+Alt+Shift+Home",
-        [CommandIds.TableMoveColumnLeft] = "Ctrl+Alt+Shift+Left",
-        [CommandIds.TableMoveColumnRight] = "Ctrl+Alt+Shift+Right",
-        [CommandIds.TableAlignLeft] = "Ctrl+Alt+Home",
-        [CommandIds.TableAlignCenter] = "Ctrl+Alt+Shift+End",
-        [CommandIds.TableAlignRight] = "Ctrl+Alt+End",
-        [CommandIds.TableAlignNone] = "Ctrl+Alt+Shift+PageUp",
-        [CommandIds.TableSortAscending] = "Ctrl+Alt+PageUp",
-        [CommandIds.TableSortDescending] = "Ctrl+Alt+PageDown",
-        [CommandIds.TableFormat] = "Ctrl+Alt+Shift+PageDown",
+        [CommandIds.SaveAll] = "Alt+Shift+S",
+        [CommandIds.CloseDocuments] = "Alt+Shift+W",
+        [CommandIds.DuplicateDocument] = "Alt+Shift+D",
+        [CommandIds.MoveDocument] = "Alt+Shift+V",
+        [CommandIds.OpenWorkspace] = "Alt+Shift+O",
+        [CommandIds.ReplaceInWorkspace] = "Alt+Shift+H",
+        [CommandIds.GitDiff] = "Alt+Shift+G",
+        [CommandIds.ConnectWithMcp] = "Alt+Shift+M",
+        [CommandIds.ToggleTheme] = "Alt+Shift+T",
+        [CommandIds.TableFormat] = "Alt+Shift+F",
+        [CommandIds.FoldSection] = "F12",
+        [CommandIds.MoveSectionUp] = "Alt+Shift+Up",
+        [CommandIds.MoveSectionDown] = "Alt+Shift+Down",
+        [CommandIds.PromoteSection] = "Alt+Shift+Left",
+        [CommandIds.DemoteSection] = "Alt+Shift+Right",
     };
 
-    // Defaults replaced by WP10 (AltGr collisions, Alt+Space system menu). A saved binding equal to the
-    // former default means the user never chose it, so it follows the new default.
-    private static readonly IReadOnlyDictionary<string, string> LegacyDefaultGestures = new Dictionary<string, string>
-    {
-        [CommandIds.LibraryFiles] = "Ctrl+Alt+Shift+1",
-        [CommandIds.LibraryRecent] = "Ctrl+Alt+Shift+2",
-        [CommandIds.LibrarySearch] = "Ctrl+Alt+Shift+3",
-        [CommandIds.LibraryBacklinks] = "Ctrl+Alt+Shift+4",
-        [CommandIds.LibraryBrokenLinks] = "Ctrl+Alt+Shift+5",
-        [CommandIds.LibraryTasks] = "Ctrl+Alt+Shift+6",
-        [CommandIds.CreateWorkspace] = "Ctrl+Alt+Shift+W",
-        [CommandIds.CloseAllWorkspaces] = "Ctrl+Alt+Shift+Q",
-        [CommandIds.AskAI] = "Alt+Space",
-        [CommandIds.Reset] = "Ctrl+Alt+Shift+Back",
-        [CommandIds.ClearRecent] = "Ctrl+Alt+Shift+H",
-        [CommandIds.NewWorkspaceFile] = "Ctrl+Alt+Shift+F",
-        [CommandIds.NewFolder] = "Ctrl+Alt+Shift+N",
-        [CommandIds.ReopenWithEncoding] = "Ctrl+Alt+Shift+O",
-        [CommandIds.ChangeEncoding] = "Ctrl+Alt+Shift+C",
-        [CommandIds.ChangeLineEnding] = "Ctrl+Alt+Shift+L",
-        [CommandIds.InsertRule] = "Ctrl+Alt+Shift+R",
-        [CommandIds.InsertTable] = "Ctrl+Alt+Shift+T",
-        [CommandIds.SaveAll] = "Ctrl+Alt+S",
-        [CommandIds.CloseDocuments] = "Ctrl+Alt+W",
-        [CommandIds.ShowHistory] = "Ctrl+Alt+H",
-        [CommandIds.ToggleReference] = "Ctrl+Alt+2",
-        [CommandIds.ToggleRightPanel] = "Ctrl+Alt+B",
-        [CommandIds.ToggleTheme] = "Ctrl+Alt+T",
-        [CommandIds.HeadingUp] = "Ctrl+Alt+Up",
-        [CommandIds.HeadingDown] = "Ctrl+Alt+Down",
-        [CommandIds.PasteImage] = "Ctrl+Alt+V",
-    };
     private readonly Dictionary<string, CommandDefinition> _commands = [];
     private readonly Dictionary<string, string> _overrides = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _quarantined = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _quarantineReasons = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _suppressedDefaults = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _explicitOverrides = new(StringComparer.Ordinal);
 
     public CommandRegistry(IEnumerable<CommandDefinition> commands)
     {
@@ -431,116 +402,127 @@ public sealed class CommandRegistry
 
     public bool TryGet(string id, out CommandDefinition command) => _commands.TryGetValue(id, out command!);
 
-    /// <summary>Loads overrides from settings, silently dropping entries that are invalid, unknown or would clash.</summary>
-    public IReadOnlyList<string> LoadOverrides(IReadOnlyDictionary<string, string> overrides)
+    /// <summary>Loads saved assignments without discarding invalid or conflicting user data.</summary>
+    public IReadOnlyList<string> LoadOverrides(IReadOnlyDictionary<string, string> overrides, IReadOnlyCollection<string>? explicitOverrides = null)
     {
-        // The two former export entry points now share one dialog and one shortcut.
-        // An explicit new binding wins; otherwise preserve the former PDF choice, then HTML.
+        var explicitIds = new HashSet<string>(explicitOverrides ?? [], StringComparer.Ordinal);
         if (!overrides.ContainsKey(CommandIds.ExportAs)
-            && (overrides.TryGetValue(CommandIds.ExportPdf, out var oldExport) || overrides.TryGetValue(CommandIds.ExportHtml, out oldExport)))
+            && (overrides.ContainsKey(CommandIds.ExportPdf) || overrides.ContainsKey(CommandIds.ExportHtml)))
         {
+            var oldId = overrides.ContainsKey(CommandIds.ExportPdf) ? CommandIds.ExportPdf : CommandIds.ExportHtml;
             var migrated = overrides.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-            migrated[CommandIds.ExportAs] = oldExport;
-            migrated.Remove(CommandIds.ExportPdf); migrated.Remove(CommandIds.ExportHtml);
+            migrated[CommandIds.ExportAs] = overrides[oldId];
+            migrated.Remove(oldId);
             overrides = migrated;
+            if (explicitIds.Contains(oldId)) explicitIds.Add(CommandIds.ExportAs);
         }
-        overrides = overrides.Where(pair => !(LegacyDefaultGestures.TryGetValue(pair.Key, out var legacy)
-                && Gesture.TryParse(pair.Value, out var saved) && Gesture.TryParse(legacy, out var old) && saved == old))
-            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         _overrides.Clear();
+        _quarantined.Clear();
+        _quarantineReasons.Clear();
+        _suppressedDefaults.Clear();
+        _explicitOverrides.Clear();
+        _explicitOverrides.UnionWith(explicitIds.Where(overrides.ContainsKey));
         var rejected = new List<string>();
-        // Release all valid saved assignments first, so moves and swaps do not
-        // conflict with defaults that another saved assignment will replace.
-        foreach (var (id, text) in overrides)
-            if (_commands.ContainsKey(id) && (string.IsNullOrEmpty(text) || Gesture.TryParse(text, out _)))
-                _overrides[id] = string.Empty;
-        foreach (var (id, text) in overrides)
+        var claimed = new Dictionary<Gesture, string>();
+        foreach (var (id, text) in overrides.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            if (!_commands.ContainsKey(id) || !Gesture.TryParse(text, out var saved)) continue;
-            foreach (var (addedId, addedText) in AdditionalDefaultGestures)
-                if (addedId != id && !overrides.ContainsKey(addedId) && _commands.ContainsKey(addedId)
-                    && Gesture.TryParse(addedText, out var added) && saved == added)
-                    _overrides[addedId] = string.Empty;
-            foreach (var changedId in LegacyDefaultGestures.Keys)
-                if (changedId != id && !overrides.ContainsKey(changedId) && _commands.TryGetValue(changedId, out var changed)
-                    && Gesture.TryParse(changed.DefaultGesture, out var replacement) && saved == replacement)
-                    _overrides[changedId] = string.Empty;
-        }
-        foreach (var (id, gesture) in overrides.OrderBy(o => o.Key, StringComparer.Ordinal))
-        {
-            // An empty string means the user deliberately unbound the command.
-            if (string.IsNullOrEmpty(gesture))
+            if (!_commands.ContainsKey(id))
             {
-                if (_commands.ContainsKey(id))
-                {
-                    _overrides[id] = string.Empty;
-                }
-
+                Quarantine(id, text, "This command is not available in this version.");
+                rejected.Add(id);
                 continue;
             }
-
-            if (!SetBinding(id, gesture).Succeeded)
+            if (string.IsNullOrEmpty(text))
             {
-                rejected.Add(id);
+                _overrides[id] = text;
+                continue;
             }
+            var validation = ValidateBinding(id, text, out var gesture);
+            if (!validation.Succeeded)
+            {
+                Quarantine(id, text, validation.Detail ?? "This saved shortcut is not valid.");
+                rejected.Add(id);
+                continue;
+            }
+            if (claimed.TryGetValue(gesture, out var owner))
+            {
+                Quarantine(id, text, $"These keys are also assigned to {(_commands.TryGetValue(owner, out var command) ? command.Title : owner)}.");
+                rejected.Add(id);
+                continue;
+            }
+            claimed.Add(gesture, id);
+            _overrides[id] = text;
         }
-
-        // Restore rejected commands only when their defaults are still free.
-        foreach (var id in rejected)
-            if (_commands.ContainsKey(id)) ResetBinding(id);
-
+        UpdateSuppressedDefaults();
         return rejected;
     }
 
-    public IReadOnlyDictionary<string, string> Overrides => _overrides;
+    /// <summary>Saved assignments, including quarantined values that must survive unrelated settings saves.</summary>
+    public IReadOnlyDictionary<string, string> Overrides
+    {
+        get
+        {
+            var result = new Dictionary<string, string>(_overrides, StringComparer.Ordinal);
+            foreach (var (id, value) in _quarantined) result[id] = value;
+            return result;
+        }
+    }
+
+    public IReadOnlyDictionary<string, string> QuarantinedBindings => _quarantineReasons;
+    public IReadOnlyCollection<string> ExplicitOverrideIds => _explicitOverrides.ToArray();
+    public IReadOnlyCollection<string> UnknownProvenanceIds =>
+        _overrides.Keys.Concat(_quarantined.Keys).Where(id => !_explicitOverrides.Contains(id)).ToArray();
 
     public string? GetGesture(string id)
     {
+        if (_quarantined.ContainsKey(id)) return null;
         if (_overrides.TryGetValue(id, out var overridden))
         {
-            return overridden.Length == 0 ? null : overridden;
+            return Gesture.TryParse(overridden, out var parsed) ? parsed.ToString() : null;
         }
-
+        if (_suppressedDefaults.Contains(id)) return null;
         return _commands.TryGetValue(id, out var command) ? command.DefaultGesture : null;
     }
 
     public BindingResult SetBinding(string id, string gestureText)
     {
-        if (!_commands.ContainsKey(id))
-        {
-            return new BindingResult(BindingProblem.UnknownCommand);
-        }
-
-        if (!Gesture.TryParse(gestureText, out var gesture))
-        {
-            return new BindingResult(BindingProblem.Invalid);
-        }
-
-        var owner = FindCommandFor(gesture);
+        var validation = ValidateBinding(id, gestureText, out var gesture);
+        if (!validation.Succeeded) return validation;
+        var owner = FindCommandFor(gesture) ?? FindQuarantinedOwner(gesture, id);
         if (owner is not null && owner != id)
-        {
             return new BindingResult(BindingProblem.Conflict, owner);
-        }
-
+        _quarantined.Remove(id);
+        _quarantineReasons.Remove(id);
         _overrides[id] = gesture.ToString();
+        _explicitOverrides.Add(id);
+        UpdateSuppressedDefaults();
         return new BindingResult(BindingProblem.None);
     }
 
     /// <summary>Moves a gesture to <paramref name="id"/>, unbinding whichever command held it. Used after the user confirms a conflict.</summary>
-    public void ForceBinding(string id, string gestureText)
+    public BindingResult ForceBinding(string id, string gestureText)
     {
-        if (!Gesture.TryParse(gestureText, out var gesture) || !_commands.ContainsKey(id))
-        {
-            return;
-        }
-
+        var validation = ValidateBinding(id, gestureText, out var gesture);
+        if (!validation.Succeeded) return validation;
         var owner = FindCommandFor(gesture);
-        if (owner is not null && owner != id)
+        var savedOwners = _overrides.Concat(_quarantined)
+            .Where(pair => pair.Key != id && _commands.ContainsKey(pair.Key)
+                && Gesture.TryParse(pair.Value, out var saved) && saved == gesture)
+            .Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
+        if (owner is not null && owner != id) savedOwners.Add(owner);
+        foreach (var previous in savedOwners)
         {
-            _overrides[owner] = string.Empty;
+            _quarantined.Remove(previous);
+            _quarantineReasons.Remove(previous);
+            _overrides[previous] = string.Empty;
+            _explicitOverrides.Add(previous);
         }
-
+        _quarantined.Remove(id);
+        _quarantineReasons.Remove(id);
         _overrides[id] = gesture.ToString();
+        _explicitOverrides.Add(id);
+        UpdateSuppressedDefaults();
+        return new BindingResult(BindingProblem.None);
     }
 
     /// <summary>Leaves a command without any shortcut, even if it has a default.</summary>
@@ -548,7 +530,11 @@ public sealed class CommandRegistry
     {
         if (_commands.ContainsKey(id))
         {
+            _quarantined.Remove(id);
+            _quarantineReasons.Remove(id);
             _overrides[id] = string.Empty;
+            _explicitOverrides.Add(id);
+            UpdateSuppressedDefaults();
         }
     }
 
@@ -557,13 +543,97 @@ public sealed class CommandRegistry
         if (!_commands.TryGetValue(id, out var command))
             return new BindingResult(BindingProblem.UnknownCommand);
         if (Gesture.TryParse(command.DefaultGesture, out var gesture)
-            && FindCommandFor(gesture) is { } owner && owner != id)
+            && (FindCommandFor(gesture) ?? FindQuarantinedOwner(gesture, id)) is { } owner && owner != id)
             return new BindingResult(BindingProblem.Conflict, owner);
-        _overrides.Remove(id);
+        if (id == CommandIds.ExportAs
+            && (_quarantined.ContainsKey(CommandIds.ExportPdf) || _quarantined.ContainsKey(CommandIds.ExportHtml)))
+        {
+            _overrides[id] = command.DefaultGesture ?? string.Empty;
+            _explicitOverrides.Add(id);
+        }
+        else
+        {
+            _overrides.Remove(id);
+            _explicitOverrides.Remove(id);
+        }
+        _quarantined.Remove(id);
+        _quarantineReasons.Remove(id);
+        UpdateSuppressedDefaults();
         return new BindingResult(BindingProblem.None);
     }
 
-    public void ResetAll() => _overrides.Clear();
+    /// <summary>Forgets an unavailable command's saved binding after the user explicitly removes it.</summary>
+    public bool RemoveUnavailableBinding(string id)
+    {
+        if (_commands.ContainsKey(id) || !_quarantined.Remove(id)) return false;
+        _quarantineReasons.Remove(id);
+        _explicitOverrides.Remove(id);
+        return true;
+    }
+
+    public void ResetAll()
+    {
+        _overrides.Clear();
+        _quarantined.Clear();
+        _quarantineReasons.Clear();
+        _suppressedDefaults.Clear();
+        _explicitOverrides.Clear();
+    }
+
+    private BindingResult ValidateBinding(string id, string? text, out Gesture gesture)
+    {
+        gesture = default;
+        if (!_commands.ContainsKey(id))
+            return new BindingResult(BindingProblem.UnknownCommand, Detail: "This command is not available.");
+        if (!Gesture.TryParse(text, out gesture))
+            return new BindingResult(BindingProblem.Invalid, Detail: "Choose a recognized key and modifiers.");
+        var problem = ShortcutSafetyProblem(id, gesture);
+        return problem is null ? new BindingResult(BindingProblem.None) : new BindingResult(BindingProblem.Unsafe, Detail: problem);
+    }
+
+    private static string? ShortcutSafetyProblem(string id, Gesture gesture)
+    {
+        if (gesture.Meta) return "Windows key shortcuts are reserved by the system. Choose different keys.";
+        if (!gesture.Ctrl && !gesture.Alt)
+        {
+            if (gesture.Key.Length < 2 || gesture.Key[0] != 'F' || !char.IsAsciiDigit(gesture.Key[1]))
+                return "Use Ctrl or Alt with this key so typing and navigation stay available.";
+            if (gesture.Key is "F3" or "F6" or "F10")
+                return "These keys are used for search, moving between areas, or menus. Choose different keys.";
+        }
+        if (gesture.Alt && !gesture.Ctrl && !gesture.Shift
+            && (gesture.Key is "Space" or "Tab" or "Escape" || gesture.Key == "F4" && id != CommandIds.Exit))
+            return "Windows uses these keys. Choose a different shortcut.";
+        if (gesture.Ctrl && !gesture.Alt && gesture.Key == "Escape"
+            || gesture.Ctrl && gesture.Alt && gesture.Key == "Delete")
+            return "Windows uses these keys. Choose a different shortcut.";
+        return null;
+    }
+
+    private void Quarantine(string id, string value, string reason)
+    {
+        _quarantined[id] = value;
+        _quarantineReasons[id] = reason;
+    }
+
+    private string? FindQuarantinedOwner(Gesture gesture, string except) => _quarantined
+        .Where(pair => pair.Key != except && _commands.ContainsKey(pair.Key)
+            && Gesture.TryParse(pair.Value, out var saved) && saved == gesture)
+        .Select(pair => pair.Key).FirstOrDefault();
+
+    private void UpdateSuppressedDefaults()
+    {
+        _suppressedDefaults.Clear();
+        var assigned = _overrides.Where(pair => Gesture.TryParse(pair.Value, out _))
+            .ToDictionary(pair => Gesture.TryParse(pair.Value, out var gesture) ? gesture : default, pair => pair.Key);
+        foreach (var command in _commands.Values)
+        {
+            if (_overrides.ContainsKey(command.Id) || _quarantined.ContainsKey(command.Id)) continue;
+            if (Gesture.TryParse(command.DefaultGesture, out var gesture)
+                && assigned.TryGetValue(gesture, out var owner) && owner != command.Id)
+                _suppressedDefaults.Add(command.Id);
+        }
+    }
 
     public string? FindCommandFor(Gesture gesture)
     {
@@ -606,11 +676,13 @@ public sealed class CommandRegistry
         new(CommandIds.ClearFileHistory, "Clear History for This File…", "File"),
         new(CommandIds.ClearWorkspaceHistory, "Clear History for This Workspace…", "Workspace"),
         new(CommandIds.RecentlyDiscarded, "Recently Discarded Drafts…", "File"),
-        new(CommandIds.GitDiff, "Compare with Last Git Commit…", "File"),
+        new(CommandIds.GitDiff, "Git History and Changes…", "File"),
         new(CommandIds.Help, "Learn Tern…", "Help", "F1"),
         new(CommandIds.AIConnections, "AI Connections…", "Settings"),
         new(CommandIds.AskAI, "Write with AI…", "Edit"),
-        new(CommandIds.AskKnowledge, "Explore your notes", "Edit"),
+        new(CommandIds.AskKnowledge, "Knowledge Assistant…", "Edit"),
+        new(CommandIds.ExploreNotes, "Explore your notes…", "Edit"),
+        new(CommandIds.ConnectWithMcp, "Connect with MCP…", "Edit"),
         new(CommandIds.Reset, "Reset Tern…", "App"),
         new(CommandIds.ClearRecent, "Clear Recent History…", "File"),
         new(CommandIds.Rename, "Rename Document…", "File", "F2"),
@@ -637,9 +709,9 @@ public sealed class CommandRegistry
         new(CommandIds.PromoteFolder, "Make Folder a Workspace…", "Workspace"),
         new(CommandIds.Save, "Save", "File", "Ctrl+S"),
         new(CommandIds.SaveAs, "Save As…", "File", "Ctrl+Shift+S"),
-        new(CommandIds.SaveAll, "Save All", "File", "Ctrl+Shift+F10"),
+        new(CommandIds.SaveAll, "Save All", "File"),
         new(CommandIds.CloseWorkspace, "Close Workspace", "File", "Ctrl+Shift+W"),
-        new(CommandIds.CloseDocuments, "Close All Documents", "File", "Ctrl+Shift+F11"),
+        new(CommandIds.CloseDocuments, "Close All Documents", "File"),
         new(CommandIds.CloseTab, "Close Tab", "File", "Ctrl+W"),
         new(CommandIds.ReopenClosedTab, "Reopen Closed Tab", "File", "Ctrl+Shift+T"),
         new(CommandIds.ReloadFromDisk, "Reload from Disk…", "File"),
@@ -661,19 +733,20 @@ public sealed class CommandRegistry
         new(CommandIds.ViewSource, "Source View", "View", "Ctrl+1"),
         new(CommandIds.ViewSplit, "Split View", "View", "Ctrl+2"),
         new(CommandIds.ViewReading, "Reading View", "View", "Ctrl+3"),
-        new(CommandIds.ShowHistory, "Version History…", "File", "Ctrl+Shift+Y"),
         new(CommandIds.ToggleReference, "Reference Pane", "View", "Ctrl+Shift+5"),
-        new(CommandIds.ResetLayout, "Reset Layout", "View", "Ctrl+Alt+Shift+F10"),
-        new(CommandIds.Welcome, "Tern Quick Start…", "Help", "Ctrl+Alt+Shift+F12"),
+        new(CommandIds.ResetLayout, "Reset Layout", "View"),
+        new(CommandIds.Welcome, "Tern Quick Start…", "Help"),
         new(CommandIds.ToggleFocus, "Focus Mode", "View", "F8"),
         new(CommandIds.ToggleSidebar, "Library", "View", "Ctrl+Shift+B"),
         new(CommandIds.ToggleRightPanel, "Inspector", "View", "Ctrl+Shift+6"),
-        new(CommandIds.ToggleTheme, "Switch Theme", "View", "Ctrl+Shift+F12"),
+        new(CommandIds.ToggleTheme, "Switch Theme", "View"),
         new(CommandIds.ZoomIn, "Zoom In", "View", "Ctrl+OemPlus"),
         new(CommandIds.ZoomOut, "Zoom Out", "View", "Ctrl+OemMinus"),
         new(CommandIds.ZoomReset, "Reset Zoom", "View", "Ctrl+D0"),
-        new(CommandIds.ReadCurrentLine, "Read Current Line", "View", "Ctrl+Alt+Shift+F1"),
-        new(CommandIds.ReadDocumentStatus, "Read Document Status", "View", "Ctrl+Alt+Shift+F2"),
+        new(CommandIds.LinkBack, "Back to Previous Note", "View", "Alt+Left"),
+        new(CommandIds.LinkForward, "Forward to Next Note", "View", "Alt+Right"),
+        new(CommandIds.ReadCurrentLine, "Read Current Line", "View"),
+        new(CommandIds.ReadDocumentStatus, "Read Document Status", "View"),
         new(CommandIds.Bold, "Bold", "Format", "Ctrl+B"),
         new(CommandIds.Italic, "Italic", "Format", "Ctrl+I"),
         new(CommandIds.InlineCode, "Inline Code", "Format", "Ctrl+E"),
@@ -682,8 +755,8 @@ public sealed class CommandRegistry
         new(CommandIds.Heading1, "Heading 1 (Title)", "Format"),
         new(CommandIds.Heading2, "Heading 2 (Section)", "Format"),
         new(CommandIds.Heading3, "Heading 3 (Subsection)", "Format"),
-        new(CommandIds.HeadingUp, "Larger Heading", "Format", "Ctrl+Alt+Shift+Up"),
-        new(CommandIds.HeadingDown, "Smaller Heading", "Format", "Ctrl+Alt+Shift+Down"),
+        new(CommandIds.HeadingUp, "Larger Heading", "Format"),
+        new(CommandIds.HeadingDown, "Smaller Heading", "Format"),
         new(CommandIds.ToggleQuote, "Quote", "Format", "Ctrl+Shift+Q"),
         new(CommandIds.ToggleBullet, "Bullet List", "Format", "Ctrl+Shift+8"),
         new(CommandIds.ToggleNumbered, "Numbered List", "Format", "Ctrl+Shift+7"),
@@ -710,7 +783,7 @@ public sealed class CommandRegistry
         new(CommandIds.InsertRule, "Insert Horizontal Rule", "Insert"),
         new(CommandIds.InsertTable, "Insert Table…", "Insert"),
         new(CommandIds.InsertImage, "Insert Local Image…", "Insert"),
-        new(CommandIds.PasteImage, "Paste Image as Attachment…", "Insert", "Ctrl+Alt+Shift+F3"),
+        new(CommandIds.PasteImage, "Paste Image as Attachment…", "Insert"),
         new(CommandIds.ExportAs, "Export As…", "File"),
         new(CommandIds.Settings, "Settings…", "App", "Ctrl+OemComma"),
         new(CommandIds.Shortcuts, "Keyboard Shortcuts…", "App", "Ctrl+OemQuestion"),

@@ -1,6 +1,7 @@
-<Styles xmlns="https://github.com/avaloniaui"
+﻿<Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:scroll="using:Tern.PreviewView"
+        xmlns:views="using:Tern.Desktop.Views"
         xmlns:edit="using:AvaloniaEdit">
   <Styles.Resources>
     <x:Boolean x:Key="Tern.Scroll.SharedAppearance">True</x:Boolean>
@@ -24,8 +25,8 @@
   </Styles.Resources>
 
   <Style Selector=":is(Button).icon-button">
-    <Setter Property="MinWidth" Value="30" />
-    <Setter Property="MinHeight" Value="30" />
+    <Setter Property="MinWidth" Value="{DynamicResource Tern.Size.IconButton}" />
+    <Setter Property="MinHeight" Value="{DynamicResource Tern.Size.IconButton}" />
     <Setter Property="Padding" Value="6" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -41,13 +42,19 @@
   <Style Selector="MenuItem">
     <Setter Property="MinHeight" Value="{DynamicResource Tern.MenuItemHeight}" />
   </Style>
+  <Style Selector="Menu > MenuItem">
+    <Setter Property="CornerRadius" Value="{DynamicResource Tern.Radius.Control}" />
+  </Style>
+  <Style Selector="MenuItem:selected /template/ Border#PART_LayoutRoot">
+    <Setter Property="CornerRadius" Value="{DynamicResource Tern.Radius.Control}" />
+  </Style>
   <Style Selector="GridSplitter">
     <Setter Property="Focusable" Value="True" />
     <Setter Property="IsTabStop" Value="True" />
-    <Setter Property="MinWidth" Value="6" />
+    <Setter Property="MinWidth" Value="{DynamicResource Tern.Size.SplitterDrag}" />
     <Setter Property="Template">
       <ControlTemplate>
-        <Border Background="Transparent"><Border x:Name="TernSplitterGrip" Width="1" Height="48" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="2" Background="{DynamicResource Tern.Border}" /></Border>
+        <Border Background="Transparent"><Border x:Name="TernSplitterGrip" Width="{DynamicResource Tern.Size.SplitterLine}" Height="48" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="2" Background="{DynamicResource Tern.Border}" /></Border>
       </ControlTemplate>
     </Setter>
   </Style>
@@ -126,7 +133,7 @@
     <Setter Property="Transitions" Value="{DynamicResource Tern.Motion.TabTransitions}" />
   </Style>
   <Style Selector="Button">
-    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="MinHeight" Value="{DynamicResource Tern.Size.Button}" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Background" Value="{DynamicResource Tern.Panel}" />
@@ -372,8 +379,10 @@
 
   <Style Selector="CheckBox">
     <Setter Property="Foreground" Value="{DynamicResource Tern.Text}" />
+    <Setter Property="MinHeight" Value="{DynamicResource Tern.Size.CheckRow}" />
   </Style>
   <Style Selector="ComboBox">
+    <Setter Property="MinHeight" Value="{DynamicResource Tern.Size.Input}" />
     <Setter Property="Background" Value="{DynamicResource Tern.Surface}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Tern.ControlBorder}" />
     <Setter Property="CornerRadius" Value="{DynamicResource Tern.Radius.Control}" />
@@ -382,10 +391,14 @@
   <Style Selector="ListBox">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="ItemsPanel">
+      <ItemsPanelTemplate><views:ResilientVirtualizingStackPanel /></ItemsPanelTemplate>
+    </Setter>
   </Style>
   <Style Selector="ListBoxItem">
     <Setter Property="CornerRadius" Value="{DynamicResource Tern.Radius.Control}" />
-    <Setter Property="Padding" Value="8,5" />
+    <Setter Property="Padding" Value="{DynamicResource Tern.Pad.Item}" />
+    <Setter Property="MinHeight" Value="{DynamicResource Tern.Size.Row}" />
     <Setter Property="Foreground" Value="{DynamicResource Tern.Text}" />
   </Style>
   <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
@@ -411,6 +424,9 @@
   </Style>
   <Style Selector="TreeViewItem:pointerover /template/ Border#PART_LayoutRoot">
     <Setter Property="Background" Value="{DynamicResource Tern.Hover}" />
+  </Style>
+  <Style Selector="TreeViewItem:selected:pointerover /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource Tern.AccentSoft}" />
   </Style>
 
   <Style Selector="ScrollViewer">

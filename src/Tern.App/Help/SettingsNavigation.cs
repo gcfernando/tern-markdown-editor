@@ -14,7 +14,6 @@ public static class SettingsNavigation
         new("Files", "Files and saving"),
         new("Workspace", "Workspaces and search"),
         new("Privacy", "Privacy and network"),
-        new("Knowledge assistant", "Knowledge assistant"),
         new("Keyboard", "Keyboard shortcuts"),
         new("AI connections", "AI connections"),
         new("Windows integration", "Windows integration"),

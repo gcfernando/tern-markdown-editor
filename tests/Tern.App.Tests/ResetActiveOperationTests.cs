@@ -6,7 +6,7 @@ namespace Tern.App.Tests;
 public sealed class ResetActiveOperationTests
 {
     [Fact]
-    public void Status_only_download_blocks_all_selected_reset_categories_until_it_finishes()
+    public async Task Status_only_download_blocks_all_selected_reset_categories_until_it_finishes()
     {
         using var fixture = new ShellFixture();
         fixture.Shell.Settings.EditorFontSize = 24;
@@ -22,7 +22,7 @@ public sealed class ResetActiveOperationTests
             Assert.False(fixture.Shell.IsBusy);
             Assert.False(fixture.Shell.IsIndexing);
             Assert.True(fixture.Shell.HasActiveStatusOperations);
-            Assert.False(fixture.Shell.ResetApplication(options));
+            Assert.False(await fixture.Shell.ResetApplicationAsync(options));
             Assert.True(File.Exists(document));
             Assert.Equal(24, fixture.Shell.Settings.EditorFontSize);
             Assert.Single(fixture.Shell.Recent.Files);
@@ -31,14 +31,14 @@ public sealed class ResetActiveOperationTests
         }
         finally { operation.Dispose(); }
         Assert.False(fixture.Shell.HasActiveStatusOperations);
-        Assert.True(fixture.Shell.ResetApplication(options));
+        Assert.True(await fixture.Shell.ResetApplicationAsync(options));
         Assert.False(File.Exists(document));
         Assert.Empty(fixture.Shell.Recent.Files);
         Assert.Equal(new AppSettings().EditorFontSize, fixture.Shell.Settings.EditorFontSize);
     }
 
     [Fact]
-    public void Nested_operations_keep_reset_blocked_until_the_last_scope_is_disposed()
+    public async Task Nested_operations_keep_reset_blocked_until_the_last_scope_is_disposed()
     {
         using var fixture = new ShellFixture();
         using var first = fixture.Shell.BeginStatusOperation();
@@ -46,9 +46,9 @@ public sealed class ResetActiveOperationTests
         second.Dispose();
         second.Dispose();
         Assert.True(fixture.Shell.HasActiveStatusOperations);
-        Assert.False(fixture.Shell.ResetApplication(new ResetOptions()));
+        Assert.False(await fixture.Shell.ResetApplicationAsync(new ResetOptions()));
         first.Dispose();
         Assert.False(fixture.Shell.HasActiveStatusOperations);
-        Assert.True(fixture.Shell.ResetApplication(new ResetOptions()));
+        Assert.True(await fixture.Shell.ResetApplicationAsync(new ResetOptions()));
     }
 }

@@ -115,25 +115,27 @@ public sealed class MotionWorkflowTests
             fixture.Window.EditorControl.Select(2, 8);
             var library = fixture.Window.FindControl<Border>("Sidebar")!;
             var layer = fixture.Window.FindControl<Canvas>("ChromeMotionLayer")!;
+            IEnumerable<Image> Snapshots(Control surface) => layer.Children.OfType<Image>().Where(image => ReferenceEquals(image.Tag, surface));
             Assert.True(library.GetVisualDescendants().OfType<Button>().First(button => button.IsEffectivelyVisible && button.IsEffectivelyEnabled).Focus());
             Assert.True(library.IsKeyboardFocusWithin);
-            await fixture.Window.RunCommandAsync(CommandIds.ToggleSidebar);
+            var hideLibrary = fixture.Window.RunCommandAsync(CommandIds.ToggleSidebar);
             Assert.False(library.IsVisible);
             Assert.True(fixture.Window.EditorControl.IsKeyboardFocusWithin,
                 $"Focus after collapse: {fixture.Window.FocusManager?.GetFocusedElement()?.GetType().Name}; Source visible: {fixture.Window.EditorControl.IsEffectivelyVisible}");
             Assert.Equal(tab.CurrentText.Substring(2, 8), fixture.Window.EditorControl.SelectedText);
-            var snapshot = Assert.IsType<Image>(Assert.Single(layer.Children));
+            var snapshot = Assert.Single(Snapshots(library));
             Assert.False(snapshot.IsHitTestVisible);
             Assert.Equal(AccessibilityView.Raw, AutomationProperties.GetAccessibilityView(snapshot));
             Assert.IsType<Avalonia.Media.Imaging.RenderTargetBitmap>(snapshot.Source);
+            await hideLibrary;
             for (var index = 0; index < 12; index++)
             {
                 await fixture.Window.RunCommandAsync(CommandIds.ToggleSidebar);
                 Assert.True(library.IsVisible);
-                Assert.Empty(layer.Children);
+                Assert.Empty(Snapshots(library));
                 await fixture.Window.RunCommandAsync(CommandIds.ToggleSidebar);
                 Assert.False(library.IsVisible);
-                Assert.InRange(layer.Children.Count, 0, 1);
+                Assert.InRange(Snapshots(library).Count(), 0, 1);
             }
             await fixture.Window.RunCommandAsync(CommandIds.ToggleSidebar);
             Pump(fixture.Window);
@@ -141,13 +143,14 @@ public sealed class MotionWorkflowTests
             var inspectorFocus = inspector.GetVisualDescendants().OfType<Control>()
                 .First(control => control.Focusable && control.IsEffectivelyVisible && control.IsEffectivelyEnabled);
             Assert.True(inspectorFocus.Focus());
-            await fixture.Window.RunCommandAsync(CommandIds.ToggleRightPanel);
+            var hideInspector = fixture.Window.RunCommandAsync(CommandIds.ToggleRightPanel);
             Assert.False(inspector.IsVisible);
             Assert.True(fixture.Window.EditorControl.TextArea.IsKeyboardFocusWithin);
-            Assert.Single(layer.Children);
+            Assert.Single(Snapshots(inspector));
             fixture.Window.Width -= 24;
             Pump(fixture.Window);
-            Assert.Empty(layer.Children);
+            Assert.Empty(Snapshots(inspector));
+            await hideInspector;
             await fixture.Window.RunCommandAsync(CommandIds.ToggleRightPanel);
             Assert.True(inspector.IsVisible);
             await fixture.Window.RunCommandAsync(CommandIds.ToggleSidebar);

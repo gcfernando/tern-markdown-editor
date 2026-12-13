@@ -20,7 +20,8 @@ public sealed class CurrentIntegrationTests
         await fixture.Window.ShowNavAsync("Recent");
         fixture.Window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
         var rows = fixture.Window.FindControl<ListBox>("SideList")!;
-        var row = Assert.Single(rows.Items.OfType<SideRow>());
+        var row = await fixture.WaitForReferenceAsync(path);
+        Assert.Single(rows.Items.OfType<SideRow>());
         Assert.True(row.IsMissing);
         var title = Assert.Single(rows.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == row.Title);
         Assert.Contains("missing", title.Classes);

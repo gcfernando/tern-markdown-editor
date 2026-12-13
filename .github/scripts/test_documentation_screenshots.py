@@ -12,6 +12,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'tools/UpdateDocumentationScreenshots.ps1'
 PAGES = ('gui-tasks.md', 'search-improvements.md', 'workflows-1.0.5.md')
+HELP_IMAGES = ('help-replay', 'starter-templates', 'metadata-tags', 'save-before-image',
+               'insert-link-web', 'complete-print-preview', 'ask-and-learn-offline')
 
 
 @unittest.skipUnless(shutil.which('pwsh'), 'PowerShell 7 is required')
@@ -28,8 +30,17 @@ class DocumentationScreenshotsTests(unittest.TestCase):
             (self.root / 'docs' / page).write_text(self.original, encoding='utf-8')
         mappings = re.findall(r"^        '([^']+\.png)' = '([^']+\.png)'", SCRIPT.read_text(), re.M)
         self.sources = [source for source, _ in mappings]
+        self.targets = []
         for _, target in mappings:
-            (self.root / 'docs/images' / target.replace('\\', '/')).parent.mkdir(parents=True, exist_ok=True)
+            path = self.root / 'docs/images' / target.replace('\\', '/')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'previous image')
+            self.targets.append(path)
+        for name in HELP_IMAGES:
+            path = self.root / 'src/Tern.Desktop/Assets/Help/v105' / f'{name}.png'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'previous image')
+            self.targets.append(path)
         (self.root / 'sources.json').write_text(json.dumps(self.sources), encoding='utf-8')
         self.fake = self.root / 'capture.ps1'
         self.fake.write_text('''
@@ -42,6 +53,26 @@ foreach ($source in (Get-Content (Join-Path $PSScriptRoot 'sources.json') -Raw |
 }
 @{ Version = '1.0.6+8b8ed29520c2669ef1dad60dc43a0e95b77a3a87'; CapturedAtUtc = [DateTime]::UtcNow; Evidence = 'Synthetic test' } |
     ConvertTo-Json | Set-Content (Join-Path $screenshots 'latest-gui/capture-metadata.json')
+if (Test-Path (Join-Path $PSScriptRoot 'lock-page')) {
+    $global:lockedPage = [IO.File]::Open((Join-Path $PSScriptRoot 'docs/gui-tasks.md'),
+        [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+}
+if (Test-Path (Join-Path $PSScriptRoot 'map-page')) {
+    $global:mappedStream = [IO.File]::Open((Join-Path $PSScriptRoot 'docs/gui-tasks.md'),
+        [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    $global:mappedFile = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($global:mappedStream,
+        [System.Management.Automation.Language.NullString]::Value, [int64]0,
+        [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read, [IO.HandleInheritability]::None, $true)
+    $global:mappedView = $global:mappedFile.CreateViewAccessor(0, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+}
+if (Test-Path (Join-Path $PSScriptRoot 'map-image')) {
+    $global:imageStream = [IO.File]::Open((Join-Path $PSScriptRoot 'docs/images/gui/split-midnight.png'),
+        [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    $global:imageMap = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($global:imageStream,
+        [System.Management.Automation.Language.NullString]::Value, [int64]0,
+        [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read, [IO.HandleInheritability]::None, $true)
+    $global:imageView = $global:imageMap.CreateViewAccessor(0, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+}
 $global:LASTEXITCODE = 0
 ''', encoding='utf-8')
 
@@ -58,10 +89,13 @@ $global:LASTEXITCODE = 0
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         evidence = json.loads((self.root / 'results/documentation-screenshots.json').read_text(encoding='utf-8-sig'))
         self.assertEqual(len(self.sources), len(evidence['Images']))
-        expected = self.original.replace('![Tern v1.0.5 ', f"![Tern v{evidence['Version']} ")
+        self.assertEqual(len(HELP_IMAGES), len(evidence['EmbeddedImages']))
+        for target in self.targets:
+            self.assertEqual(bytes((1, 2, 3)), target.read_bytes())
+        expected = self.original.replace('![Tern v1.0.5 ', f"![Tern v{evidence['CaptionVersion']} ")
         for page in PAGES:
             self.assertEqual(expected, (self.root / 'docs' / page).read_text(encoding='utf-8'))
-        # A second refresh also accepts captions that already include commit metadata.
+        # A second refresh accepts captions already at the captured product version.
         result = self.run_refresh('second-results')
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         for page in PAGES:
@@ -73,7 +107,47 @@ $global:LASTEXITCODE = 0
         self.assertNotEqual(0, result.returncode)
         for page in PAGES:
             self.assertEqual(self.original, (self.root / 'docs' / page).read_text(encoding='utf-8'))
+        for target in self.targets:
+            self.assertEqual(b'previous image', target.read_bytes())
         self.assertFalse((self.root / 'results/documentation-screenshots.json').exists())
+
+    def test_locked_page_does_not_partially_update_images_or_other_pages(self):
+        (self.root / 'lock-page').touch()
+        result = self.run_refresh()
+        self.assertNotEqual(0, result.returncode)
+        for page in PAGES:
+            self.assertEqual(self.original, (self.root / 'docs' / page).read_text(encoding='utf-8'))
+        for target in self.targets:
+            self.assertEqual(b'previous image', target.read_bytes())
+
+    def test_write_failure_rolls_back_earlier_images(self):
+        (self.root / 'map-image').touch()
+        result = self.run_refresh()
+        self.assertNotEqual(0, result.returncode)
+        for page in PAGES:
+            self.assertEqual(self.original, (self.root / 'docs' / page).read_text(encoding='utf-8'))
+        for target in self.targets:
+            self.assertEqual(b'previous image', target.read_bytes())
+        self.assertFalse((self.root / 'results/documentation-screenshots.json').exists())
+
+    def test_shared_read_only_mapping_allows_same_length_caption_update(self):
+        (self.root / 'map-page').touch()
+        result = self.run_refresh()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        evidence = json.loads((self.root / 'results/documentation-screenshots.json').read_text(encoding='utf-8-sig'))
+        expected = self.original.replace('![Tern v1.0.5 ', f"![Tern v{evidence['CaptionVersion']} ")
+        for page in PAGES:
+            self.assertEqual(expected, (self.root / 'docs' / page).read_text(encoding='utf-8'))
+
+    def test_existing_informational_version_caption_is_refreshed(self):
+        old = self.original.replace('![Tern v1.0.5 ', '![Tern v1.0.5+oldcommit ')
+        for page in PAGES:
+            (self.root / 'docs' / page).write_text(old, encoding='utf-8')
+        result = self.run_refresh()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        expected = self.original.replace('![Tern v1.0.5 ', '![Tern v1.0.6 ')
+        for page in PAGES:
+            self.assertEqual(expected, (self.root / 'docs' / page).read_text(encoding='utf-8'))
 
     def test_malformed_caption_still_fails_validation(self):
         (self.root / 'docs' / PAGES[0]).write_text('![Unversioned screenshot](images/gui/split-paper.png)\n', encoding='utf-8')

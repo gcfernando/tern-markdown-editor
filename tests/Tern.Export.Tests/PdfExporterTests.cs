@@ -144,6 +144,26 @@ public sealed class PdfExporterTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void PrintsTemplateHeaderFooterWithPageNumbersAndLogoOnEveryPage()
+    {
+        var long_ = string.Join("\n\n", Enumerable.Range(1, 200).Select(i => $"Paragraph number {i} with a little filler text to take space."));
+        var result = PdfExporter.Export(long_, Options(o => o with
+        {
+            HeaderText = "Acme report", FooterText = "Page {{page}} of {{pages}}", LogoBytes = SampleImages.Png, LogoPosition = 2,
+        }));
+        Assert.True(result.PageCount > 1);
+        using var document = PdfText.Open(result.Data);
+        for (var i = 0; i < result.PageCount; i++)
+        {
+            var page = document.Pages[i];
+            var text = PdfText.PageText(page);
+            Assert.Contains("Acme report", text, StringComparison.Ordinal);
+            Assert.Contains($"Page {i + 1} of {result.PageCount}", text, StringComparison.Ordinal);
+            Assert.Equal(1, page.Resources.Elements.GetDictionary("/XObject")?.Elements.Count ?? 0);
+        }
+    }
+
+    [Fact]
     public void EmbedsLocalImagesAndPlaceholdersRemoteOnes()
     {
         using var dir = new WorkDirectory();

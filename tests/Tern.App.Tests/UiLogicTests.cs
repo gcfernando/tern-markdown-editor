@@ -101,6 +101,27 @@ public sealed class UiLogicTests
     }
 
     [Fact]
+    public void Palette_does_not_match_unrelated_commands_only_through_generic_prerequisites()
+    {
+        var results = CommandPaletteModel.Filter(CommandRegistry.CreateDefault(), "reading");
+
+        Assert.Equal(CommandIds.ViewReading, results[0].CommandId);
+        Assert.Contains(results, entry => entry.CommandId == CommandIds.Settings);
+        Assert.DoesNotContain(results, entry => entry.CommandId == CommandIds.CloseTab);
+        Assert.DoesNotContain(results, entry => entry.CommandId == CommandIds.CloseDocuments);
+        Assert.DoesNotContain(results, entry => entry.CommandId == CommandIds.Heading1);
+        Assert.True(results.Count < 20, string.Join(", ", results.Select(entry => entry.CommandId)));
+    }
+
+    [Fact]
+    public void Palette_uses_corrected_help_terms_when_the_original_term_has_no_match()
+    {
+        var results = CommandPaletteModel.Filter(CommandRegistry.CreateDefault(), "imgae");
+
+        Assert.Contains(results, entry => entry.CommandId == CommandIds.InsertImage);
+    }
+
+    [Fact]
     public async Task Document_panel_summarises_outline_info_and_tags()
     {
         using var f = new ShellFixture();
@@ -117,6 +138,9 @@ public sealed class UiLogicTests
         Assert.Equal(["alpha", "beta"], panel.Tags);
         Assert.True(panel.Info.Words > 0);
         Assert.Equal(1, panel.Info.ReadMinutes);
+        Assert.Equal(tab.Session.Baseline!.LastWriteUtc, panel.Info.ModifiedUtc);
+        File.Delete(path);
+        Assert.Equal(tab.Session.Baseline.LastWriteUtc, DocumentPanel.Build(tab, null).Info.ModifiedUtc);
     }
 
     [Fact]

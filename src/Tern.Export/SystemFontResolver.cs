@@ -5,8 +5,11 @@ namespace Tern.Export;
 /// <summary>Resolves document and glyph-fallback font families from fonts already installed on the machine. Nothing is bundled.</summary>
 internal sealed class SystemFontResolver : IFontResolver
 {
+    private static readonly string[] SymbolFontNames = ["seguiemj.ttf", "seguisym.ttf", "NotoSansSymbols2-Regular.ttf", "DejaVuSans.ttf"];
+
     public const string SansFamily = "Tern Sans";
     public const string MonoFamily = "Tern Mono";
+    public const string SerifFamily = "Tern Serif";
     public const string SymbolFamily = "Tern Symbols";
     public const string ExtendedSymbolFamily = "Tern Extended Symbols";
     public const string InternationalFamily = "Tern International";
@@ -34,6 +37,15 @@ internal sealed class SystemFontResolver : IFontResolver
         new("NotoSansMono-Regular.ttf", "NotoSansMono-Bold.ttf", "NotoSansMono-Regular.ttf", "NotoSansMono-Bold.ttf"),
     ];
 
+    private static readonly FontSet[] SerifCandidates =
+    [
+        new("georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"),
+        new("times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"),
+        new("LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf", "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf"),
+        new("DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSerif-Italic.ttf", "DejaVuSerif-BoldItalic.ttf"),
+        new("NotoSerif-Regular.ttf", "NotoSerif-Bold.ttf", "NotoSerif-Italic.ttf", "NotoSerif-BoldItalic.ttf"),
+    ];
+
     private readonly Dictionary<string, string> _files = new(StringComparer.Ordinal);
     private readonly Dictionary<string, byte[]> _data = new(StringComparer.Ordinal);
     private readonly object _dataLock = new();
@@ -42,7 +54,9 @@ internal sealed class SystemFontResolver : IFontResolver
     {
         Register(SansFamily, SansCandidates, directories);
         Register(MonoFamily, MonoCandidates, directories);
-        var symbols = new[] { "seguiemj.ttf", "seguisym.ttf", "NotoSansSymbols2-Regular.ttf", "DejaVuSans.ttf" }
+        try { Register(SerifFamily, SerifCandidates, directories); }
+        catch (ExportException) { _files[Key(SerifFamily, false, false)] = _files[Key(SansFamily, false, false)]; }
+        var symbols = SymbolFontNames
             .Select(file => Find(directories, file)).FirstOrDefault(path => path is not null);
         _files[Key(SymbolFamily, false, false)] = symbols ?? _files[Key(SansFamily, false, false)];
         foreach (var (family, candidates) in new[]
@@ -84,7 +98,8 @@ internal sealed class SystemFontResolver : IFontResolver
         var family = string.Equals(familyName, ExtendedSymbolFamily, StringComparison.OrdinalIgnoreCase) ? ExtendedSymbolFamily
             : string.Equals(familyName, InternationalFamily, StringComparison.OrdinalIgnoreCase) ? InternationalFamily
             : string.Equals(familyName, SymbolFamily, StringComparison.OrdinalIgnoreCase) ? SymbolFamily
-            : string.Equals(familyName, MonoFamily, StringComparison.OrdinalIgnoreCase) ? MonoFamily : SansFamily;
+            : string.Equals(familyName, MonoFamily, StringComparison.OrdinalIgnoreCase) ? MonoFamily
+            : string.Equals(familyName, SerifFamily, StringComparison.OrdinalIgnoreCase) ? SerifFamily : SansFamily;
         if (_files.ContainsKey(Key(family, bold, italic)))
         {
             return new FontResolverInfo(Key(family, bold, italic));

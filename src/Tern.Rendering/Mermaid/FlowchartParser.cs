@@ -415,7 +415,7 @@ internal sealed partial class FlowchartParser
 
     private readonly record struct EdgeOperator(string? Label, FlowLineStyle Style, FlowArrowHead StartHead, FlowArrowHead EndHead);
 
-    private EdgeOperator? ParseEdgeOperator(string s, ref int pos)
+    private static EdgeOperator? ParseEdgeOperator(string s, ref int pos)
     {
         EdgeOperator? result = null;
         var end = pos;

@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -18,9 +17,16 @@ internal sealed class AIEditReview : Border
     internal ActivityFeed? Activities { get; set; }
     internal string? ActivityIdentity { get; set; }
 
+    internal void FitAvailableBounds(Size available)
+    {
+        MaxWidth = Math.Max(0, Math.Min(1360, available.Width - Margin.Left - Margin.Right));
+        MaxHeight = Math.Max(0, available.Height - Margin.Top - Margin.Bottom);
+    }
+
     public AIEditReview(string original, string proposed, int offset, Func<IReadOnlyList<TextEdit>, bool> apply,
         Action close, Action<string> copy, Action back, bool insertResult = false, string? copyText = null,
-        Func<CancellationToken, Task<bool>>? validateApply = null, Func<bool>? canApply = null, Action? reanchorInsert = null)
+        Func<CancellationToken, Task<bool>>? validateApply = null, Func<bool>? canApply = null, Action? reanchorInsert = null,
+        IReadOnlyList<TextEdit>? preparedChanges = null)
     {
         Margin = new Thickness(24);
         Padding = new Thickness(22);
@@ -32,7 +38,14 @@ internal sealed class AIEditReview : Border
         this.Bind(BackgroundProperty, this.GetResourceObservable("Tern.Surface"));
         this.Bind(BorderBrushProperty, this.GetResourceObservable("Tern.Border"));
         var status = MessageTones.Follow(GuideParts.Body(""));
-        var changes = insertResult ? [TextEdit.Insert(offset, proposed)] : Changes(original, proposed, offset);
+        status.IsVisible = false;
+        status.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBlock.TextProperty) status.IsVisible = !string.IsNullOrEmpty(status.Text);
+        };
+        AutomationProperties.SetName(status, "AI review status");
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Assertive);
+        var changes = preparedChanges ?? (insertResult ? new[] { TextEdit.Insert(offset, proposed) } : Changes(original, proposed, offset));
         var rows = new StackPanel { [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding() };
         ScrollViewer? viewport = null;
         Action fitComparison = () => { };
@@ -59,6 +72,8 @@ internal sealed class AIEditReview : Border
             comparison.Children.Add(proposedLabel);
             comparison.Children.Add(after);
             _tabStops.AddRange([before, after]);
+            if (before.TextWrapping == TextWrapping.NoWrap || after.TextWrapping == TextWrapping.NoWrap)
+                rows.Children.Add(GuideParts.Caption("Very long lines use horizontal scrolling so the complete text stays responsive."));
             rows.Children.Add(comparison);
             fitComparison = () =>
             {
@@ -133,8 +148,13 @@ internal sealed class AIEditReview : Border
         var scroll = new ScrollViewer { Content = rows, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         viewport = scroll;
         scroll.SizeChanged += (_, _) => fitComparison();
-        var footer = GuideParts.Vertical(status, GuideParts.Actions(applyButton, closeButton, backButton, copyButton, reanchorButton));
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(12).ToBinding() };
+        var footer = new ScrollViewer
+        {
+            Content = GuideParts.Actions(applyButton, closeButton, backButton, copyButton, reanchorButton),
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+        };
+        SizeChanged += (_, _) => footer.MaxHeight = Math.Max(0, (Bounds.Height - Padding.Top - Padding.Bottom) * .5);
         var modeText = GuideParts.Caption(insertResult ? "Adds new content" : "Replaces this text");
         modeText.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("Tern.Text"));
         var mode = new Border { Padding = new Thickness(10, 4), VerticalAlignment = VerticalAlignment.Center, Child = modeText,
@@ -143,14 +163,12 @@ internal sealed class AIEditReview : Border
         AutomationProperties.SetName(mode, insertResult ? "Result adds new content" : "Result replaces this text");
         var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { GuideParts.Title("Review AI suggestion"), mode } };
         Grid.SetColumn(mode, 1);
-        grid.Children.Add(GuideParts.Vertical(titleRow,
+        var header = GuideParts.Vertical(status, titleRow,
             GuideParts.Body("1. Compare your current text with the complete proposed result below. 2. Use Back to change your instruction. 3. Apply only when the result is right; Close keeps your note unchanged."),
             GuideParts.Caption(insertResult ? "Insert result adds the new content and keeps your original text. It stays unsaved and can be undone."
-                : $"{changes.Count} changed section{(changes.Count == 1 ? "" : "s")}. Apply changes replaces the text on the left with the complete suggestion. It stays unsaved and can be undone.")));
-        Grid.SetRow(scroll, 1);
-        grid.Children.Add(scroll);
-        Grid.SetRow(footer, 2);
-        grid.Children.Add(footer);
+                : $"{changes.Count} changed section{(changes.Count == 1 ? "" : "s")}. Apply changes replaces the text on the left with the complete suggestion. It stays unsaved and can be undone."));
+        var grid = GuideParts.Frame(header, scroll, footer);
+        grid.Margin = default;
         Child = grid;
         Loaded += (_, _) =>
         {
@@ -172,30 +190,38 @@ internal sealed class AIEditReview : Border
 
     private static TextBox Code(string text, string name)
     {
-        var box = new TextBox { Text = text, IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+        var box = new TextBox { Text = text, IsReadOnly = true, AcceptsReturn = true,
             MaxHeight = 260, Padding = new Thickness(14, 12), VerticalAlignment = VerticalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Top };
+        LongLineText.Configure(box);
         AutomationProperties.SetName(box, name);
         return box;
     }
 
-    internal static IReadOnlyList<TextEdit> Changes(string original, string proposed, int offset)
+    internal static IReadOnlyList<TextEdit> Changes(string original, string proposed, int offset, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (original == proposed) return [];
-        var before = Lines(original);
-        var after = Lines(proposed);
-        if ((long)(before.Length + 1) * (after.Length + 1) > 1_000_000)
+        var beforeCount = CountLines(original, cancellationToken);
+        var afterCount = CountLines(proposed, cancellationToken);
+        if ((beforeCount + 1) * (afterCount + 1) > 1_000_000)
             return [new TextEdit(offset, original.Length, proposed)];
+        var before = Lines(original, cancellationToken);
+        var after = Lines(proposed, cancellationToken);
 
         var common = new int[before.Length + 1, after.Length + 1];
         for (var i = before.Length - 1; i >= 0; i--)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             for (var j = after.Length - 1; j >= 0; j--)
                 common[i, j] = before[i] == after[j] ? 1 + common[i + 1, j + 1] : Math.Max(common[i + 1, j], common[i, j + 1]);
+        }
 
         var edits = new List<TextEdit>();
         var left = 0;
         var right = 0;
         while (left < before.Length || right < after.Length)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (left < before.Length && right < after.Length && before[left] == after[right])
             {
                 offset += before[left++].Length;
@@ -206,6 +232,7 @@ internal sealed class AIEditReview : Border
             var added = right;
             while (left < before.Length || right < after.Length)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (left < before.Length && right < after.Length && before[left] == after[right]) break;
                 if (left < before.Length && (right == after.Length || common[left + 1, right] >= common[left, right + 1]))
                     offset += before[left++].Length;
@@ -217,6 +244,53 @@ internal sealed class AIEditReview : Border
         return edits;
     }
 
-    private static string[] Lines(string text) => Regex.Matches(text, @"[^\r\n]+(?:\r\n|\r|\n)?|\r\n|\r|\n")
-        .Select(match => match.Value).ToArray();
+    private static long CountLines(string text, CancellationToken cancellationToken)
+    {
+        long count = 0;
+        var index = 0;
+        while (index < text.Length)
+        {
+            if ((index & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (text[index] is '\r' or '\n')
+            {
+                if (text[index++] == '\r' && index < text.Length && text[index] == '\n') index++;
+            }
+            else
+            {
+                while (index < text.Length && text[index] is not ('\r' or '\n'))
+                {
+                    if ((index & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    index++;
+                }
+                if (index < text.Length)
+                {
+                    if (text[index++] == '\r' && index < text.Length && text[index] == '\n') index++;
+                }
+            }
+            count++;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return count;
+    }
+
+    private static string[] Lines(string text, CancellationToken cancellationToken)
+    {
+        var lines = new List<string>();
+        var start = 0;
+        var index = 0;
+        while (index < text.Length)
+        {
+            if ((index & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+            while (index < text.Length && text[index] is not ('\r' or '\n'))
+            {
+                if ((index & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
+                index++;
+            }
+            if (index < text.Length && text[index++] == '\r' && index < text.Length && text[index] == '\n') index++;
+            lines.Add(text[start..index]);
+            start = index;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return lines.ToArray();
+    }
 }

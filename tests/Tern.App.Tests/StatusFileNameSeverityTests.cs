@@ -41,6 +41,7 @@ public sealed class StatusFileNameSeverityTests
         using var fixture = new ShellFixture();
         var record = new RecoveryRecord(Guid.NewGuid(), Path.Combine(fixture.Docs, "error-log.md"), "error-log.md", 4,
             DateTime.UtcNow, null, TextFileFormat.NewFileDefault, "Recovered text");
+        await fixture.Shell.RecoveryStore.WriteCheckpointAsync(record);
 
         await fixture.Shell.RestoreRecoveryAsync(record);
 

@@ -1,9 +1,9 @@
-using System.Reflection;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Layout;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -28,9 +28,9 @@ public sealed class AboutWindow : Window
 
     public AboutWindow()
     {
-        DialogParts.Setup(this, "About Tern", 560, 560, DialogGuidance.About);
-        MinHeight = 360;
-        var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0] ?? "1.0.6";
+        DialogParts.Setup(this, "About Tern", 560, 560, DialogGuidance.About, sizeFamily: DialogSizeFamily.About);
+        MinHeight = GuideParts.Scaled(400);
+        var version = ProductVersion.Current;
         var close = new Button { Content = "Close", IsDefault = true, IsCancel = true };
         close.Classes.Add("accent");
         AutomationProperties.SetName(close, "Close about");

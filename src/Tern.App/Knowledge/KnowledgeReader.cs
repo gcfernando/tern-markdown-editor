@@ -1,10 +1,11 @@
+using Tern.App.AI;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace Tern.App.Knowledge;
 
 /// <summary>What AI read from the ticked notes, and the text the final answer or report is written from.</summary>
-public sealed record KnowledgeReadResult(string Material, int CharactersRead, int CharactersTotal, int Parts, int Notes, IReadOnlyList<string> NotRead);
+public sealed record KnowledgeReadResult(string Material, int CharactersRead, long CharactersTotal, int Parts, int Notes, IReadOnlyList<string> NotRead);
 
 public sealed record KnowledgeAnswerResult(KnowledgeRequest Request, KnowledgeAnswer Answer, string Coverage, bool ReadEverything);
 
@@ -16,8 +17,8 @@ public sealed partial class KnowledgeReader(string connectionName, int sendChara
     Func<string, CancellationToken, Task<string>> ask, Func<Exception, bool> rejectedForSize, IProgress<string>? progress = null,
     Func<AIRequest, CancellationToken, Task<string>>? askRequest = null)
 {
-    private const string TooMuch = "AI could not fit everything from your ticked notes into one answer. Untick some notes and try again. Your notes were not changed.";
-    private const int FitRounds = 4;
+    private static string TooMuch => AIConfig.Message("err.knowledgeReaderTooMuch");
+    private static int FitRounds => Tern.App.AI.AIConfig.Limit("knowledge.fitRounds");
     private int _limit = sendCharacters;
     private bool _reduced;
     private readonly Dictionary<string, IReadOnlyList<KnowledgeSourcePassages.Span>> _sourceMaterials = new(StringComparer.Ordinal);
@@ -42,13 +43,13 @@ public sealed partial class KnowledgeReader(string connectionName, int sendChara
         question.Length <= 120 && OneFactStart().IsMatch(question.Trim()) && !BroadWords().IsMatch(question) && !KnowledgeRanking.AsksForVersionRange(question);
 
     /// <summary>Applies the per-question total. Anything left out is named, with how much of it was not read.</summary>
-    public static (IReadOnlyList<(KnowledgeSource Source, string Text)> Read, IReadOnlyList<string> NotRead, int Total) Within(
+    public static (IReadOnlyList<(KnowledgeSource Source, string Text)> Read, IReadOnlyList<string> NotRead, long Total) Within(
         IReadOnlyList<(KnowledgeSource Source, string Text)> notes, int maximum = KnowledgeLimits.MaximumQuestionCharacters)
     {
         var read = new List<(KnowledgeSource, string)>(notes.Count);
         var notRead = new List<string>();
         var left = maximum;
-        var total = 0;
+        long total = 0;
         foreach (var (source, text) in notes)
         {
             total += text.Length;
@@ -85,6 +86,8 @@ public sealed partial class KnowledgeReader(string connectionName, int sendChara
             if (await TrySendAsync(whole.Prompt!, token).ConfigureAwait(true) is { } reply)
             {
                 var answer = conversation.ReadAnswer(reply, whole);
+                if (!KnowledgeRanking.AsksForVersionRange(request.Question))
+                    return Finish(whole, answer, notes.Count, notRead, characters, bestSections: false);
                 var checkedAnswer = await ReviewRangeAsync(conversation, whole, answer, string.Concat(KnowledgeReportBuilder.Blocks(within)), token).ConfigureAwait(true);
                 return Finish(checkedAnswer.Request, checkedAnswer.Answer, notes.Count, notRead, characters, bestSections: false);
             }
@@ -141,7 +144,7 @@ public sealed partial class KnowledgeReader(string connectionName, int sendChara
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or IOException or System.Text.Json.JsonException or TimeoutException)
         {
-            throw new InvalidOperationException("AI could not check this version-range answer. Your question is kept. Try again.");
+            throw new InvalidOperationException(AIConfig.Message("err.knowledgeReader.aiCouldNotCheckThisVersionRangeAnswerYourQuestion"));
         }
     }
 
@@ -271,7 +274,7 @@ public sealed partial class KnowledgeReader(string connectionName, int sendChara
         return (Coalesce(selected), parts);
     }
 
-    private static IReadOnlyList<KnowledgeSourcePassages.Span> Coalesce(IReadOnlyList<KnowledgeSourcePassages.Span> selected)
+    private static List<KnowledgeSourcePassages.Span> Coalesce(IReadOnlyList<KnowledgeSourcePassages.Span> selected)
     {
         var result = new List<KnowledgeSourcePassages.Span>();
         foreach (var span in selected)

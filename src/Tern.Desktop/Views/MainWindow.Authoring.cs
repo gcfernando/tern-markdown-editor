@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Tern.App.Commands;
+using Tern.Desktop.Themes;
 
 namespace Tern.Desktop.Views;
 
@@ -54,11 +55,11 @@ public partial class MainWindow
     {
         if (AuthoringToolbar is null) return;
         var width = AuthoringToolbar.Bounds.Width;
-        ReadingNavActions.IsVisible = PreviewHost.Bounds.Width >= 500 * _shell.Settings.UiScale;
+        ReadingNavActions.IsVisible = PreviewHost.Bounds.Width >= 500 * _shell.Settings.UiScale * DensityMetrics.BreakpointFactor;
         ReadingFlyoutNav.IsVisible = !ReadingNavActions.IsVisible;
-        ReadingPaneLabel.IsVisible = !_shortScreen && PreviewHost.Bounds.Width >= 700 * _shell.Settings.UiScale;
-        AuthoringExtras.IsVisible = !_shortScreen && width >= 700 * _shell.Settings.UiScale;
-        HeadingAction.IsVisible = width >= 360 * _shell.Settings.UiScale;
+        ReadingPaneLabel.IsVisible = !_shortScreen && PreviewHost.Bounds.Width >= 700 * _shell.Settings.UiScale * DensityMetrics.BreakpointFactor;
+        AuthoringExtras.IsVisible = !_shortScreen && width >= 700 * _shell.Settings.UiScale * DensityMetrics.BreakpointFactor;
+        HeadingAction.IsVisible = width >= 360 * _shell.Settings.UiScale * DensityMetrics.BreakpointFactor;
         var context = CurrentCommandContext();
         foreach (var control in _formatControls)
         {
@@ -84,7 +85,7 @@ public partial class MainWindow
         TableActions.IsVisible = CurrentTable() is not null;
         if (HasValidAuthoringSelection() && !Editor.SelectedText.Contains('\n'))
         {
-            var heading = _shown.Analysis?.Headings.FirstOrDefault(h => h.Line == Editor.TextArea.Caret.Line);
+            var heading = CurrentDocumentAnalysis(_shown)?.Headings.FirstOrDefault(h => h.Line == Editor.TextArea.Caret.Line);
             if (heading is not null) HeadingAction.Content = "Heading " + heading.Level;
         }
     }
@@ -96,36 +97,37 @@ public partial class MainWindow
         if (selected.Length > marker.Length * 2 && selected.StartsWith(marker, StringComparison.Ordinal) && selected.EndsWith(marker, StringComparison.Ordinal)) return true;
         var start = Editor.SelectionStart;
         var end = start + Editor.SelectionLength;
-        var text = _shown.CurrentText;
-        return start >= marker.Length && end + marker.Length <= text.Length
-            && text.AsSpan(start - marker.Length, marker.Length).SequenceEqual(marker)
-            && text.AsSpan(end, marker.Length).SequenceEqual(marker);
+        var document = Editor.Document;
+        return start >= marker.Length && end + marker.Length <= document.TextLength
+            && document.GetText(start - marker.Length, marker.Length) == marker
+            && document.GetText(end, marker.Length) == marker;
     }
 
     [System.Diagnostics.CodeAnalysis.MemberNotNullWhen(true, nameof(_shown))]
-    private bool HasValidAuthoringSelection() => _shown is not null && Editor.Document is { } document
+    private bool HasValidAuthoringSelection() => _shown is { IsContentPending: false } && Editor.Document is { } document
         && Editor.SelectionStart >= 0 && Editor.SelectionLength >= 0
         && Editor.SelectionStart <= document.TextLength - Editor.SelectionLength
-        && document.TextLength == _shown.CurrentText.Length;
+        && document.TextLength == _shown.Session.Buffer.Length;
 
     private void UpdateCurrentSection(int? readingLine = null)
     {
         if (OutlineCurrent is null) return;
         var line = readingLine ?? (_shell.ViewMode == Tern.App.Settings.ViewMode.Reading ? Preview.TopSourceLine : Editor.TextArea.Caret.Line);
-        var section = _shown?.Analysis?.Headings.LastOrDefault(h => h.Line <= line);
-        OutlineCurrent.Text = section is null ? "Beginning of document" : "Current section · " + section.Text;
+        var section = _shown is { } tab ? CurrentDocumentAnalysis(tab)?.Headings.LastOrDefault(h => h.Line <= line) : null;
+        OutlineCurrent.Text = _shown is { } shown && CurrentDocumentAnalysis(shown) is null ? "Outline unavailable"
+            : section is null ? "Beginning of document" : "Current section · " + section.Text;
     }
 
-    private void OnSyncScrollingClick(object? sender, RoutedEventArgs e)
+    private async void OnSyncScrollingClick(object? sender, RoutedEventArgs e)
     {
         _shell.Settings.SyncScroll = SyncScrollingCheck.IsChecked == true;
-        _shell.SaveSettings();
+        await _shell.SaveSettingsAsync();
     }
 
-    private void OnReadingWidthClick(object? sender, RoutedEventArgs e)
+    private async void OnReadingWidthClick(object? sender, RoutedEventArgs e)
     {
         _shell.Settings.PreviewFullWidth = FullReadingWidthCheck.IsChecked == true;
         Preview.UseFullWidth = _shell.Settings.PreviewFullWidth;
-        _shell.SaveSettings();
+        await _shell.SaveSettingsAsync();
     }
 }

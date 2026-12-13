@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Tern.Desktop.Services;
 using Tern.Workspaces;
 
 namespace Tern.Desktop.Views;
@@ -41,7 +42,7 @@ public sealed class CreateItemWindow : Window
         _destinations = destinations ?? [];
         _validateParent = validateParent;
         var noun = kind switch { CreateItemKind.File => "file", CreateItemKind.Folder => "folder", _ => "workspace" };
-        DialogParts.Setup(this, "New " + noun, 620, 500, DialogGuidance.Create);
+        DialogParts.Setup(this, "New " + noun, 620, 500, DialogGuidance.Create, fitContentOnFirstOpen: true, sizeFamily: DialogSizeFamily.CreateItem);
         Closed += (_, _) => _closed = true;
         Closing += (_, e) => { if (_submitting) e.Cancel = true; };
         _parent = new TextBox { Text = initialParent, IsReadOnly = !outside };
@@ -103,7 +104,7 @@ public sealed class CreateItemWindow : Window
         var fields = GuideParts.Vertical(
             new TextBlock { Text = "Parent folder", FontWeight = FontWeight.SemiBold }, location,
             new TextBlock { Text = kind == CreateItemKind.File ? "File name" : kind == CreateItemKind.Folder ? "Folder name" : "Workspace name", FontWeight = FontWeight.SemiBold }, _name,
-            _preview);
+            _error, _preview);
         if (destinations is { Count: > 0 })
         {
             var destination = new ComboBox { ItemsSource = destinations, HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -126,10 +127,8 @@ public sealed class CreateItemWindow : Window
             fields.Children.Add(new TextBlock { Text = "Creates a new directory with workspace metadata. Existing directories are kept unchanged.", TextWrapping = TextWrapping.Wrap });
         var scroll = new ScrollViewer { Content = fields, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         var actions = GuideParts.Actions(_create, cancel);
-        var footer = GuideParts.Vertical(_error, actions);
-        var frame = new Grid { Margin = new Thickness(20), RowDefinitions = new RowDefinitions("*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding(), Children = { scroll, footer } };
-        Grid.SetRow(footer, 1); Content = frame;
-        frame.SizeChanged += (_, _) => MinHeight = Math.Min(MaxHeight, footer.DesiredSize.Height + 120);
+        var frame = new Grid { Margin = new Thickness(20), RowDefinitions = new RowDefinitions("*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding(), Children = { scroll, actions } };
+        Grid.SetRow(actions, 1); Content = frame;
         _parent.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) Refresh(); };
         _name.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) Refresh(); };
         Opened += (_, _) => { _name.Focus(); _name.SelectAll(); };
@@ -170,7 +169,6 @@ public sealed class CreateItemWindow : Window
         _error.IsVisible = problem is not null;
         if (IsVisible)
         {
-            DialogParts.FitContentHeight(this, 440);
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 if (IsVisible && _name.IsKeyboardFocusWithin) _name.BringIntoView();
@@ -182,6 +180,6 @@ public sealed class CreateItemWindow : Window
     private void ShowError(string message)
     {
         _error.Text = message; _error.IsVisible = true;
-        if (IsVisible) DialogParts.FitContentHeight(this, 440);
+        if (IsVisible) Avalonia.Threading.Dispatcher.UIThread.Post(() => { if (IsVisible) _error.BringIntoView(); }, Avalonia.Threading.DispatcherPriority.Loaded);
     }
 }

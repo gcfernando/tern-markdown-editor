@@ -34,14 +34,22 @@ internal static partial class MessageTones
     {
         var value = text.Trim();
         if (value.EndsWith('…') || value.EndsWith("...", StringComparison.Ordinal)) return MessageTone.Info;
-        // A file called failed-report.pdf says nothing about whether this step worked.
-        value = FileNames().Replace(value, "file");
-        if (WaitWords().IsMatch(value)) return MessageTone.Warning;
-        if (NoProblemWords().IsMatch(value)) return MessageTone.Success;
-        if (ErrorWords().IsMatch(value)) return MessageTone.Error;
-        if (WarningWords().IsMatch(value)) return MessageTone.Warning;
-        if (NothingDoneWords().IsMatch(value)) return MessageTone.Info;
-        return SuccessWords().IsMatch(value) ? MessageTone.Success : MessageTone.Info;
+        try
+        {
+            // A file called failed-report.pdf says nothing about whether this step worked.
+            value = FileNames().Replace(value, "file");
+            if (WaitWords().IsMatch(value)) return MessageTone.Warning;
+            if (NoProblemWords().IsMatch(value)) return MessageTone.Success;
+            if (ErrorWords().IsMatch(value)) return MessageTone.Error;
+            if (WarningWords().IsMatch(value)) return MessageTone.Warning;
+            if (NothingDoneWords().IsMatch(value)) return MessageTone.Info;
+            return SuccessWords().IsMatch(value) ? MessageTone.Success : MessageTone.Info;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Preserve the status text and keep the window usable when styling exceeds its budget.
+            return MessageTone.Info;
+        }
     }
 
     /// <summary>Keeps a status label's color matched to the meaning of its text.</summary>

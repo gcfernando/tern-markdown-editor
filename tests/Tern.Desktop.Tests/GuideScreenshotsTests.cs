@@ -1,4 +1,4 @@
-using Avalonia.Automation;
+﻿using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -49,29 +49,14 @@ public class GuideScreenshotsTests
             if (window is AIConnectionsWindow)
             {
                 var next = window.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Next step");
-                next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                var model = window.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "Model name");
+                next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var model = window.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "Smart model");
                 var key = window.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "API key (saved only when you choose Save connection)");
-                model.Text = "synthetic-model"; key.Text = "synthetic-key";
-                next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                model.Text = "synthetic-model"; key.Text = "synthetic-key"; ((AIConnectionsWindow)window).AssumeConnectedForTests();
+                for (var hop = 0; hop < 3; hop++) next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 model.Text = ""; key.Text = "";
                 window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
-                window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try your own message (optional)")).IsExpanded = true;
-                window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
-                var send = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send request"));
-                Assert.False(send.IsEnabled);
-                var consent = window.GetVisualDescendants().OfType<CheckBox>().Single(c => AutomationProperties.GetName(c) == AIConnectionsWindow.TestConsentText);
-                consent.IsChecked = true;
-                Assert.False(send.IsEnabled); // Empty required settings cannot be bypassed by consent.
-                var message = window.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "Exact message to send");
-                message.Text = "New text requires fresh review";
-                // Exercise Send before deferred TextChanged notifications are processed.
-                send.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                var status = window.GetVisualDescendants().OfType<TextBlock>().Single(t => AutomationProperties.GetName(t) == "AI connection status");
-                Assert.DoesNotContain("Waiting for the service", status.Text, StringComparison.Ordinal);
-                Dispatcher.UIThread.RunJobs();
-                Assert.False(consent.IsChecked);
-                Assert.False(send.IsEnabled);
+                Assert.False(window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Save connection")).IsEnabled);
             }
             window.Close();
         }

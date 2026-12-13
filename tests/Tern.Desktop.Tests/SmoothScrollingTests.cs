@@ -16,6 +16,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class SmoothScrollingTests
 {
+    private static readonly System.Text.Json.JsonSerializerOptions IndentedReportJson = new() { WriteIndented = true };
+
     [AvaloniaFact]
     public async Task Coarse_wheel_moves_through_intermediate_offsets_and_settles_without_editing()
     {
@@ -406,7 +408,7 @@ public sealed class SmoothScrollingTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "Tern.slnx"))) root = root.Parent;
         Assert.NotNull(root);
         var folder = Tern.Tests.Shared.TestOutput.Folder("screenshots", "reported-scrolling", "motion");
-        Directory.CreateDirectory(folder); File.WriteAllText(Path.Combine(folder, name), System.Text.Json.JsonSerializer.Serialize(trace, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        Directory.CreateDirectory(folder); File.WriteAllText(Path.Combine(folder, name), System.Text.Json.JsonSerializer.Serialize(trace, IndentedReportJson));
     }
     private sealed class MotionScope : IDisposable
     {

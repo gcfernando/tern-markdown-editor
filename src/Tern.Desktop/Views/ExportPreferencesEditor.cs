@@ -110,7 +110,7 @@ internal static class ExportPreferencesEditor
             folderStatus, GuideParts.ButtonRow(forget));
     }
 
-    private static Control Field(string label, Control editor) =>
+    private static StackPanel Field(string label, Control editor) =>
         GuideParts.Vertical(new TextBlock { Text = label, TextWrapping = Avalonia.Media.TextWrapping.Wrap }, editor);
 
     private static CheckBox Check(string title, string name, bool value, Action<bool> changed)

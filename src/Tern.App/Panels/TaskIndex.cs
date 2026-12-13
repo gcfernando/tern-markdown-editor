@@ -23,7 +23,12 @@ public static class TaskIndex
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var text = openBuffers is not null && openBuffers.TryGetValue(file.FullPath, out var buffered)
+            string? buffered = null;
+            var hasBuffer = openBuffers?.TryGetValue(file.FullPath, out buffered) == true;
+            using var reservation = await WorkspaceAnalysisBudget.AcquireAsync(
+                WorkspaceAnalysisBudget.EstimatedBytes(hasBuffer ? (long)buffered!.Length * sizeof(char) : file.Length),
+                cancellationToken).ConfigureAwait(false);
+            var text = hasBuffer
                 ? buffered
                 : await disk.ReadTextAsync(file.FullPath, cancellationToken).ConfigureAwait(false);
             if (text is null)
@@ -31,10 +36,11 @@ public static class TaskIndex
                 continue;
             }
 
-            var analysis = MarkdownAnalyzer.Analyze(text, profile);
+            var analysis = MarkdownAnalyzer.Analyze(text, profile, cancellationToken);
             var tags = FrontMatterReader.Read(analysis.FrontMatter?.Yaml).Tags;
             foreach (var task in analysis.Tasks)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 entries.Add(new TaskEntry(file.FullPath, file.RelativePath, task.Line, task.Checked, task.Text) { Tags = tags });
             }
         }

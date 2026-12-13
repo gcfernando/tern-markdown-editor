@@ -89,6 +89,22 @@ public sealed class StatusNotificationTests
     }
 
     [Fact]
+    public async Task Replacing_an_expiring_message_preserves_the_new_messages_full_display_time()
+    {
+        using var f = new ShellFixture();
+        const string first = "Saved";
+        const string next = "Saved a different note";
+        f.Shell.SetStatus(first, StatusSeverity.Success);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        f.Shell.SetStatus(next, StatusSeverity.Success);
+        await Task.Delay(ShellViewModel.MinimumDisplayTime(first) + TimeSpan.FromMilliseconds(250));
+        Assert.Equal(next, f.Shell.StatusMessage);
+        await Task.Delay(ShellViewModel.MinimumDisplayTime(next) - ShellViewModel.MinimumDisplayTime(first)
+            + TimeSpan.FromMilliseconds(1000));
+        Assert.Equal("Ready", f.Shell.StatusMessage);
+    }
+
+    [Fact]
     public async Task Status_posted_from_a_background_thread_without_host_dispatcher_is_recorded()
     {
         using var f = new ShellFixture();
@@ -116,12 +132,12 @@ public sealed class StatusNotificationTests
     }
 
     [Fact]
-    public void Banner_posted_from_a_background_thread_goes_through_the_dispatcher()
+    public async Task Banner_posted_from_a_background_thread_goes_through_the_dispatcher()
     {
         using var f = new ShellFixture();
         var dispatcher = new QueueDispatcher();
         f.Shell.UiDispatcher = dispatcher;
-        Task.Run(() => f.Shell.ShowBanner("Background problem", StatusSeverity.Warning)).Wait();
+        await Task.Run(() => f.Shell.ShowBanner("Background problem", StatusSeverity.Warning));
         Assert.Null(f.Shell.Banner);
         dispatcher.Drain();
         Assert.Equal("Background problem", f.Shell.Banner?.Text);

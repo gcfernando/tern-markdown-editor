@@ -11,16 +11,11 @@ trim_trailing_whitespace = true
 indent_size = 2
 
 [*.cs]
-# Suppress analyzer warnings across the solution, including IDE extensions.
-dotnet_analyzer_diagnostic.severity = none
-dotnet_analyzer_diagnostic.category-roslynator.severity = none
-csharp_style_namespace_declarations = file_scoped:none
-dotnet_diagnostic.CA1822.severity = suggestion
-dotnet_diagnostic.CA1859.severity = suggestion
-dotnet_diagnostic.CA1861.severity = suggestion
+csharp_style_namespace_declarations = file_scoped:suggestion
+
+[tests/**/*.cs]
+# Test names deliberately use underscores to describe scenarios.
 dotnet_diagnostic.CA1707.severity = none
-dotnet_diagnostic.CA1062.severity = none
-dotnet_diagnostic.IDE0005.severity = suggestion
 
 # Shared documentation and repository metadata conventions.
 [*.md]

@@ -1,4 +1,4 @@
-using Avalonia.Automation;
+﻿using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
@@ -12,8 +12,35 @@ namespace Tern.Desktop.Tests;
 
 public sealed class UnifiedWorkspaceConnectionTests
 {
+    [AvaloniaTheory]
+    [InlineData(null)]
+    [InlineData("removed-connection")]
+    public void Discovery_waits_for_a_selected_MCP_server_when_the_preference_is_missing(string? preference)
+    {
+        using var f = new DesktopFixture();
+        var servers = Enumerable.Range(0, 3).Select(_ => new WorkspaceConnection(Guid.NewGuid().ToString("N"),
+            "Server", ConnectionKinds.Mcp, "", "https://service.test/mcp")).ToArray();
+        var requested = new List<string>();
+        var window = new MCPConnectWindow(new(f.Window.AIWorkspace, servers, preference, "Note", 1, false, false, false,
+            (_, _, _) => false, (id, _) =>
+            {
+                requested.Add(id);
+                return Task.FromResult<(IReadOnlyList<MCPTool>, int)>(([], 0));
+            }));
+        window.Show(f.Window);
+        try
+        {
+            var selector = window.GetVisualDescendants().OfType<ComboBox>().Single(c => AutomationProperties.GetName(c) == "MCP connection");
+            Assert.Null(selector.SelectedItem);
+            Assert.Empty(requested);
+            selector.SelectedItem = servers[1];
+            Assert.Equal(servers[1].Id, Assert.Single(requested));
+        }
+        finally { window.Close(); }
+    }
+
     [Fact]
-    public async Task Recent_Copilot_check_is_reused_but_credential_changes_require_a_new_probe()
+    public async Task Copilot_writing_sends_no_validation_probe_even_after_credentials_change()
     {
         using var folder = new Folder();
         var vault = new Vault();
@@ -32,11 +59,11 @@ public sealed class UnifiedWorkspaceConnectionTests
         service.Reload();
         await service.SendWritingAsync(profile.Id, "Rewrite this", () => true, TestContext.Current.CancellationToken);
         await service.SendWritingAsync(profile.Id, "Summarize this", () => true, TestContext.Current.CancellationToken);
-        Assert.Equal(1, probes);
+        Assert.Equal(0, probes);
         Assert.Equal(2, generations);
         store.Save(profile, "second-token");
         await service.SendWritingAsync(profile.Id, "Explain this", () => true, TestContext.Current.CancellationToken);
-        Assert.Equal(2, probes);
+        Assert.Equal(0, probes);
         Assert.Equal(3, generations);
     }
 
@@ -51,6 +78,7 @@ public sealed class UnifiedWorkspaceConnectionTests
         integrations.Save(copilot, "copilot-token"); integrations.Save(mcp, "mcp-token");
         var workspace = new AIWorkspaceService(folder.Path, vault); workspace.Reload();
         Assert.Equal(3, workspace.Connections.Count); Assert.Single(workspace.Profiles);
+        Assert.Null(workspace.SelectedConnection);
         workspace.Select(copilot.Id);
         var reopened = new AIWorkspaceService(folder.Path, vault); reopened.Reload();
         Assert.Equal(copilot.Id, reopened.SelectedId); Assert.True(reopened.SelectedConnection!.CanWrite);
@@ -63,7 +91,7 @@ public sealed class UnifiedWorkspaceConnectionTests
     }
 
     [Fact]
-    public async Task Copilot_writing_probes_then_sends_exact_request_using_saved_credentials()
+    public async Task Copilot_writing_sends_only_the_exact_request_using_saved_credentials()
     {
         using var folder = new Folder(); var vault = new Vault(); var profile = Profile(folder, "copilot");
         File.WriteAllText(profile.Destination, "synthetic"); new IntegrationProfileStore(folder.Path, vault).Save(profile, "private-token");
@@ -73,13 +101,13 @@ public sealed class UnifiedWorkspaceConnectionTests
             Assert.Equal("private-token", start.Environment["COPILOT_GITHUB_TOKEN"]);
             Assert.DoesNotContain(start.ArgumentList, a => a.StartsWith("--prompt", StringComparison.Ordinal));
             prompts.Add(input);
-            return Task.FromResult(new CopilotProcessResult(0, prompts.Count == 1 ? "OK" : "# Updated"));
+            return Task.FromResult(new CopilotProcessResult(0, "# Updated"));
         }));
         workspace.Reload();
         var request = AIWorkspaceService.WritingRequest("Improve it", "# Original");
         Assert.Null(workspace.WritingValidationError(profile.Id, request));
         Assert.Equal("# Updated", await workspace.SendWritingAsync(profile.Id, request, () => true, TestContext.Current.CancellationToken));
-        Assert.Equal([AIRequest.ConnectionTest(AIConnectionClient.ValidationMessage).Text, request.Text], prompts);
+        Assert.Equal([request.Text], prompts);
     }
 
     [Fact]
@@ -97,19 +125,20 @@ public sealed class UnifiedWorkspaceConnectionTests
     }
 
     [Fact]
-    public async Task Changed_target_after_Copilot_probe_never_sends_document_and_MCP_never_generates()
+    public async Task Stale_target_never_sends_document_and_MCP_never_generates()
     {
         using var folder = new Folder(); var vault = new Vault(); var copilot = Profile(folder, "copilot"); var mcp = Profile(folder, "mcp");
         File.WriteAllText(copilot.Destination, "synthetic"); var store = new IntegrationProfileStore(folder.Path, vault);
         store.Save(copilot, "token"); store.Save(mcp, ""); var targetCurrent = true; var calls = 0;
         var workspace = new AIWorkspaceService(folder.Path, vault, createCopilotClient: () => new CopilotTextClient((_, _) =>
-        { calls++; targetCurrent = false; return Task.FromResult(new CopilotProcessResult(0, "OK")); }));
+        { calls++; return Task.FromResult(new CopilotProcessResult(0, "OK")); }));
         workspace.Reload();
+        targetCurrent = false;
         await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.SendWritingAsync(copilot.Id, "document", () => targetCurrent, TestContext.Current.CancellationToken));
-        Assert.Equal(1, calls);
+        Assert.Equal(0, calls);
         Assert.Contains("tool server", workspace.WritingValidationError(mcp.Id, "document"));
         await Assert.ThrowsAsync<InvalidOperationException>(() => workspace.SendAsync(mcp.Id, "document", TestContext.Current.CancellationToken));
-        Assert.Equal(1, calls);
+        Assert.Equal(0, calls);
     }
 
     [AvaloniaFact]
@@ -121,12 +150,13 @@ public sealed class UnifiedWorkspaceConnectionTests
         {
             new IntegrationProfileStore(directory, vault).Save(profile, "token");
             return new AIWorkspaceService(directory, vault, createCopilotClient: () => new CopilotTextClient((_, _) =>
-            { calls++; return Task.FromResult(new CopilotProcessResult(0, calls == 1 ? "OK" : "# Better draft")); }));
+            { calls++; return Task.FromResult(new CopilotProcessResult(0, "# Better draft")); }));
         });
+        f.Window.AIWorkspace.Select(profile.Id);
         var note = f.Shell.NewDocument("# Original"); f.Window.ShowAIWritingPrompt();
         f.Window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
-        var panel = Assert.Single(f.Window.OverlayLayer.Children.OfType<AIPromptPanel>());
-        panel.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "AI writing question").Text = "Improve";
+        var panel = f.Window.WritingPanel!;
+        panel.GetVisualDescendants().OfType<ProseBox>().Single(t => AutomationProperties.GetName(t) == "AI writing question").Text = "Improve";
         panel.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Generate AI suggestion")
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         for (var i = 0; i < 150 && !f.Window.OverlayLayer.Children.OfType<AIEditReview>().Any(); i++)
@@ -135,7 +165,7 @@ public sealed class UnifiedWorkspaceConnectionTests
         Assert.Equal("# Original", note.CurrentText);
         review.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Apply changes"))
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert.False(f.Window.IsOverlayOpen); Assert.Equal("# Better draft", note.CurrentText); Assert.Equal(2, calls);
+        Assert.False(f.Window.IsOverlayOpen); Assert.Equal("# Better draft", note.CurrentText); Assert.Equal(1, calls);
         await f.Window.RunCommandAsync(Tern.App.Commands.CommandIds.Undo); Assert.Equal("# Original", note.CurrentText);
     }
 
@@ -146,24 +176,19 @@ public sealed class UnifiedWorkspaceConnectionTests
         var store = new IntegrationProfileStore(f.Shell.Paths.SettingsDirectory, vault);
         var profile = new IntegrationProfile(Guid.NewGuid().ToString("N"), "mcp", "Research tools", "https://tools.example/mcp");
         store.Save(profile, ""); Dispatcher.UIThread.RunJobs();
-        Assert.True(f.Window.AIBar.IsVisible);
-        Assert.Equal(profile.Id, Assert.IsType<WorkspaceConnection>(f.Window.AIConnectionPicker.SelectedItem).Id);
-        Assert.Equal("Open MCP tools", f.Window.AIConnectionAction.Content);
+        Assert.Null(f.Window.AIWorkspace.SelectedConnection);
+        f.Window.AIWorkspace.Select(profile.Id);
+        Assert.Equal(profile.Id, f.Window.AIWorkspace.SelectedConnection?.Id);
         store.Save(profile with { Name = "Renamed tools" }, ""); Dispatcher.UIThread.RunJobs();
-        Assert.Equal("Renamed tools", Assert.IsType<WorkspaceConnection>(f.Window.AIConnectionPicker.SelectedItem).Name);
+        Assert.Equal("Renamed tools", f.Window.AIWorkspace.SelectedConnection?.Name);
         f.Shell.NewDocument("Text for writing");
         f.Window.ShowAIWritingPrompt();
         f.Window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
-        var writing = Assert.Single(f.Window.OverlayLayer.Children.OfType<AIPromptPanel>());
+        var writing = f.Window.WritingPanel!;
         Assert.Contains(writing.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Set up connection"));
-        Assert.Empty(f.Window.OwnedWindows);
-        f.Window.HideOverlay();
-        f.Window.AIConnectionAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
-        var tools = Assert.Single(f.Window.OwnedWindows.OfType<MCPConnectionsWindow>());
-        Assert.Equal(profile.Destination, tools.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == "MCP server endpoint").Text);
-        tools.Close();
-        store.Remove(profile.Id); Dispatcher.UIThread.RunJobs(); Assert.Null(f.Window.AIConnectionPicker.SelectedItem);
-        Assert.Contains("set up", f.Window.FindControl<Button>("AIEntryButton")!.Content!.ToString());
+        Assert.DoesNotContain(f.Window.OwnedWindows, w => w is not WriteWithAIWindow);
+        ((Window)TopLevel.GetTopLevel(writing)!).Close();
+        store.Remove(profile.Id); Dispatcher.UIThread.RunJobs(); Assert.Null(f.Window.AIWorkspace.SelectedConnection);
     }
 
     private static IntegrationProfile Profile(Folder folder, string kind) => new(Guid.NewGuid().ToString("N"), kind, kind,

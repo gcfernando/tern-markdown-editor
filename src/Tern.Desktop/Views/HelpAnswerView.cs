@@ -16,7 +16,7 @@ internal sealed class HelpAnswerView : Decorator
     }
     public HelpAnswerView() { Child = Preview; IsVisible = false; }
 
-    internal async Task<bool> ShowAsync(string markdown, CancellationToken token, Func<bool> current)
+    internal async Task<bool> ShowAsync(string markdown, Func<bool> current, CancellationToken token)
     {
         var version = ++_version;
         var document = await Task.Run(() => PreviewBuilder.Build(markdown, new PreviewOptions

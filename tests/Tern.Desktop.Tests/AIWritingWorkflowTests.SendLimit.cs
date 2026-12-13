@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -6,7 +6,6 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Tern.App.Commands;
 using Tern.App;
-using Tern.App.Knowledge;
 using Tern.Desktop.Services;
 using Tern.Desktop.Views;
 
@@ -76,17 +75,46 @@ public sealed partial class AIWritingWorkflowTests
         public void Report(string value) => report(value);
     }
 
+    [Fact]
+    public async Task Oversized_writing_text_is_split_in_order_without_losing_content_or_model_list_calls()
+    {
+        using var folder = new ReviewFolder();
+        var sent = new List<string>();
+        var lists = 0;
+        new AIProfileStore(folder.Path).Save([new(SecondId, "Server B", "chat-completions", ChatEndpoint, "model-two", DiscoveryEndpoint: ModelsEndpoint, SendCharacters: 20_000)]);
+        var service = new AIWorkspaceService(folder.Path, new CountingVault(), () => new AIConnectionClient(new Handler(async (request, token) =>
+        {
+            if (request.Method == HttpMethod.Get) { lists++; return Models(); }
+            var body = await request.Content!.ReadAsStringAsync(token);
+            lock (sent) sent.Add(SentText(body));
+            using var json = JsonDocument.Parse(body);
+            var user = json.RootElement.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString()!;
+            var document = JsonElement.Parse(user[(user.IndexOf('{'))..]).GetProperty("document").GetString()!;
+            return Reply(document);
+        })));
+        service.Reload();
+        var text = string.Concat(Enumerable.Range(0, 400).Select(i => $"Line {i} " + new string('w', 480) + "\n\n"));
+
+        var result = await service.SendLargeWritingAsync(SecondId, "Fix", text, false, false, () => true, TestContext.Current.CancellationToken);
+
+        Assert.Equal(text, result);
+        Assert.True(sent.Count > 1);
+        Assert.All(sent, part => Assert.True(part.Length <= 20_000));
+        Assert.Equal(0, lists);
+    }
+
     [AvaloniaFact]
     public async Task Copilot_writing_keeps_note_email_addresses_and_still_blocks_instruction_mentions()
     {
         var sent = new List<string>();
         using var f = new DesktopFixture(directory => TwoCopilotLimits(directory, sent,
             _ => "Contact qa＠example.test. Improved.").Service);
+        f.Window.AIWorkspace.Select(FirstId);
         var note = f.Shell.NewDocument("Contact qa@example.test.");
         Pump(f.Window);
         f.Window.ShowAIWritingPrompt(); Pump(f.Window);
-        var panel = Assert.Single(f.Window.OverlayLayer.Children.OfType<AIPromptPanel>());
-        var instruction = Find<TextBox>(panel, "AI writing question");
+        var panel = f.Window.WritingPanel!;
+        var instruction = Find<ProseBox>(panel, "AI writing question");
         var send = Find<Button>(panel, "Generate AI suggestion");
         instruction.Text = "Ask @someone"; Pump(f.Window);
         Assert.False(send.IsEnabled);
@@ -96,7 +124,7 @@ public sealed partial class AIWritingWorkflowTests
         Assert.True(send.IsEnabled);
         Click(send);
         var review = await WaitForReview(f);
-        var message = Assert.Single(sent.Where(text => text != ValidationText));
+        var message = Assert.Single(sent, text => text != ValidationText);
         Assert.DoesNotContain('@', message);
         Assert.Contains("qa＠example.test", message);
         Click(ButtonNamed(review, "Apply changes"));
@@ -127,22 +155,32 @@ public sealed partial class AIWritingWorkflowTests
             lowerLimit = () => store.Save(store.Load().Select(profile => profile.Id == SecondId ? profile with { SendCharacters = 50_000 } : profile).ToArray());
         }
         var changed = false;
+        var contacting = false;
+        void ChangeLimit()
+        {
+            lowerLimit();
+            changed = true;
+        }
         var progress = new SendLimitProgress(phase =>
         {
-            if (phase.StartsWith(finalCallback ? "Contacting" : "Validating", StringComparison.Ordinal))
+            if (phase.StartsWith("Contacting", StringComparison.Ordinal))
             {
-                lowerLimit();
-                changed = true;
+                contacting = true;
+                if (!finalCallback) ChangeLimit();
             }
         });
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.SendWritingAsync(SecondId,
-            new string('x', 60_000), () => true, TestContext.Current.CancellationToken, progress));
+            new string('x', 60_000), () =>
+            {
+                if (contacting && finalCallback && !changed) ChangeLimit();
+                return true;
+            }, TestContext.Current.CancellationToken, progress));
 
         Assert.True(changed);
         Assert.Equal(AIWorkspaceService.TooMuchText(AIRequest.CurrentText(new string('x', 60_000)).CharacterCount, "Server B", 50_000), error.Message);
-        Assert.Empty(sent.Where(text => text != ValidationText));
-        Assert.Equal(copilot && finalCallback ? 1 : 0, sent.Count);
+        Assert.DoesNotContain(sent, text => text != ValidationText);
+        Assert.Empty(sent);
     }
 
     [Theory]
@@ -165,9 +203,9 @@ public sealed partial class AIWritingWorkflowTests
         Assert.Contains($"accepts {AIConnectionRules.FormatSendCharacters(limit)}", error.Message);
         Assert.Empty(sent);
         Assert.Equal("Answer", await Send(text));
-        Assert.Equal(AIRequest.CurrentText(text).Text, Assert.Single(sent.Where(message => message != ValidationText)));
+        Assert.Equal(AIRequest.CurrentText(text).Text, Assert.Single(sent, message => message != ValidationText));
         Assert.All(sent, message => Assert.InRange(message.Length, 1, limit));
-        Assert.Equal(writing ? 2 : 1, sent.Count);
+        Assert.Single(sent);
     }
 
     [Theory]
@@ -214,16 +252,12 @@ public sealed partial class AIWritingWorkflowTests
         var files = Directory.GetFiles(src, "*.cs", SearchOption.AllDirectories).Where(path => !Regex.IsMatch(path, @"[\\/](bin|obj)[\\/]")).ToArray();
         Assert.NotEmpty(files);
         var direct = new Regex(@"\b(?:client|_client|copilotClient)\.SendAsync\(|CreateCopilot\(\)\.SendAsync\(", RegexOptions.CultureInvariant);
-        var allowed = new[] { "AIWorkspaceService.cs", "AIConnectionClient.cs", "AIConnectionsWindow.cs", "CopilotConnectionWindow.cs" };
+        var allowed = new[] { "AIWorkspaceService.cs", "AIConnectionClient.cs", "CopilotConnectionWindow.cs" };
         var bypass = files.Where(path => !allowed.Contains(Path.GetFileName(path)) && direct.IsMatch(File.ReadAllText(path))).Select(Path.GetFileName).ToArray();
         Assert.Empty(bypass);
-        foreach (var window in new[] { "AIConnectionsWindow.cs", "CopilotConnectionWindow.cs" })
-            Assert.Contains("AIWorkspaceService.TooMuchText(", File.ReadAllText(Assert.Single(files, path => Path.GetFileName(path) == window)));
+        Assert.Contains("AIWorkspaceService.TooMuchText(", File.ReadAllText(Assert.Single(files, path => Path.GetFileName(path) == "CopilotConnectionWindow.cs")));
         var oldLimits = new Regex(@"MaximumMessageCharacters|MaximumPromptCharacters|KnowledgeContextLimit|KnowledgeSourceLimit|ContextCharacters|KnowledgeReportBuilder\.MaximumNoteCharacters|MaximumParts", RegexOptions.CultureInvariant);
         Assert.Empty(files.Where(path => oldLimits.IsMatch(File.ReadAllText(path))).Select(Path.GetFileName));
-        Assert.Equal(AIConnectionRules.DefaultSendCharacters, KnowledgeLimits.DefaultSendCharacters);
-        Assert.Equal(AIConnectionRules.MinimumSendCharacters, KnowledgeLimits.MinimumSendCharacters);
-        Assert.Equal(AIConnectionRules.MaximumSendCharacters, KnowledgeLimits.MaximumSendCharacters);
     }
 
     private static string ThisFile([CallerFilePath] string path = "") => path;
@@ -255,85 +289,6 @@ public sealed partial class AIWritingWorkflowTests
     }
 
     [AvaloniaTheory]
-    [InlineData(50_000)]
-    [InlineData(80_000)]
-    public async Task Explore_reads_and_shares_a_large_note_within_the_connection_value(int limit)
-    {
-        var sent = new List<string>();
-        const string answer = """{"answer":"- We launch on 14 April [1].","sources":[{"id":1,"reason":"Launch"}]}""";
-        static HttpResponseMessage LiteralFactSelectors(string text)
-        {
-            const string marker = "CURRENT TASK AND DATA\n";
-            var start = text.LastIndexOf(marker, StringComparison.Ordinal);
-            Assert.True(start >= 0);
-            using var data = JsonDocument.Parse(text[(start + marker.Length)..]);
-            var part = data.RootElement.GetProperty("sourcePart");
-            var sourceId = part.GetProperty("sourceId").GetInt32();
-            var selected = part.GetProperty("lines").EnumerateArray()
-                .Where(line => line.GetProperty("text").GetString()!.Contains("We decided the project launch is on 14 April.", StringComparison.Ordinal))
-                .Select(line => new { sourceId, startLine = line.GetProperty("line").GetInt32(), endLine = line.GetProperty("line").GetInt32() }).ToArray();
-            return Reply(JsonSerializer.Serialize(new { passages = selected }));
-        }
-        using var f = new DesktopFixture(directory => TwoLimits(directory,
-            text => HasPurpose(text, AIPurpose.ExtractFacts) || HasPurpose(text, AIPurpose.CombineFacts) ? LiteralFactSelectors(text)
-                : text.Contains("Answer only from evidence", StringComparison.Ordinal) ? Reply(answer)
-                : HasPurpose(text, AIPurpose.Report) ? Reply(ReportJson)
-                : HasPurpose(text, AIPurpose.ReportCheck) ? Reply("""{"unsupported":[]}""")
-                : HasPurpose(text, AIPurpose.Email) ? Reply("""{"subject":"Launch update","body":"We launch on 14 April."}""")
-                : Reply("""{"terms":[],"questions":[]}"""), sent));
-        f.Window.AIWorkspace.Select(limit == 50_000 ? FirstId : SecondId);
-        var body = string.Concat(Enumerable.Repeat("The project launch plan has one more useful detail here.\n", 2_200));
-        var path = await f.WriteAsync("notes/launch-plan.md", "# Launch plan\n\n" + body + "We decided the project launch is on 14 April.");
-        Assert.True(await f.Shell.PromoteFolderAsync(Path.GetDirectoryName(path)!));
-        f.Shell.Settings.KnowledgeAllowRemote = true;
-        f.Window.ShowKnowledgeAssistant();
-        var panel = Assert.Single(KnowledgePanels(f.Window));
-        Pump(f.Window);
-        Find<TextBox>(panel, "Your question").Text = "Summarize the project launch plan";
-        Click(Find<Button>(panel, "Find my notes"));
-        var send = Find<Button>(panel, "Get my answer");
-        var cancel = Find<Button>(panel, "Cancel");
-        await Until(() => send.IsEffectivelyVisible && !cancel.IsEnabled);
-        Assert.Contains(sent, text => text.Contains("List up to 8 single words", StringComparison.Ordinal));
-        Assert.Contains(sent, text => HasPurpose(text, AIPurpose.NoteSelection));
-        Assert.All(sent, text => Assert.InRange(text.Length, 1, limit));
-        sent.Clear();
-
-        Click(send);
-        await Until(() => Find<Button>(panel, "Share this answer").IsEffectivelyVisible && !cancel.IsEnabled);
-
-        Assert.All(sent, text => Assert.True(text.Length <= limit, $"A request of {text.Length} went over {limit}."));
-        Assert.True(sent.Count(text => HasPurpose(text, AIPurpose.ExtractFacts)) >= 2);
-        Assert.Contains(sent, text => text.Contains("14 April", StringComparison.Ordinal) && HasPurpose(text, AIPurpose.ExtractFacts));
-        Assert.Contains("AI read 100% of your 1 ticked note.", Find<TextBlock>(panel, "Explore status").Text);
-
-        var pdf = Path.Combine(f.AppData, "send-limit-report.pdf");
-        var preparedCalls = sent.Count;
-        var preparedReads = panel.NoteReadCount;
-        var preparedRenders = panel.ContentRenderCount;
-        panel.PickPdfPath = _ => Task.FromResult<string?>(pdf);
-        await PrepareReport(panel, "Save as PDF");
-        Find<CheckBox>(panel, "Report reviewed").IsChecked = true;
-        Click(Find<Button>(panel, "Finish report"));
-        await Until(() => File.Exists(pdf) && !cancel.IsEnabled);
-        string? email = null;
-        panel.CopyText = text => { email = text; return Task.CompletedTask; };
-        Find<RadioButton>(panel, "Copy for email").IsChecked = true;
-        Click(Find<Button>(panel, "Share this answer"));
-        await Until(() => Find<Button>(panel, "Finish report").IsVisible && !cancel.IsEnabled);
-        Find<CheckBox>(panel, "Report reviewed").IsChecked = true;
-        Click(Find<Button>(panel, "Finish report"));
-        await Until(() => email is not null && !cancel.IsEnabled);
-        Assert.Contains(sent, text => HasPurpose(text, AIPurpose.Report));
-        Assert.Contains(sent, text => HasPurpose(text, AIPurpose.ReportCheck));
-        Assert.DoesNotContain(sent, text => HasPurpose(text, AIPurpose.Email));
-        Assert.Equal(preparedCalls, sent.Count);
-        Assert.Equal(preparedReads, panel.NoteReadCount);
-        Assert.Equal(preparedRenders, panel.ContentRenderCount);
-        Assert.All(sent, text => Assert.InRange(text.Length, 1, limit));
-    }
-
-    [AvaloniaTheory]
     [InlineData(50_000, "Entire document")]
     [InlineData(80_000, "Entire document")]
     [InlineData(50_000, "Selected text")]
@@ -346,19 +301,23 @@ public sealed partial class AIWritingWorkflowTests
         using var f = new DesktopFixture(directory => TwoLimits(directory, sent: sent));
         f.Window.AIWorkspace.Select(limit == 50_000 ? FirstId : SecondId);
         var text = new string('é', limit - 4_000);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         var note = f.Shell.NewDocument(scope == "Instruction only" ? "Keep the note" : text);
         Pump(f.Window);
+        var editorReady = clock.Elapsed;
         if (scope == "Selected text") f.Window.Editor.Select(0, text.Length);
         f.Window.ShowAIWritingPrompt(preferredScope: scope); Pump(f.Window);
-        var panel = Assert.Single(f.Window.OverlayLayer.Children.OfType<AIPromptPanel>());
-        Find<TextBox>(panel, "AI writing question").Text = scope == "Instruction only" ? "Write " + text : "Improve";
+        var panel = f.Window.WritingPanel!;
+        Find<ProseBox>(panel, "AI writing question").Text = scope == "Instruction only" ? "Write " + text : "Improve";
         Pump(f.Window);
+        var promptReady = clock.Elapsed;
         var before = note.CurrentText;
         var send = Find<Button>(panel, "Generate AI suggestion");
         Assert.True(send.IsEnabled);
         Click(send);
         await WaitForReview(f);
-        Assert.Single(sent.Where(message => message != ValidationText));
+        TestContext.Current.TestOutputHelper?.WriteLine($"Editor: {editorReady.TotalMilliseconds:F1} ms; prompt: {(promptReady - editorReady).TotalMilliseconds:F1} ms; generation/review: {(clock.Elapsed - promptReady).TotalMilliseconds:F1} ms.");
+        Assert.Single(sent, message => message != ValidationText);
         Assert.All(sent, message => Assert.InRange(message.Length, 1, limit));
         Assert.Contains(sent, message => message.Contains(text, StringComparison.Ordinal));
         Assert.Equal(before, note.CurrentText);
@@ -377,6 +336,7 @@ public sealed partial class AIWritingWorkflowTests
         tutor.Connections.SelectedItem = selected;
         tutor.Question.Text = "How do I export a PDF? " + new string('é', limit - 4_000);
         Pump(f.Window);
+        await Until(() => tutor.SendButton.IsEnabled);
         Assert.True(tutor.SendButton.IsEnabled);
         Click(tutor.SendButton);
         await Until(() => sent.Count > 0 && tutor.SendButton.IsEnabled);
@@ -384,6 +344,7 @@ public sealed partial class AIWritingWorkflowTests
         var calls = sent.Count;
         tutor.Question.Text = "How do I export a PDF? " + new string('é', limit);
         Pump(f.Window);
+        await Until(() => ToolTip.GetTip(tutor.SendButton)?.ToString()?.Contains("too long", StringComparison.Ordinal) == true);
         Assert.False(tutor.SendButton.IsEnabled);
         Assert.Contains("too long", ToolTip.GetTip(tutor.SendButton)?.ToString());
         Assert.Equal(calls, sent.Count);

@@ -2,63 +2,127 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Tern.App.AI;
 
 namespace Tern.Desktop.Services;
 
 public sealed record MCPServerInfo(string Name, string Version, string ProtocolVersion, bool HasTools);
 public sealed record MCPTool(string Name, string Description, string InputSchema)
 {
+    /// <summary>True only when the server declares annotations.readOnlyHint = true (and not destructive). Missing means unknown, so false.</summary>
+    public bool ReadOnly { get; init; }
     public override string ToString() => Name;
 }
 
-/// <summary>Explicit MCP 2025-11-25 Streamable HTTP client. No automatic tool calls, document access, or logging.</summary>
+/// <summary>Username/password for servers that use HTTP Basic. Saved in the single secure-vault secret as a prefixed, encoded value.</summary>
+public static class MCPCredentials
+{
+    private static string BasicPrefix => AIConfig.Current.Mcp.W("basicPrefix");
+    private static int MaximumBytes => AIConfig.Current.Mcp.Limit("mcp.credentialBytes");
+
+    public static string? Problem(string key, string username, string password)
+    {
+        if (username.Length == 0 && password.Length == 0) return null;
+        if (key.Length > 0) return AIConfig.Message("err.mcpEitherCredential");
+        if (username.Length == 0) return AIConfig.Message("err.mcpUsernameMissing");
+        if (username.Contains(':')) return AIConfig.Message("err.mcpUsernameColon");
+        if (username.Any(char.IsControl) || password.Any(char.IsControl)) return AIConfig.Message("err.mcpControlChars");
+        if (Encoding.UTF8.GetByteCount(username) + 1 + Encoding.UTF8.GetByteCount(password) > MaximumBytes) return AIConfig.Message("err.mcpCredentialLong");
+        return null;
+    }
+
+    public static string BasicHeader(string username, string password) => Convert.ToBase64String(Encoding.UTF8.GetBytes(username + ":" + password));
+
+    /// <summary>The value stored in the credential vault: the bearer token, or the encoded username and password.</summary>
+    public static string Pack(string key, string username, string password) => username.Length > 0 ? BasicPrefix + BasicHeader(username, password) : key;
+
+    public static (string Key, string Username, string Password) Unpack(string secret)
+    {
+        if (!secret.StartsWith(BasicPrefix, StringComparison.Ordinal)) return (secret, "", "");
+        try
+        {
+            var text = Encoding.UTF8.GetString(Convert.FromBase64String(secret[BasicPrefix.Length..]));
+            var split = text.IndexOf(':');
+            return split < 0 ? (secret, "", "") : ("", text[..split], text[(split + 1)..]);
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException) { return (secret, "", ""); }
+    }
+}
+
+/// <summary>Explicit MCP Streamable HTTP client. Wire names, protocol version and limits come from the MCP settings. No automatic tool calls, document access, or logging.</summary>
 public sealed class MCPConnectionClient : IDisposable
 {
-    public const string SupportedProtocol = "2025-11-25";
-    public const int MaximumResponseBytes = 1_048_576;
-    public const int MaximumArgumentCharacters = 32_768;
+    public static string SupportedProtocol => AIConfig.Current.Mcp.W("protocolVersion");
+    public static int MaximumResponseBytes => AIConfig.Limit("responseBytes");
+    private int MaximumArgumentCharacters => _m.Limit("mcp.callArgumentCharacters");
+    private readonly AIMcpPreset _m;
+    internal IReadOnlyDictionary<string, int>? ConnectionLimits { get; set; } = AIConfig.ConnectionLimits;
+    internal string? ConnectionId { get; set; }
+    private string Version => _m.W("protocolVersion");
     public Func<bool>? NetworkAllowed { get; set; }
-    private readonly HttpClient _http;
+    private HttpClient? _http;
+    private readonly bool _injectedHttp;
+    private bool _disposed;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Uri? _endpoint;
     private string _key = "";
+    private string _basic = "";
     private string? _session;
     private int _nextId;
     private bool _initialized;
     private bool _hasTools;
-    private readonly HashSet<string> _knownTools = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MCPTool> _knownTools = new(StringComparer.Ordinal);
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
-    public MCPConnectionClient() : this(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = true, Credentials = null }) { }
-    internal MCPConnectionClient(HttpMessageHandler handler) => _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+    public MCPConnectionClient(AIMcpPreset? settings = null) => _m = settings ?? AIConfig.Current.Mcp;
 
-    public async Task<MCPServerInfo> InitializeAsync(Uri endpoint, string key, CancellationToken cancellationToken = default)
+    internal MCPConnectionClient(HttpMessageHandler handler, AIMcpPreset? settings = null) : this(settings)
     {
-        if (!AIConnectionClient.IsAllowedEndpoint(endpoint)) throw new ArgumentException("Use HTTPS, or HTTP on localhost only, without URL credentials, query or fragment.", nameof(endpoint));
-        if (key.Length > 4096 || key.Any(c => c < 33 || c > 126)) throw new ArgumentException("Use a printable bearer key without spaces or line breaks, up to 4,096 characters.", nameof(key));
+        _injectedHttp = true;
+        _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    public Task<MCPServerInfo> InitializeAsync(Uri endpoint, string key, CancellationToken cancellationToken = default)
+        => InitializeAsync(endpoint, key, "", "", cancellationToken);
+
+    /// <summary>Connects with either a bearer token or an HTTP Basic username and password (RFC 7617), never both.</summary>
+    public async Task<MCPServerInfo> InitializeAsync(Uri endpoint, string key, string username, string password, CancellationToken cancellationToken = default)
+    {
+        using var settings = AIConfig.ForRequest(ConnectionLimits);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!AIConnectionClient.IsAllowedEndpoint(endpoint)) throw new ArgumentException(AIConfig.Message("err.endpointNotAllowed"), nameof(endpoint));
+        if (key.Length > _m.Limit("mcp.keyLength") || key.Any(c => c < 33 || c > 126)) throw new ArgumentException(AIConfig.Message("err.mcpKey", ("max", AIConnectionRules.FormatSendCharacters(_m.Limit("mcp.keyLength")))), nameof(key));
+        if (MCPCredentials.Problem(key, username, password) is { } problem) throw new ArgumentException(problem);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            _endpoint = endpoint; _key = key; _session = null; _initialized = false; _knownTools.Clear();
+            if (!_injectedHttp) { _http?.Dispose(); _http = AIConnectionClient.OpenTransport(endpoint, ConnectionId); }
+            _endpoint = endpoint; _key = key; _basic = username.Length > 0 ? MCPCredentials.BasicHeader(username, password) : "";
+            _session = null; _initialized = false; _knownTools.Clear();
             using var deadline = Deadline(cancellationToken);
-            var result = await RequestAsync("initialize", new
-            { protocolVersion = SupportedProtocol, capabilities = new { }, clientInfo = new { name = "Tern", version = "1.0.6" } }, deadline.Token, initializing: true).ConfigureAwait(false);
-            if (String(result, "protocolVersion", 32) != SupportedProtocol)
-                throw new InvalidOperationException("This server did not negotiate MCP 2025-11-25. Use a server with that compatibility mode; the newer 2026 protocol is not supported in this build.");
-            if (!result.TryGetProperty("serverInfo", out var info) || info.ValueKind != JsonValueKind.Object)
-                throw new InvalidOperationException("The server initialization response has no server information.");
-            _hasTools = result.TryGetProperty("capabilities", out var capabilities) && capabilities.ValueKind == JsonValueKind.Object
-                && capabilities.TryGetProperty("tools", out var toolCapability) && toolCapability.ValueKind == JsonValueKind.Object;
-            await NotifyAsync("notifications/initialized", new { }, deadline.Token).ConfigureAwait(false);
+            var result = await RequestAsync(_m.W("initializeMethod"), new Dictionary<string, object>
+            {
+                [_m.W("protocolVersionField")] = Version, [_m.W("capabilitiesField")] = new Dictionary<string, object>(),
+                [_m.W("clientInfoField")] = new Dictionary<string, object> { [_m.W("nameField")] = _m.W("clientName"), [_m.W("versionField")] = ProductVersion.Current },
+            }, deadline.Token, initializing: true).ConfigureAwait(false);
+            if (String(result, _m.W("protocolVersionField"), _m.Limit("mcp.versionLength")) != Version)
+                throw new InvalidOperationException(AIConfig.Message("err.mcpVersion", ("version", Version)));
+            if (!result.TryGetProperty(_m.W("serverInfoField"), out var info) || info.ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException(AIConfig.Message("err.mcpNoServerInfo"));
+            _hasTools = result.TryGetProperty(_m.W("capabilitiesField"), out var capabilities) && capabilities.ValueKind == JsonValueKind.Object
+                && capabilities.TryGetProperty(_m.W("toolsField"), out var toolCapability) && toolCapability.ValueKind == JsonValueKind.Object;
+            await NotifyAsync(_m.W("initializedNotification"), new Dictionary<string, object>(), deadline.Token).ConfigureAwait(false);
             _initialized = true;
-            return new MCPServerInfo(String(info, "name", 256), String(info, "version", 256), SupportedProtocol, _hasTools);
+            return new MCPServerInfo(String(info, _m.W("nameField"), _m.Limit("mcp.nameLength")), String(info, _m.W("versionField"), _m.Limit("mcp.nameLength")), Version, _hasTools);
         }
-        catch { _initialized = false; _key = ""; _session = null; throw; }
+        catch { _initialized = false; _key = ""; _basic = ""; _session = null; throw; }
         finally { _gate.Release(); }
     }
 
     public async Task<IReadOnlyList<MCPTool>> ListToolsAsync(CancellationToken cancellationToken = default)
     {
+        using var settings = AIConfig.ForRequest(ConnectionLimits);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -68,29 +132,32 @@ public sealed class MCPConnectionClient : IDisposable
             using var deadline = Deadline(cancellationToken);
             var tools = new List<MCPTool>(); var cursors = new HashSet<string>(StringComparer.Ordinal);
             string? cursor = null;
-            for (var page = 0; page < 20; page++)
+            for (var page = 0; page < _m.Limit("mcp.pages"); page++)
             {
-                var result = await RequestAsync("tools/list", cursor is null ? new Dictionary<string, string>() : new Dictionary<string, string> { ["cursor"] = cursor }, deadline.Token).ConfigureAwait(false);
-                if (!result.TryGetProperty("tools", out var array) || array.ValueKind != JsonValueKind.Array)
-                    throw new InvalidOperationException("The server returned an invalid tools list.");
+                var result = await RequestAsync(_m.W("toolsListMethod"), cursor is null ? new Dictionary<string, string>() : new Dictionary<string, string> { [_m.W("cursorField")] = cursor }, deadline.Token).ConfigureAwait(false);
+                if (!result.TryGetProperty(_m.W("toolsField"), out var array) || array.ValueKind != JsonValueKind.Array)
+                    throw new InvalidOperationException(AIConfig.Message("err.mcpToolsInvalid"));
                 foreach (var tool in array.EnumerateArray())
                 {
-                    var name = String(tool, "name", 128);
-                    if (name.Length == 0 || tools.Any(t => t.Name == name)) throw new InvalidOperationException("The server returned a missing or duplicate tool name.");
-                    if (!tool.TryGetProperty("inputSchema", out var schema) || schema.ValueKind != JsonValueKind.Object)
-                        throw new InvalidOperationException("A tool has no JSON object input schema.");
-                    tools.Add(new MCPTool(name, OptionalString(tool, "description", 8192), schema.GetRawText()));
-                    if (tools.Count > 200) throw new InvalidOperationException("This server exceeds the 200-tool discovery limit. Use a smaller server or filtered endpoint.");
+                    var name = String(tool, _m.W("nameField"), _m.Limit("mcp.toolNameLength"));
+                    if (name.Length == 0 || tools.Any(t => t.Name == name)) throw new InvalidOperationException(AIConfig.Message("err.mcpToolName"));
+                    if (!tool.TryGetProperty(_m.W("inputSchemaField"), out var schema) || schema.ValueKind != JsonValueKind.Object)
+                        throw new InvalidOperationException(AIConfig.Message("err.mcpNoSchema"));
+                    var readOnly = tool.TryGetProperty(_m.W("annotationsField"), out var notes) && notes.ValueKind == JsonValueKind.Object
+                        && notes.TryGetProperty(_m.W("readOnlyHintField"), out var hint) && hint.ValueKind == JsonValueKind.True
+                        && (!notes.TryGetProperty(_m.W("destructiveHintField"), out var destructive) || destructive.ValueKind == JsonValueKind.False);
+                    tools.Add(new MCPTool(name, OptionalString(tool, _m.W("descriptionField"), _m.Limit("mcp.descriptionLength")), schema.GetRawText()) { ReadOnly = readOnly });
+                    if (tools.Count > _m.Limit("mcp.discoveryTools")) throw new InvalidOperationException(AIConfig.Message("err.mcpTooManyTools", ("max", _m.Limit("mcp.discoveryTools").ToString(System.Globalization.CultureInfo.CurrentCulture))));
                 }
-                cursor = OptionalString(result, "nextCursor", 4096);
+                cursor = OptionalString(result, _m.W("nextCursorField"), _m.Limit("mcp.cursorLength"));
                 if (cursor.Length == 0)
                 {
-                    _knownTools.Clear(); foreach (var tool in tools) _knownTools.Add(tool.Name);
+                    _knownTools.Clear(); foreach (var tool in tools) _knownTools[tool.Name] = tool;
                     return tools;
                 }
-                if (!cursors.Add(cursor)) throw new InvalidOperationException("The server repeated a pagination cursor; discovery stopped safely.");
+                if (!cursors.Add(cursor)) throw new InvalidOperationException(AIConfig.Message("err.mcpCursorRepeat"));
             }
-            throw new InvalidOperationException("Tool discovery exceeded its 20-page limit.");
+            throw new InvalidOperationException(AIConfig.Message("err.mcpPages", ("max", _m.Limit("mcp.pages").ToString(System.Globalization.CultureInfo.CurrentCulture))));
         }
         finally { _gate.Release(); }
     }
@@ -98,17 +165,20 @@ public sealed class MCPConnectionClient : IDisposable
     /// <summary>The UI must review the exact tool name, endpoint, and arguments before calling this method.</summary>
     public async Task<string> CallToolAsync(MCPTool tool, string reviewedArgumentsJson, CancellationToken cancellationToken = default)
     {
+        using var settings = AIConfig.ForRequest(ConnectionLimits);
         ArgumentNullException.ThrowIfNull(tool);
-        if (reviewedArgumentsJson.Length > MaximumArgumentCharacters) throw new ArgumentException("Tool arguments exceed 32,768 characters.", nameof(reviewedArgumentsJson));
+        if (reviewedArgumentsJson.Length > MaximumArgumentCharacters) throw new ArgumentException(AIConfig.Message("err.mcpArgsLong", ("max", AIConnectionRules.FormatSendCharacters(MaximumArgumentCharacters))), nameof(reviewedArgumentsJson));
         using var arguments = JsonDocument.Parse(reviewedArgumentsJson);
-        if (arguments.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("Tool arguments must be a JSON object.", nameof(reviewedArgumentsJson));
+        if (arguments.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException(AIConfig.Message("err.mcpArgsObject"), nameof(reviewedArgumentsJson));
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             EnsureInitialized();
-            if (!_knownTools.Contains(tool.Name)) throw new InvalidOperationException("Discover and select this tool on the current server before calling it.");
+            if (!_knownTools.TryGetValue(tool.Name, out var advertised)) throw new InvalidOperationException(AIConfig.Message("err.mcpSelectTool"));
+            if (MCPAnswerEngine.InvalidArgument(JsonNode.Parse(advertised.InputSchema), arguments.RootElement.Deserialize<JsonNode>()) is { } invalid)
+                throw new ArgumentException(AIConfig.Message("err.mcpWrongKind", ("key", invalid), ("tool", tool.Name)), nameof(reviewedArgumentsJson));
             using var deadline = Deadline(cancellationToken);
-            var result = await RequestAsync("tools/call", new { name = tool.Name, arguments = arguments.RootElement }, deadline.Token).ConfigureAwait(false);
+            var result = await RequestAsync(_m.W("toolsCallMethod"), new Dictionary<string, object> { [_m.W("nameField")] = tool.Name, [_m.W("argumentsField")] = arguments.RootElement }, deadline.Token).ConfigureAwait(false);
             return result.GetRawText();
         }
         finally { _gate.Release(); }
@@ -116,6 +186,7 @@ public sealed class MCPConnectionClient : IDisposable
 
     public async Task DisconnectAsync(CancellationToken cancellationToken = default)
     {
+        using var settings = AIConfig.ForRequest(ConnectionLimits);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -123,37 +194,38 @@ public sealed class MCPConnectionClient : IDisposable
             {
                 using var deadline = Deadline(cancellationToken);
                 using var request = NewRequest(HttpMethod.Delete);
-                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+                using var response = await _http!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
                 // A server may decline explicit session termination with 405; local secrets are cleared regardless.
             }
         }
-        catch (HttpRequestException) { throw new InvalidOperationException("The server could not confirm session closure. Local connection data was cleared."); }
-        catch (IOException) { throw new InvalidOperationException("The session closure response could not be read. Local connection data was cleared."); }
-        finally { _initialized = false; _knownTools.Clear(); _key = ""; _session = null; _endpoint = null; _gate.Release(); }
+        catch (HttpRequestException) { throw new InvalidOperationException(AIConfig.Message("err.mcpCloseUnconfirmed")); }
+        catch (IOException) { throw new InvalidOperationException(AIConfig.Message("err.mcpCloseUnreadable")); }
+        finally { _initialized = false; _knownTools.Clear(); _key = ""; _basic = ""; _session = null; _endpoint = null; _gate.Release(); }
     }
 
     private void EnsureInitialized()
-    { if (!_initialized) throw new InvalidOperationException("Connect and initialize this MCP server first."); }
-    private static CancellationTokenSource Deadline(CancellationToken token)
-    { var source = CancellationTokenSource.CreateLinkedTokenSource(token); source.CancelAfter(TimeSpan.FromSeconds(60)); return source; }
+    { if (!_initialized) throw new InvalidOperationException(AIConfig.Message("err.mcpNotInitialized")); }
+    private CancellationTokenSource Deadline(CancellationToken token)
+    { var source = CancellationTokenSource.CreateLinkedTokenSource(token); source.CancelAfter(TimeSpan.FromSeconds(_m.Limit("mcp.deadlineSeconds"))); return source; }
 
     private HttpRequestMessage NewRequest(HttpMethod method)
     {
         var request = new HttpRequestMessage(method, _endpoint);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-        if (_key.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _key);
-        if (_session is not null) request.Headers.Add("MCP-Session-Id", _session);
-        request.Headers.Add("MCP-Protocol-Version", SupportedProtocol);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(_m.W("jsonMediaType")));
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(_m.W("streamMediaType")));
+        if (_basic.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue(_m.W("basicScheme"), _basic);
+        else if (_key.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue(_m.W("bearerScheme"), _key);
+        if (_session is not null) request.Headers.Add(_m.W("sessionHeader"), _session);
+        request.Headers.Add(_m.W("protocolHeader"), Version);
         return request;
     }
 
     private async Task NotifyAsync(string method, object parameters, CancellationToken ct)
     {
         using var request = NewRequest(HttpMethod.Post);
-        request.Content = JsonContent(new { jsonrpc = "2.0", method, @params = parameters });
+        request.Content = JsonContent(new Dictionary<string, object> { [_m.W("jsonRpcField")] = _m.W("jsonRpcVersion"), [_m.W("methodField")] = method, [_m.W("paramsField")] = parameters });
         using var response = await SendAsync(request, ct).ConfigureAwait(false);
-        if ((int)response.StatusCode != 202) throw new InvalidOperationException("The server did not acknowledge the MCP notification with HTTP 202.");
+        if ((int)response.StatusCode != _m.Limit("mcp.ackStatus")) throw new InvalidOperationException(AIConfig.Message("err.mcpNoAck", ("status", _m.Limit("mcp.ackStatus").ToString(System.Globalization.CultureInfo.CurrentCulture))));
     }
 
     private async Task<JsonElement> RequestAsync(string method, object parameters, CancellationToken ct, bool initializing = false)
@@ -162,31 +234,31 @@ public sealed class MCPConnectionClient : IDisposable
         try
         {
             using var request = NewRequest(HttpMethod.Post);
-            request.Content = JsonContent(new { jsonrpc = "2.0", id, method, @params = parameters });
+            request.Content = JsonContent(new Dictionary<string, object> { [_m.W("jsonRpcField")] = _m.W("jsonRpcVersion"), [_m.W("idField")] = id, [_m.W("methodField")] = method, [_m.W("paramsField")] = parameters });
             using var response = await SendAsync(request, ct).ConfigureAwait(false);
-            if (initializing && response.Headers.TryGetValues("MCP-Session-Id", out var sessions))
+            if (initializing && response.Headers.TryGetValues(_m.W("sessionHeader"), out var sessions))
             {
                 var session = sessions.Single();
-                if (session.Length is 0 or > 4096 || session.Any(c => c < 33 || c > 126)) throw new InvalidOperationException("The server supplied an invalid session identifier.");
+                if (session.Length == 0 || session.Length > _m.Limit("mcp.sessionIdLength") || session.Any(c => c < 33 || c > 126)) throw new InvalidOperationException(AIConfig.Message("err.mcpSessionInvalid"));
                 _session = session;
             }
             var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (mediaType is not ("application/json" or "text/event-stream")) throw new InvalidOperationException("The server must return JSON or an SSE response stream.");
+            if (mediaType != _m.W("jsonMediaType") && mediaType != _m.W("streamMediaType")) throw new InvalidOperationException(AIConfig.Message("err.mcpMediaType"));
             using var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            return mediaType == "text/event-stream"
+            return mediaType == _m.W("streamMediaType")
                 ? await ReadEventResponseAsync(input, id, ct).ConfigureAwait(false)
-                : ParseResponse(await ReadBoundedAsync(input, ct).ConfigureAwait(false), id) ?? throw new InvalidOperationException("The server returned a response for another request.");
+                : ParseResponse(await ReadBoundedAsync(input, ct).ConfigureAwait(false), id) ?? throw new InvalidOperationException(AIConfig.Message("err.mcpOtherResponse"));
         }
-        catch (HttpRequestException) { throw new InvalidOperationException("MCP connection failed. Check the endpoint, TLS certificate and server availability."); }
-        catch (IOException) { throw new InvalidOperationException("The MCP response could not be read. Reconnect before retrying; tool effects may already have occurred."); }
+        catch (HttpRequestException) { throw new InvalidOperationException(AIConfig.Message("err.mcpConnectionFailed")); }
+        catch (IOException) { throw new InvalidOperationException(AIConfig.Message("err.mcpUnreadable")); }
         catch (OperationCanceledException)
         {
-            // The older compatibility protocol uses an explicit cancellation notification.
+            // The compatibility protocol uses an explicit cancellation notification.
             // Its acknowledgement cannot guarantee that a remote effect was stopped.
-            if (_initialized && method != "initialize")
+            if (_initialized && method != _m.W("initializeMethod"))
             {
-                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                try { await NotifyAsync("notifications/cancelled", new { requestId = id, reason = "The client stopped waiting." }, stop.Token).ConfigureAwait(false); }
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(_m.Limit("mcp.cancelSeconds")));
+                try { await NotifyAsync(_m.W("cancelledNotification"), new Dictionary<string, object> { [_m.W("requestIdField")] = id, [_m.W("reasonField")] = AIConfig.Message("err.mcpCancelReason") }, stop.Token).ConfigureAwait(false); }
                 catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or OperationCanceledException) { }
             }
             throw;
@@ -195,67 +267,68 @@ public sealed class MCPConnectionClient : IDisposable
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException("Offline mode blocks MCP. Turn Offline off to connect.");
-        var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException(AIConfig.Message("err.mcpOffline"));
+        var response = await _http!.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             var status = (int)response.StatusCode; response.Dispose();
-            if (status == 404) { _initialized = false; _knownTools.Clear(); throw new InvalidOperationException("The MCP endpoint or session expired. Reconnect to start a new session; a tool call is never automatically retried."); }
-            throw new InvalidOperationException($"MCP server returned HTTP {status}. Check its endpoint and authentication. Redirects are not followed; OAuth is not supported.");
+            if (status == _m.Limit("mcp.expiredStatus")) { _initialized = false; _knownTools.Clear(); throw new InvalidOperationException(AIConfig.Message("err.mcpExpired")); }
+            throw new InvalidOperationException(AIConfig.Message("err.mcpHttp", ("status", status.ToString(System.Globalization.CultureInfo.CurrentCulture))));
         }
-        if (response.Content.Headers.ContentLength > MaximumResponseBytes) { response.Dispose(); throw new InvalidOperationException("The MCP response exceeds 1 MiB."); }
+        if (response.Content.Headers.ContentLength > MaximumResponseBytes) { response.Dispose(); throw new InvalidOperationException(AIConfig.Message("err.mcpTooLarge")); }
         return response;
     }
 
-    private static StringContent JsonContent(object value) => new(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");
+    private StringContent JsonContent(object value) => new(JsonSerializer.Serialize(value), Encoding.UTF8, _m.W("jsonMediaType"));
     private static string String(JsonElement value, string property, int limit)
     {
         var result = OptionalString(value, property, limit);
-        return result.Length == 0 ? throw new InvalidOperationException("The MCP server response is missing required information.") : result;
+        return result.Length == 0 ? throw new InvalidOperationException(AIConfig.Message("err.mcpMissingInfo")) : result;
     }
     private static string OptionalString(JsonElement value, string property, int limit)
     {
         if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(property, out var field)) return "";
-        if (field.ValueKind != JsonValueKind.String) throw new InvalidOperationException("The MCP server returned an invalid text field.");
+        if (field.ValueKind != JsonValueKind.String) throw new InvalidOperationException(AIConfig.Message("err.mcpTextField"));
         var text = field.GetString() ?? "";
-        if (text.Length > limit) throw new InvalidOperationException("An MCP metadata field exceeds its display limit.");
+        if (text.Length > limit) throw new InvalidOperationException(AIConfig.Message("err.mcpFieldLimit"));
         return text;
     }
-    private static JsonElement? ParseResponse(byte[] bytes, int id)
+    private JsonElement? ParseResponse(byte[] bytes, int id)
     {
         using var message = JsonDocument.Parse(bytes);
         var root = message.RootElement;
-        if (root.ValueKind != JsonValueKind.Object || OptionalString(root, "jsonrpc", 8) != "2.0") throw new InvalidOperationException("The MCP server did not return JSON-RPC 2.0.");
-        if (root.TryGetProperty("method", out _))
+        if (root.ValueKind != JsonValueKind.Object || OptionalString(root, _m.W("jsonRpcField"), _m.Limit("mcp.versionLength")) != _m.W("jsonRpcVersion")) throw new InvalidOperationException(AIConfig.Message("err.mcpNotJsonRpc"));
+        if (root.TryGetProperty(_m.W("methodField"), out _))
         {
-            if (root.TryGetProperty("id", out _)) throw new InvalidOperationException("This client does not support server-initiated requests, sampling, roots, or elicitation.");
+            if (root.TryGetProperty(_m.W("idField"), out _)) throw new InvalidOperationException(AIConfig.Message("err.mcpServerRequest"));
             return null; // Untrusted server notifications never trigger actions.
         }
-        if (!root.TryGetProperty("id", out var responseId) || responseId.ValueKind != JsonValueKind.Number || !responseId.TryGetInt32(out var number) || number != id) return null;
-        if (root.TryGetProperty("error", out _)) throw new InvalidOperationException("The MCP request was rejected by the server. Check the selected tool and arguments; remote diagnostic text is not copied into errors.");
-        if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("The MCP response has no result object.");
+        if (!root.TryGetProperty(_m.W("idField"), out var responseId) || responseId.ValueKind != JsonValueKind.Number || !responseId.TryGetInt32(out var number) || number != id) return null;
+        if (root.TryGetProperty(_m.W("errorField"), out _)) throw new InvalidOperationException(AIConfig.Message("err.mcpRejected"));
+        if (!root.TryGetProperty(_m.W("resultField"), out var result) || result.ValueKind != JsonValueKind.Object) throw new InvalidOperationException(AIConfig.Message("err.mcpNoResult"));
         return result.Clone();
     }
     private static async Task<byte[]> ReadBoundedAsync(Stream input, CancellationToken ct)
     {
-        using var output = new MemoryStream(); var buffer = new byte[8192];
+        using var output = new MemoryStream(); var buffer = new byte[AIConfig.Limit("io.bufferBytes")];
         while (true)
         {
             var count = await input.ReadAsync(buffer, ct).ConfigureAwait(false); if (count == 0) return output.ToArray();
-            if (output.Length + count > MaximumResponseBytes) throw new InvalidOperationException("The MCP response exceeds 1 MiB.");
+            if (output.Length + count > MaximumResponseBytes) throw new InvalidOperationException(AIConfig.Message("err.mcpTooLarge"));
             output.Write(buffer, 0, count);
         }
     }
-    private static async Task<JsonElement> ReadEventResponseAsync(Stream input, int id, CancellationToken ct)
+    private async Task<JsonElement> ReadEventResponseAsync(Stream input, int id, CancellationToken ct)
     {
-        var buffer = new byte[8192]; var total = 0; var afterCarriageReturn = false;
+        var buffer = new byte[AIConfig.Limit("io.bufferBytes")]; var total = 0; var afterCarriageReturn = false;
+        var dataPrefix = _m.W("sseDataPrefix");
         using var line = new MemoryStream(); using var data = new MemoryStream();
         while (true)
         {
             var count = await input.ReadAsync(buffer, ct).ConfigureAwait(false);
-            if (count == 0) throw new InvalidOperationException("The SSE stream ended before its matching response. Reconnect; no automatic replay is performed.");
+            if (count == 0) throw new InvalidOperationException(AIConfig.Message("err.mcpStreamEnded"));
             total += count;
-            if (total > MaximumResponseBytes) throw new InvalidOperationException("The MCP event stream exceeds 1 MiB.");
+            if (total > MaximumResponseBytes) throw new InvalidOperationException(AIConfig.Message("err.mcpStreamTooLarge"));
             for (var i = 0; i < count; i++)
             {
                 if (afterCarriageReturn && buffer[i] == 10) { afterCarriageReturn = false; continue; }
@@ -269,9 +342,9 @@ public sealed class MCPConnectionClient : IDisposable
                     var result = ParseResponse(data.ToArray(), id); data.SetLength(0);
                     if (result is { } found) return found;
                 }
-                else if (text.StartsWith("data:", StringComparison.Ordinal))
+                else if (text.StartsWith(dataPrefix, StringComparison.Ordinal))
                 {
-                    var value = text.AsSpan(5); if (value.Length > 0 && value[0] == ' ') value = value[1..];
+                    var value = text.AsSpan(dataPrefix.Length); if (value.Length > 0 && value[0] == ' ') value = value[1..];
                     if (value.Length == 0) continue;
                     if (data.Length > 0) data.WriteByte(10);
                     var encoded = Encoding.UTF8.GetBytes(value.ToString()); data.Write(encoded);
@@ -279,5 +352,5 @@ public sealed class MCPConnectionClient : IDisposable
             }
         }
     }
-    public void Dispose() { _key = ""; _session = null; _initialized = false; _http.Dispose(); }
+    public void Dispose() { _key = ""; _basic = ""; _session = null; _initialized = false; _disposed = true; _http?.Dispose(); }
 }

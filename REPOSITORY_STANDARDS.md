@@ -2,6 +2,17 @@
 
 This repository follows the shared administration and documentation baseline across Gehan Fernando's repositories. Tern-specific build, document-safety, packaging and licensing requirements remain in its guides.
 
+## Application engineering
+
+Apply these requirements to the UI, editing, search, integrations, persistence, background work and distribution throughout development and release review.
+
+- Derive operational decisions from validated settings, advertised capabilities, available resources, user choices, runtime conditions or protocol requirements. Document the basis for remaining algorithm parameters. Preserve protocol constants, security invariants, mathematical definitions and compiled feature prompts.
+- Keep shared algorithms generic across accounts, machines, languages, datasets and providers. Isolate protocol-specific behavior in adapters. Preserve the selected connection and explicit settings through cancellation, retries, recovery and background work. Explain unavailable capabilities and inconclusive recommendations.
+- Measure representative workloads before changing performance-sensitive paths. Check latency, memory, I/O, network calls and token use as appropriate. Verify cancellation, cache invalidation, disposal, concurrency limits and UI responsiveness under large workloads.
+- Validate correctness on unseen inputs, incomplete information, failures and boundaries. Measure retrieval, generated answers and citations separately. Maintain at least 98% retrieval accuracy on representative independent evaluations and record the numerator, denominator and dataset scope.
+- Preserve privacy, encryption, credential protection, document integrity, accessibility, consistency of user interactions, reliability and maintainability. Verify normal entry points and persistence across restart. Keep operational settings separate from source-owned feature prompts.
+- Record the implementation, direct evidence, remaining work and external limitations for each acceptance criterion. Distinguish live runs, simulations and unverified behavior. Report actual build, test and package results for the same candidate.
+
 ## Structure
 
 | Location | Purpose |

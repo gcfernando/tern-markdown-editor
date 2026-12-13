@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import mmap
 import os
 import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
@@ -51,7 +53,7 @@ def version() -> str:
     return value
 
 
-def validate_license_inventory(runtime: dict) -> None:
+def validate_license_inventory(runtime: dict, dependencies: dict, assets_path: Path) -> None:
     """Match runtime notices and the restored, locked desktop dependency graph."""
     inventory = json.loads(
         (ROOT / "licenses/dependency-inventory.json").read_text(encoding="utf-8")
@@ -67,15 +69,21 @@ def validate_license_inventory(runtime: dict) -> None:
         raise PackageError(
             "Runtime/version licensing inventory differs from published output"
         )
-    assets = json.loads(
-        (ROOT / "src/Tern.Desktop/obj/project.assets.json").read_text(encoding="utf-8")
-    )
+    assets = json.loads(assets_path.read_text(encoding="utf-8"))
     expected = {
         tuple(name.rsplit("/", 1))
         for name, item in assets["libraries"].items()
         if item["type"] == "package"
     }
     actual = {(item["id"], item["version"]) for item in inventory["packages"]}
+    runtime_packs = {(item["id"], item["version"]) for item in
+                     [inventory["runtime"], *inventory.get("platformComponents", [])]}
+    for library, metadata in dependencies["libraries"].items():
+        name, package_version = library.rsplit("/", 1)
+        if metadata["type"] == "package" and (name, package_version) not in actual:
+            raise PackageError("Published dependency is missing from the licensing inventory")
+        if metadata["type"] == "runtimepack" and (name.removeprefix("runtimepack."), package_version) not in runtime_packs:
+            raise PackageError("Published runtime pack is missing from the licensing inventory")
     if expected != actual or len(actual) != len(inventory["packages"]):
         raise PackageError(
             "Licensing inventory does not cover the restored desktop graph"
@@ -106,15 +114,37 @@ def validate_license_inventory(runtime: dict) -> None:
                 )
 
 
-def records(folder: Path) -> list[dict]:
+def validate_distribution_path(relative: str) -> None:
+    parts = relative.casefold().split("/")
+    name = parts[-1]
+    if (
+        any(part in {".git", ".vs", "testresults"} for part in parts)
+        or name in {".env", "ai-connections.json", "integration-connections.json",
+                    "active-ai-connection.json", "id_rsa", "id_ed25519"}
+        or name.startswith(".env.")
+        or name.endswith((".pfx", ".p12", ".trx", ".binlog", ".user", ".suo", ".tests.dll"))
+    ):
+        raise PackageError("Release payload contains a private or development file")
+
+
+PRIVATE_KEY_HEADER = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----\r?\n[A-Za-z0-9+/]")
+
+
+def records(folder: Path, *, screen_contents: bool = False) -> list[dict]:
     result = []
     for path in sorted(folder.rglob("*")):
         if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
             raise PackageError("Release payload must not contain links")
         if path.is_file():
+            relative = path.relative_to(folder).as_posix()
+            validate_distribution_path(relative)
+            if screen_contents and path.stat().st_size:
+                with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    if PRIVATE_KEY_HEADER.search(data):
+                        raise PackageError("Release payload contains private key material")
             result.append(
                 {
-                    "path": path.relative_to(folder).as_posix(),
+                    "path": relative,
                     "size": path.stat().st_size,
                     "sha256": sha256(path),
                 }
@@ -160,7 +190,7 @@ def portable_documentation(folder: Path, commit: str) -> None:
         document.write_text(text, encoding="utf-8", newline="\n")
 
 
-def verify_archive(archive: Path) -> dict:
+def verify_archive(archive: Path, *, require_signed: bool = False) -> dict:
     if archive.stat().st_size > 1024 * 1024 * 1024:
         raise PackageError("Release archive exceeds the one GiB input limit")
     with zipfile.ZipFile(archive) as bundle:
@@ -175,6 +205,7 @@ def verify_archive(archive: Path) -> dict:
         if len(names) != len(set(name.casefold() for name in names)):
             raise PackageError("Duplicate ZIP members")
         for entry in entries:
+            validate_distribution_path(entry.filename)
             parts = entry.filename.split("/")
             if (
                 entry.is_dir()
@@ -196,6 +227,8 @@ def verify_archive(archive: Path) -> dict:
         ):
             raise PackageError("Unsupported package manifest")
         expected = {record["path"]: record for record in manifest["files"]}
+        if require_signed and manifest.get("signing") != "Verified Authenticode signatures":
+            raise PackageError("Trusted Authenticode signatures are required")
         if manifest.get("signing") == "Verified Authenticode signatures":
             signatures = manifest.get("signatures", [])
             first_party = {name for name in names if name in ("Tern.exe", "Tern.dll")
@@ -217,11 +250,24 @@ def verify_archive(archive: Path) -> dict:
             raise PackageError("Incomplete package file coverage")
         for name, record in expected.items():
             data = bundle.read(name)  # zipfile verifies CRC as each member is read.
+            if PRIVATE_KEY_HEADER.search(data):
+                raise PackageError("Release payload contains private key material")
             if (
                 len(data) != record["size"]
                 or hashlib.sha256(data).hexdigest() != record["sha256"]
             ):
                 raise PackageError(f"Package hash mismatch: {name}")
+        if require_signed:
+            with tempfile.TemporaryDirectory() as temporary:
+                binaries = Path(temporary)
+                for name in sorted(first_party):
+                    with bundle.open(name) as source, (binaries / name).open("xb") as target:
+                        shutil.copyfileobj(source, target)
+                actual = verified_signatures(binaries)
+                def signers(items):
+                    return {item["file"]: (item["sha256"], item["thumbprint"].casefold()) for item in items}
+                if signers(actual) != signers(signatures):
+                    raise PackageError("Archived binaries do not match the recorded Authenticode signers")
         return manifest
 
 
@@ -244,7 +290,7 @@ def verified_signatures(publish: Path) -> list[dict]:
     return evidence
 
 
-def package(publish: Path, output: Path, commit: str, require_signed: bool = False) -> Path:
+def package(publish: Path, output: Path, commit: str, require_signed: bool = False, assets_path: Path | None = None) -> Path:
     if output.exists():
         raise PackageError("Preserve existing output; choose a fresh release directory")
     if not re.fullmatch(r"[a-f0-9]{40}|local", commit):
@@ -260,8 +306,9 @@ def package(publish: Path, output: Path, commit: str, require_signed: bool = Fal
         or not runtime.get("includedFrameworks")
     ):
         raise PackageError("The release must bundle its .NET runtime")
-    validate_license_inventory(runtime)
-    records(publish)  # Refuse links before copying anything.
+    dependencies = json.loads((publish / "Tern.deps.json").read_text(encoding="utf-8"))
+    validate_license_inventory(runtime, dependencies, assets_path or ROOT / "src/Tern.Desktop/obj/project.assets.json")
+    records(publish, screen_contents=True)  # Check the build output before staging anything.
     staging = output.parent / (output.name + "-payload")
     if staging.exists() or staging.resolve() in publish.resolve().parents:
         raise PackageError("Preserve existing staging; use separate fresh directories")
@@ -334,14 +381,13 @@ def package(publish: Path, output: Path, commit: str, require_signed: bool = Fal
             ],
             "manualTestMethods": [
                 "Tern.PreviewView.Tests.CorpusLocalAssetTests.Every_corpus_image_records_actual_native_load_or_explicit_policy_block",
-                "Tern.PreviewView.Tests.CorpusLocalAssetTests.Explicit_remote_acceptance_payloads_render_offline_in_native_controls",
             ],
             "testFilter": (
                 Path(__file__).resolve().parent / "automated-test-filter.txt"
             )
             .read_text(encoding="utf-8")
             .strip(),
-            "reason": "Original corpus/sample files, rendering inventories, accepted remote-image payloads and interactive Windows Shell restore are unavailable on clean hosted runners. These cases remain available for explicit acceptance and are not certified by the automated gate.",
+            "reason": "Original corpus/sample files, rendering inventories and interactive Windows Shell restore are unavailable on clean hosted runners. These cases remain available for explicit acceptance and are not certified by the automated gate.",
             "remainingManualGates": [
                 "printing",
                 "accessibility",
@@ -362,7 +408,7 @@ def package(publish: Path, output: Path, commit: str, require_signed: bool = Fal
     with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
         for record in records(staging):
             bundle.write(staging / record["path"], record["path"])
-    verify_archive(archive)
+    verify_archive(archive, require_signed=require_signed)
     (output / "SHA256SUMS.txt").write_text(
         f"{sha256(archive)}  {archive.name}\n", encoding="utf-8", newline="\n"
     )
@@ -372,15 +418,16 @@ def package(publish: Path, output: Path, commit: str, require_signed: bool = Fal
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--publish", type=Path)
+    parser.add_argument("--assets", type=Path, help="NuGet project.assets.json used for this publish")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--verify", type=Path)
     parser.add_argument("--require-signed", action="store_true")
     parser.add_argument("--commit", default=os.environ.get("GITHUB_SHA", "local"))
     args = parser.parse_args()
     if args.verify:
-        print(json.dumps(verify_archive(args.verify)))
+        print(json.dumps(verify_archive(args.verify, require_signed=args.require_signed)))
     elif args.publish and args.output:
-        print(package(args.publish, args.output, args.commit, require_signed=args.require_signed))
+        print(package(args.publish, args.output, args.commit, require_signed=args.require_signed, assets_path=args.assets))
     else:
         parser.error(
             "Use --verify ARCHIVE or both --publish FOLDER and --output FOLDER"

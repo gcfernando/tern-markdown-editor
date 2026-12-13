@@ -1,5 +1,6 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
@@ -11,10 +12,11 @@ namespace Tern.Desktop.Tests;
 
 public sealed partial class AIWritingWorkflowTests
 {
+
     private const string TwoSourceAnswer = """{"answer":"- We launch on 14 April [1].\n- QA signs off first [2].","sources":[{"id":1,"reason":"Launch date"},{"id":2,"reason":"QA"}]}""";
     private const string ReportJson = """{"title":"Launch report","hasDecision":true,"headline":"Keep the launch date?","decisionBy":"Steering Committee","status":"At risk","recommendation":"Keep 14 April","recommendationWhy":"QA signs off first.","reasons":["QA signs off first"],"findings":[{"title":"Documented launch date","kind":"Fact","detail":"The launch plan records the project launch on 14 April.","keywords":["launch date"],"evidenceIds":[1]}],"options":[{"name":"Option A: Keep 14 April","benefit":"On time","risk":"QA","cost":"","timing":"14 April","customers":"","recommended":true}],"missing":[{"item":"Cost.","whyItMatters":"Budget","whoCanConfirm":"Finance"}],"evidence":[{"id":1,"fact":"Launch is 14 April","sourceId":1,"quote":"We decided the project launch is on 14 April."}]}""";
 
-    private static async Task<HttpResponseMessage> AnswerOrReport(HttpRequestMessage request, CancellationToken token, string answer)
+    private static async Task<HttpResponseMessage> AnswerOrReport(HttpRequestMessage request, string answer, CancellationToken token)
     {
         var text = SentText(await request.Content!.ReadAsStringAsync(token));
         if (HasPurpose(text, Tern.App.AIPurpose.ReportCheck)) return Reply("""{"unsupported":[]}""");
@@ -26,7 +28,7 @@ public sealed partial class AIWritingWorkflowTests
             return Reply(System.Text.Json.JsonSerializer.Serialize(new
             {
                 title = "Launch report", hasDecision = false, headline = "What do the launch notes say?", recommendation = "Review the documented launch facts.",
-                findings = new[] { new { title = "Launch facts", kind = "Fact", detail = "The note records launch facts for review.", evidenceIds = new[] { 1 } } },
+                findings = new[] { new { title = "Launch facts", kind = "Fact", detail = "The note records launch facts for review.", evidenceIds = EvidenceIds } },
                 evidence = new[] { new { id = 1, sourceId = 1, fact = "The note records launch facts.", quote } },
             }));
         }
@@ -35,7 +37,7 @@ public sealed partial class AIWritingWorkflowTests
 
     private static async Task<(DesktopFixture Fixture, KnowledgeAssistantPanel Panel)> OpenTwoNotes()
     {
-        var f = Fixture((request, token) => AnswerOrReport(request, token, TwoSourceAnswer));
+        var f = Fixture((request, token) => AnswerOrReport(request, TwoSourceAnswer, token));
         var path = await f.WriteAsync("notes/launch-plan.md", "# Launch plan\n\nWe decided the project launch is on 14 April.");
         await f.WriteAsync("notes/qa.md", "# QA\n\nThe project launch needs QA sign-off first.");
         Assert.True(await f.Shell.PromoteFolderAsync(Path.GetDirectoryName(path)!));
@@ -55,8 +57,15 @@ public sealed partial class AIWritingWorkflowTests
         await Until(() => Find<Button>(panel, "Share this answer").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
     }
 
+    private static void ExpandReportDetails(KnowledgeAssistantPanel panel)
+    {
+        panel.GetVisualDescendants().OfType<Expander>().Single(item => Equals(item.Header, "Edit more report details")).IsExpanded = true;
+        panel.UpdateLayout();
+    }
+
     private static async Task PrepareReport(KnowledgeAssistantPanel panel, string option)
     {
+        if (option == "Print") await Until(() => Find<RadioButton>(panel, option).IsEnabled);
         Find<RadioButton>(panel, option).IsChecked = true;
         if (!Find<Button>(panel, "Finish report").IsEffectivelyVisible) Click(Find<Button>(panel, "Share this answer"));
         await Until(() => Find<Button>(panel, "Finish report").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
@@ -95,19 +104,22 @@ public sealed partial class AIWritingWorkflowTests
         var (f, panel) = await OpenTwoNotes();
         using (f)
         {
-            string? copied = null, printedTitle = null; byte[]? printed = null;
+            string? copied = null, printedTitle = null, printedPrinter = null; byte[]? printed = null;
             var pdfPath = Path.Combine(f.AppData, "report.pdf");
             panel.CopyText = text => { copied = text; return Task.CompletedTask; };
             panel.PickPdfPath = _ => Task.FromResult<string?>(pdfPath);
-            panel.DefaultPrinterName = () => "Office_Printer";
-            panel.PrintPdf = (title, pdf, _) => { printedTitle = title; printed = pdf; return Task.CompletedTask; };
+            var currentDefault = "Office_Printer";
+            panel.DefaultPrinterName = () => currentDefault;
+            panel.PrintPdf = (printer, title, pdf, _) => { printedPrinter = printer; printedTitle = title; printed = pdf; return Task.CompletedTask; };
             await GetAnswer(panel);
             var lines = Find<StackPanel>(panel, "Answer").Children.OfType<SelectableTextBlock>().Select(line => line.Text).ToArray();
             Assert.Contains("• Keep 14 April", lines);
             Assert.Contains("• QA signs off first", lines);
             Assert.Contains("• Documented launch date: The launch plan records the project launch on 14 April.", lines);
             var print = Find<RadioButton>(panel, "Print");
+            await Until(() => print.IsEnabled);
             Assert.Contains(print.GetLogicalDescendants().OfType<TextBlock>(), text => text.Text == "Print on Office_Printer");
+            currentDefault = "Another_Printer";
             var run = Find<Button>(panel, "Share this answer");
             Assert.True(run.IsEnabled);
             Assert.Equal("Use this checked report", run.Content);
@@ -143,6 +155,7 @@ public sealed partial class AIWritingWorkflowTests
             await Until(() => printed is not null && !Find<Button>(panel, "Cancel").IsEnabled);
             Assert.StartsWith("%PDF", System.Text.Encoding.ASCII.GetString(printed!, 0, 4));
             Assert.Equal("Launch report", printedTitle);
+            Assert.Equal("Office_Printer", printedPrinter);
             Assert.Contains("Sent to Office_Printer", Find<TextBlock>(panel, "Share status").Text);
         }
     }
@@ -154,13 +167,133 @@ public sealed partial class AIWritingWorkflowTests
         using (f)
         {
             var calls = 0;
-            panel.DefaultPrinterName = () => { calls++; return "Office_Printer"; };
+            panel.DefaultPrinterName = () => { Interlocked.Increment(ref calls); return "Office_Printer"; };
             await GetAnswer(panel);
-            var onArrival = calls;
+            await Until(() => Find<RadioButton>(panel, "Print").IsEnabled);
+            var onArrival = Volatile.Read(ref calls);
             Assert.True(onArrival >= 1);
             foreach (var option in new[] { "Save as PDF", "Add to my note", "Copy for email" })
                 Find<RadioButton>(panel, option).IsChecked = true;
-            Assert.Equal(onArrival, calls);
+            Assert.Equal(onArrival, Volatile.Read(ref calls));
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task Slow_printer_lookup_does_not_block_the_answer_screen()
+    {
+        var (f, panel) = await OpenTwoNotes();
+        using (f)
+        using (var release = new ManualResetEventSlim())
+        {
+            var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var safety = Task.Run(() => { if (!release.Wait(TimeSpan.FromSeconds(5))) release.Set(); });
+            try
+            {
+                panel.DefaultPrinterName = () =>
+                {
+                    entered.TrySetResult(Dispatcher.UIThread.CheckAccess());
+                    release.Wait(TimeSpan.FromSeconds(5));
+                    return "Office_Printer";
+                };
+                Click(Find<Button>(panel, "Get my answer"));
+                var onUiThread = await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.False(onUiThread, "A slow printer lookup ran on the UI thread.");
+                await Until(() => Find<Button>(panel, "Share this answer").IsEffectivelyVisible);
+                var print = Find<RadioButton>(panel, "Print");
+                Assert.False(print.IsEnabled);
+                Assert.True(Find<RadioButton>(panel, "Save as PDF").IsEnabled);
+                release.Set();
+                await Until(() => print.IsEnabled && print.GetLogicalDescendants().OfType<TextBlock>()
+                    .Any(text => text.Text == "Print on Office_Printer"));
+            }
+            finally
+            {
+                release.Set();
+                await safety;
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task A_stale_printer_lookup_cannot_replace_the_newer_result()
+    {
+        var (f, panel) = await OpenTwoNotes();
+        using (f)
+        using (var release = new ManualResetEventSlim())
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                panel.DefaultPrinterName = () => { entered.TrySetResult(); release.Wait(TimeSpan.FromSeconds(5)); return "Old_Printer"; };
+                Click(Find<Button>(panel, "Get my answer"));
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await Until(() => Find<Button>(panel, "Share this answer").IsEffectivelyVisible);
+                var print = Find<RadioButton>(panel, "Print");
+                var title = Assert.Single(print.GetLogicalDescendants().OfType<TextBlock>(), text => text.Text == "Print");
+                var titles = new List<string?>();
+                title.PropertyChanged += (_, e) => { if (e.Property == TextBlock.TextProperty) titles.Add(title.Text); };
+                panel.DefaultPrinterName = () => "New_Printer";
+                panel.RefreshSettings();
+                release.Set();
+                await Until(() => print.IsEnabled && title.Text == "Print on New_Printer");
+                Assert.DoesNotContain("Print on Old_Printer", titles);
+            }
+            finally { release.Set(); }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task A_timed_out_printer_check_can_be_retried_without_blocking_other_outputs()
+    {
+        var (f, panel) = await OpenTwoNotes();
+        using (f)
+        using (var release = new ManualResetEventSlim())
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                panel.PrinterCheckTimeout = TimeSpan.FromMilliseconds(250);
+                panel.DefaultPrinterName = () => { entered.TrySetResult(); release.Wait(TimeSpan.FromSeconds(5)); return "Stale_Printer"; };
+                Click(Find<Button>(panel, "Get my answer"));
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await Until(() => panel.GetLogicalDescendants().OfType<TextBlock>()
+                    .Any(text => text.Text?.Contains("Checking the printer took too long", StringComparison.Ordinal) == true));
+                Assert.False(Find<RadioButton>(panel, "Print").IsEnabled);
+                Assert.True(Find<RadioButton>(panel, "Save as PDF").IsEnabled);
+                var retry = Find<Button>(panel, "Check printer again");
+                Assert.True(retry.IsVisible);
+                panel.DefaultPrinterName = () => "Recovered_Printer";
+                release.Set();
+                Click(retry);
+                var print = Find<RadioButton>(panel, "Print");
+                await Until(() => print.IsEnabled && print.GetLogicalDescendants().OfType<TextBlock>()
+                    .Any(text => text.Text == "Print on Recovered_Printer"));
+            }
+            finally { release.Set(); }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task A_failed_printer_check_keeps_the_selected_output_and_does_not_send_elsewhere()
+    {
+        var (f, panel) = await OpenTwoNotes();
+        using (f)
+        {
+            panel.DefaultPrinterName = () => "Office_Printer";
+            await GetAnswer(panel);
+            await PrepareReport(panel, "Print");
+            Find<CheckBox>(panel, "Report reviewed").IsChecked = true;
+            Assert.True(Find<Button>(panel, "Finish report").IsEnabled);
+            panel.DefaultPrinterName = () => throw new InvalidOperationException("Synthetic printer failure.");
+            panel.RefreshSettings();
+            await Until(() => panel.GetLogicalDescendants().OfType<TextBlock>()
+                .Any(text => text.Text?.Contains("Could not check the default printer", StringComparison.Ordinal) == true));
+            Assert.True(Find<RadioButton>(panel, "Print").IsChecked);
+            Assert.False(Find<RadioButton>(panel, "Copy for email").IsChecked);
+            Assert.False(Find<Button>(panel, "Finish report").IsEnabled);
+            Assert.Contains("Could not check the default printer", Find<TextBlock>(panel, "Report help").Text);
+            Find<RadioButton>(panel, "Report output: Save PDF").IsChecked = true;
+            Assert.True(Find<Button>(panel, "Finish report").IsEnabled);
         }
     }
 
@@ -173,6 +306,7 @@ public sealed partial class AIWritingWorkflowTests
             await GetAnswer(panel);
             panel.DefaultPrinterName = () => null;
             panel.RefreshSettings();
+            await Until(() => panel.GetLogicalDescendants().OfType<TextBlock>().Any(text => text.Text == "No printer found. Add one in Windows Settings."));
             Assert.False(Find<RadioButton>(panel, "Print").IsEnabled);
             Assert.Contains(panel.GetLogicalDescendants().OfType<TextBlock>(), text => text.Text == "No printer found. Add one in Windows Settings.");
         }
@@ -194,7 +328,9 @@ public sealed partial class AIWritingWorkflowTests
         Click(Find<Button>(panel, "Find my notes"));
         await Until(() => Find<Button>(panel, "Get my answer").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
         Click(Find<Button>(panel, "Get my answer"));
-        await Until(() => Find<TextBlock>(panel, "Why we could not find it").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+        await Until(() => !Find<Button>(panel, "Cancel").IsEnabled &&
+            panel.GetVisualDescendants().OfType<TextBlock>().Any(label => label.IsEffectivelyVisible &&
+                Avalonia.Automation.AutomationProperties.GetName(label) == "Why we could not find it"));
         Assert.Equal("We could not find this in your notes", Find<TextBlock>(panel, "Screen title").Text);
         Assert.False(Find<Button>(panel, "Share this answer").IsVisible);
         var suggestion = Find<Button>(panel, "Use this question: What is the launch date?");
@@ -214,6 +350,9 @@ public sealed partial class AIWritingWorkflowTests
             Assert.Equal("What are the main risks for [project name]?", Find<TextBox>(panel, "Your question").Text);
             Assert.False(Find<Button>(panel, "Find my notes").IsEnabled);
             Assert.Equal("Replace the words in [brackets] with your own.", Find<TextBlock>(panel, "Help for your question").Text);
+            var identifier = $"[{Guid.NewGuid():N}]";
+            Find<TextBox>(panel, "Your question").Text = $"What are the main risks for {identifier}?";
+            Assert.True(Find<Button>(panel, "Find my notes").IsEnabled);
             Assert.Equal(12, panel.GetLogicalDescendants().OfType<Button>().Count(button => AutomationProperties.GetName(button)?.StartsWith("Suggestion: ", StringComparison.Ordinal) == true));
             Find<TextBox>(panel, "Your question").Text = "What are the main risks for Atlas?";
             Assert.True(Find<Button>(panel, "Find my notes").IsEnabled);

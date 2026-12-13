@@ -54,9 +54,6 @@ public sealed class SettingsNavigationTests
             nameof(AppSettings.RemoteImages),
             nameof(AppSettings.RemoteImageTrustedFiles),
             nameof(AppSettings.OfflineMode),
-            nameof(AppSettings.KnowledgeAssistantEnabled),
-            nameof(AppSettings.KnowledgeAllowRemote),
-            nameof(AppSettings.HistoryBudgetMiB),
             nameof(AppSettings.SidebarVisible),
             nameof(AppSettings.SidebarWidth),
             nameof(AppSettings.InspectorVisible),
@@ -81,14 +78,19 @@ public sealed class SettingsNavigationTests
             nameof(AppSettings.FindMatchCase),
             nameof(AppSettings.FindWholeWord),
             nameof(AppSettings.FindUseRegex),
-            nameof(AppSettings.TaskGroupByFile)
+            nameof(AppSettings.TaskGroupByFile),
+            nameof(AppSettings.OpenLinkedNotesInNewTabs),
+            nameof(AppSettings.SkippedFolders),
+            nameof(AppSettings.KnowledgeAssistantEnabled),
+            nameof(AppSettings.KnowledgeAllowRemote),
+            nameof(AppSettings.ReportTemplates)
         };
-        Assert.Equal(46, original.Length);
-        Assert.Equal(13, added.Length);
+        Assert.Equal(43, original.Length);
+        Assert.Equal(18, added.Length);
         Assert.Equal(original.Concat(added).Order(StringComparer.Ordinal), FeatureCatalog.SettingsFeatures.Select(feature => feature.Property).Order(StringComparer.Ordinal));
-        Assert.Equal(59, FeatureCatalog.SettingsFeatures.Count);
+        Assert.Equal(61, FeatureCatalog.SettingsFeatures.Count);
         Assert.DoesNotContain(FeatureCatalog.SettingsFeatures, feature => feature.Property is "KnowledgeContextLimit" or "KnowledgeSourceLimit");
-        Assert.Equal(11, SettingsNavigation.Categories.Count);
+        Assert.Equal(10, SettingsNavigation.Categories.Count);
         Assert.All(FeatureCatalog.SettingsFeatures, feature => Assert.Contains(SettingsNavigation.Categories, category => category.Key == feature.Category));
     }
 

@@ -24,9 +24,14 @@ public sealed record RecoveryRecord(
 public sealed record RecoveryEntry(RecoveryRecord Record, bool OwnerIsAlive);
 
 /// <summary>A checkpoint file that could not be trusted; reported rather than silently deleted.</summary>
-public sealed record CorruptRecovery(string Path, string Reason);
+public sealed record CorruptRecovery(string Path, string Reason)
+{
+    public string? ContentSha256 { get; init; }
+}
 
 public sealed record RecoveryScan(IReadOnlyList<RecoveryEntry> Entries, IReadOnlyList<CorruptRecovery> Corrupt);
+
+public sealed record RecoveryRetirement(bool Retired, string? Problem);
 
 /// <summary>
 /// Stores whole-document checkpoints in application-local storage, completely separate from saving.
@@ -50,6 +55,7 @@ public sealed class RecoveryStore
 
     // Actual persistence boundaries for deterministic fault/crash tests. Null in the application.
     internal Action<string>? CheckpointPhase { get; set; }
+    internal Action<string>? RetirementPhase { get; set; }
 
     public RecoveryStore(string directory, bool protectCopies = false)
     {
@@ -74,16 +80,23 @@ public sealed class RecoveryStore
         foreach (var entry in Scan().Entries.Where(e => !e.OwnerIsAlive && e.Record.OriginalPath is not null))
         {
             if (map(entry.Record.OriginalPath!) is not { } moved) continue;
-            await WriteCheckpointCoreAsync(entry.Record with { OriginalPath = moved }, 0, 0, default).ConfigureAwait(false);
+            await WriteCheckpointCoreAsync(entry.Record with { OriginalPath = moved }, 0, 0, default, entry.Record).ConfigureAwait(false);
             rewritten++;
         }
         return rewritten;
     }
 
-    private async Task WriteCheckpointCoreAsync(RecoveryRecord record, int ownerPid, long ownerStartTicks, CancellationToken cancellationToken)
+    private async Task WriteCheckpointCoreAsync(RecoveryRecord record, int ownerPid, long ownerStartTicks,
+        CancellationToken cancellationToken, RecoveryRecord? expectedCurrent = null)
     {
         // The folder may have been removed while the app runs (cleanup tools, sync); recreate it so protection resumes.
         Directory.CreateDirectory(_directory);
+        await using var gate = await AcquireSessionGateAsync(record.SessionId, cancellationToken).ConfigureAwait(false);
+        if (expectedCurrent is not null)
+        {
+            var problem = await Task.Run(() => ValidateReviewedRecord(expectedCurrent), cancellationToken).ConfigureAwait(false);
+            if (problem is not null) throw new IOException("The recovery path was not changed. " + problem);
+        }
         var generation = NextGeneration(record.SessionId);
         var path = FilePath(record.SessionId, generation);
         var tempPath = path + ".tmp";
@@ -166,7 +179,7 @@ public sealed class RecoveryStore
                     break;
                 }
 
-                corrupt.Add(new CorruptRecovery(file.Path, reason));
+                corrupt.Add(new CorruptRecovery(file.Path, reason) { ContentSha256 = Fingerprint(file.Path) });
             }
 
             if (best is not null)
@@ -180,25 +193,127 @@ public sealed class RecoveryStore
 
     /// <summary>
     /// Removes all checkpoints for a session once its content is safely on disk or deliberately discarded.
-    /// Never throws: a missing or unreadable recovery folder returns false so a completed save is not undone by cleanup.
+    /// Never throws: a missing folder is already clear; a busy or unreadable folder returns false.
     /// </summary>
     public bool Retire(Guid sessionId)
     {
         try
         {
             if (!Directory.Exists(_directory)) return true;
-            foreach (var path in Directory.EnumerateFiles(_directory, $"{sessionId:N}.*{Extension}"))
-            {
-                TryDelete(path);
-                if (File.Exists(path)) return false;
-            }
-            return true;
+            using var gate = OpenSessionGate(sessionId);
+            return RetireUnderGate(sessionId);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }
     }
+
+    /// <summary>Retires only the exact checkpoint the user reviewed, without racing a checkpoint writer.</summary>
+    public Task<RecoveryRetirement> RetireIfUnchangedAsync(RecoveryRecord reviewed, CancellationToken cancellationToken = default) =>
+        RetireReviewedAsync(reviewed, null, cancellationToken);
+
+    /// <summary>Retires a reviewed checkpoint only while its equivalent successor remains protected.</summary>
+    public Task<RecoveryRetirement> RetireIfProtectedAsync(RecoveryRecord reviewed, RecoveryRecord successor,
+        CancellationToken cancellationToken = default)
+    {
+        if (successor.SessionId == reviewed.SessionId || successor.Format != reviewed.Format
+            || !string.Equals(successor.Text, reviewed.Text, StringComparison.Ordinal))
+            return Task.FromResult(new RecoveryRetirement(false, "The replacement checkpoint is not equivalent to the reviewed checkpoint."));
+        return RetireReviewedAsync(reviewed, successor, cancellationToken);
+    }
+
+    private async Task<RecoveryRetirement> RetireReviewedAsync(RecoveryRecord reviewed, RecoveryRecord? successor,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!Directory.Exists(_directory))
+                return new(false, "The original recovery checkpoint is no longer available.");
+            var reviewedStripe = SessionStripe(reviewed.SessionId);
+            var successorStripe = successor is null ? reviewedStripe : SessionStripe(successor.SessionId);
+            var first = reviewedStripe <= successorStripe ? reviewed.SessionId : successor!.SessionId;
+            var second = reviewedStripe <= successorStripe ? successor?.SessionId : reviewed.SessionId;
+            await using var firstGate = await AcquireSessionGateAsync(first, cancellationToken).ConfigureAwait(false);
+            await using var secondGate = second is not null && reviewedStripe != successorStripe
+                ? await AcquireSessionGateAsync(second.Value, cancellationToken).ConfigureAwait(false)
+                : null;
+            return await Task.Run(() =>
+            {
+                if (ValidateReviewedRecord(reviewed) is { } problem) return new RecoveryRetirement(false, problem);
+                if (successor is not null && ValidateReviewedRecord(successor, "replacement") is { } replacementProblem)
+                    return new RecoveryRetirement(false, replacementProblem);
+                RetirementPhase?.Invoke("before-retire");
+                return RetireUnderGate(reviewed.SessionId)
+                    ? new RecoveryRetirement(true, null)
+                    : new RecoveryRetirement(false, "The original checkpoint could not be removed.");
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new(false, "The original checkpoint could not be removed safely: " + ex.Message);
+        }
+    }
+
+    private string? ValidateReviewedRecord(RecoveryRecord reviewed, string label = "original")
+    {
+        var files = Directory.EnumerateFiles(_directory, $"{reviewed.SessionId:N}.*{Extension}")
+            .Select(path => (Path: path, Parsed: ParseName(path)))
+            .OrderByDescending(file => file.Parsed?.Generation ?? int.MaxValue)
+            .ToArray();
+        if (files.Length == 0) return $"The {label} recovery checkpoint is no longer available.";
+
+        RecoveryEntry? latest = null;
+        foreach (var file in files)
+        {
+            if (file.Parsed is null)
+                return $"The {label} checkpoint could not be removed because a generation has an invalid filename.";
+            if (!TryRead(file.Path, out var entry, out var reason))
+                return $"The {label} checkpoint could not be removed because a generation could not be verified: " + reason;
+            if (entry!.Record.SessionId != reviewed.SessionId)
+                return $"The {label} checkpoint could not be removed because its session identity is inconsistent.";
+            latest ??= entry;
+        }
+        return latest!.Record == reviewed
+            ? null
+            : $"The {label} recovery checkpoint changed after review and was kept.";
+    }
+
+    private bool RetireUnderGate(Guid sessionId)
+    {
+        foreach (var path in Directory.EnumerateFiles(_directory, $"{sessionId:N}.*{Extension}"))
+            File.Delete(path);
+        return !Directory.EnumerateFiles(_directory, $"{sessionId:N}.*{Extension}").Any();
+    }
+
+    private FileStream OpenSessionGate(Guid sessionId)
+    {
+        var stripe = SessionStripe(sessionId);
+        var path = Path.Combine(_directory, $".recovery-gate-{stripe:x2}");
+        return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private static byte SessionStripe(Guid sessionId) => sessionId.ToByteArray()[0];
+
+    private async Task<FileStream> AcquireSessionGateAsync(Guid sessionId, CancellationToken cancellationToken)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try { return OpenSessionGate(sessionId); }
+            catch (IOException ex) when (IsGateBusy(ex) && elapsed.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+            }
+            catch (IOException ex) when (IsGateBusy(ex))
+            {
+                throw new IOException("Timed out waiting to protect the recovery checkpoint.", ex);
+            }
+        }
+    }
+
+    private static bool IsGateBusy(IOException error) => (error.HResult & 0xffff) is 11 or 32 or 33;
 
 
     public string DirectoryPath => _directory;
@@ -207,46 +322,81 @@ public sealed class RecoveryStore
     public string DamagedDirectory => Path.Combine(_directory, "damaged");
 
     /// <summary>Deletes only unreadable checkpoint files that live directly in the recovery folder; returns how many were removed.</summary>
-    public int DeleteDamaged(IEnumerable<string> paths)
-    {
-        var removed = 0;
-        foreach (var path in paths.Where(IsCheckpointFile))
-        {
-            TryDelete(path);
-            if (!File.Exists(path)) removed++;
-        }
-        return removed;
-    }
+    public int DeleteDamaged(IEnumerable<string> paths) =>
+        CleanupDamaged(paths.Select(path => new CorruptRecovery(path, "")), quarantine: false, requireFingerprint: false);
 
     /// <summary>Moves unreadable checkpoints to <c>damaged\</c> so they are reported once, never again, and never lost. Returns how many moved.</summary>
-    public int Quarantine(IEnumerable<string> paths)
+    public int Quarantine(IEnumerable<string> paths) =>
+        CleanupDamaged(paths.Select(path => new CorruptRecovery(path, "")), quarantine: true, requireFingerprint: false);
+
+    /// <summary>Deletes only the unreadable file versions that were actually reviewed.</summary>
+    public Task<int> DeleteDamagedAsync(IReadOnlyCollection<CorruptRecovery> reviewed) =>
+        Task.Run(() => CleanupDamaged(reviewed, quarantine: false, requireFingerprint: true));
+
+    /// <summary>Moves only the unreadable file versions that were actually reviewed.</summary>
+    public Task<int> QuarantineAsync(IReadOnlyCollection<CorruptRecovery> reviewed) =>
+        Task.Run(() => CleanupDamaged(reviewed, quarantine: true, requireFingerprint: true));
+
+    private int CleanupDamaged(IEnumerable<CorruptRecovery> files, bool quarantine, bool requireFingerprint)
     {
-        var moved = 0;
-        foreach (var path in paths.Where(IsCheckpointFile))
+        var completed = 0;
+        foreach (var file in files)
         {
+            var path = file.Path;
             try
             {
+                if (!IsCheckpointFile(path) || ParseName(path) is not { } parsed) continue;
+                using var gate = OpenSessionGate(parsed.SessionId);
+                if (!IsCheckpointFile(path) || TryRead(path, out _, out _, out var uncertain)) continue;
+                if (requireFingerprint)
+                {
+                    if (file.ContentSha256 is null || Fingerprint(path) != file.ContentSha256) continue;
+                }
+                else if (uncertain) continue;
+                if (!quarantine)
+                {
+                    File.Delete(path);
+                    if (!File.Exists(path)) completed++;
+                    continue;
+                }
                 System.IO.Directory.CreateDirectory(DamagedDirectory);
                 var target = Path.Combine(DamagedDirectory, Path.GetFileName(path));
                 for (var n = 1; File.Exists(target); n++)
                     target = Path.Combine(DamagedDirectory, $"{Path.GetFileNameWithoutExtension(path)}.{n}{Extension}");
                 File.Move(path, target);
-                moved++;
+                completed++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
             }
         }
-        return moved;
+        return completed;
+    }
+
+    private static string? Fingerprint(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return stream.Length <= MaxCheckpointBytes ? Convert.ToHexString(SHA256.HashData(stream)) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private bool IsCheckpointFile(string path) =>
         File.Exists(path) && path.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)
         && string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(_directory).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
 
-    private bool TryRead(string path, out RecoveryEntry? entry, out string reason)
+    private static bool TryRead(string path, out RecoveryEntry? entry, out string reason) =>
+        TryRead(path, out entry, out reason, out _);
+
+    private static bool TryRead(string path, out RecoveryEntry? entry, out string reason, out bool uncertain)
     {
         entry = null;
+        uncertain = false;
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -280,6 +430,11 @@ public sealed class RecoveryStore
                 return false;
             }
 
+            if (ParseName(path) is not { } parsed || parsed.SessionId != header.SessionId)
+            {
+                reason = "Checkpoint filename and session identity do not match.";
+                return false;
+            }
             if (!TextEncodingIds.IsSupported(header.Encoding)
                 || !Enum.IsDefined(header.DominantLineEnding)
                 || (header.HasBom && !TextEncodingIds.SupportsBom(header.Encoding)))
@@ -323,7 +478,13 @@ public sealed class RecoveryStore
             reason = string.Empty;
             return true;
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or DecoderFallbackException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            uncertain = true;
+            reason = ex.Message;
+            return false;
+        }
+        catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
         {
             reason = ex.Message;
             return false;

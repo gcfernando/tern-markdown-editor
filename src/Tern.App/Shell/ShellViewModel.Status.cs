@@ -16,6 +16,10 @@ public interface IUiDispatcher
 
 public sealed partial class ShellViewModel
 {
+    private static readonly string[] FailureTerms = ["could not", "cannot", "failed", "error", "denied", "unavailable"];
+    private static readonly string[] ActionableTerms = ["could not", "cannot", "failed", "unavailable", "error", "denied", "not found",
+        "changed while", "changed during", "try again", "review", "missing", "exceeds",];
+
     public ActivityFeed Activities { get; } = new();
     /// <summary>
     /// UI-thread dispatcher supplied by the host. When set, <see cref="SetStatus"/> called from any other thread is
@@ -24,6 +28,8 @@ public sealed partial class ShellViewModel
     public IUiDispatcher? UiDispatcher { get; set; }
     private StatusSeverity? _explicitStatusSeverity;
     private int _statusGeneration;
+    private readonly object _statusResetGate = new();
+    private CancellationTokenSource? _statusResetCancellation;
     public StatusSeverity StatusSeverity { get; private set; }
     /// <summary>Set by the view while the pointer or keyboard focus is on the status area so the message is not cleared.</summary>
     public bool IsStatusHeld { get; set; }
@@ -58,9 +64,9 @@ public sealed partial class ShellViewModel
         }
     }
 
-    private async Task<bool> TrackActivityAsync(string kind, string? identity, Func<ActivityScope, Task<bool>> work)
+    private async Task<bool> TrackActivityAsync(string kind, string? identity, Func<ActivityScope, Task<bool>> work, Action? cancel = null)
     {
-        using var activity = Activities.Begin(kind, identity);
+        using var activity = Activities.Begin(kind, identity, cancel);
         try
         {
             var result = await work(activity).ConfigureAwait(true);
@@ -74,6 +80,58 @@ public sealed partial class ShellViewModel
             var phase = Activities.Items.FirstOrDefault(item => item.Id == activity.Id)?.Phase;
             activity.Fail((phase is null ? "" : phase + ". ") + ex.Message);
             throw;
+        }
+    }
+
+    private async Task<bool> TrackPreparationAsync(string kind, string? identity, Func<ActivityScope, PreparationCancellation, Task<bool>> work)
+    {
+        using var cancellation = new PreparationCancellation();
+        return await TrackActivityAsync(kind, identity, async activity =>
+        {
+            try { return await work(activity, cancellation).ConfigureAwait(true); }
+            catch (OperationCanceledException) when (cancellation.Token.IsCancellationRequested)
+            {
+                const string message = "Canceled before changing files; the original items and open work were kept.";
+                activity.Cancel(message);
+                SetStatus(message, StatusSeverity.Info);
+                return false;
+            }
+        }, cancellation.Request).ConfigureAwait(true);
+    }
+
+    private sealed class PreparationCancellation : IDisposable
+    {
+        private readonly Lock _gate = new();
+        private readonly CancellationTokenSource _source = new();
+        private bool _committedOrDisposed;
+
+        public CancellationToken Token => _source.Token;
+
+        public void Request()
+        {
+            lock (_gate)
+            {
+                if (!_committedOrDisposed) _source.Cancel();
+            }
+        }
+
+        public void Commit(ActivityScope activity)
+        {
+            lock (_gate)
+            {
+                _source.Token.ThrowIfCancellationRequested();
+                _committedOrDisposed = true;
+            }
+            activity.DisableCancellation();
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                _committedOrDisposed = true;
+                _source.Dispose();
+            }
         }
     }
 
@@ -122,6 +180,9 @@ public sealed partial class ShellViewModel
     private void PublishStatus(string value, StatusSeverity severity)
     {
         var generation = ++_statusGeneration;
+        var expires = !string.IsNullOrWhiteSpace(value) && value != "Ready"
+            && severity is StatusSeverity.Info or StatusSeverity.Success;
+        var cancellation = ReplaceStatusReset(expires);
         if (StatusSeverity != severity)
         {
             StatusSeverity = severity;
@@ -136,8 +197,19 @@ public sealed partial class ShellViewModel
             StatusSeverity.Success => ActivitySeverity.Success,
             _ => ActivitySeverity.Neutral,
         });
-        if (severity is StatusSeverity.Warning or StatusSeverity.Error) return;
-        _ = ReturnToReadyAsync(generation, MinimumDisplayTime(value));
+        if (cancellation is { } token)
+            _ = ReturnToReadyAsync(generation, MinimumDisplayTime(value), token);
+    }
+
+    private CancellationToken? ReplaceStatusReset(bool schedule)
+    {
+        lock (_statusResetGate)
+        {
+            _statusResetCancellation?.Cancel();
+            _statusResetCancellation?.Dispose();
+            _statusResetCancellation = !_disposed && schedule ? new CancellationTokenSource() : null;
+            return _statusResetCancellation?.Token;
+        }
     }
 
     internal static TimeSpan MinimumDisplayTime(string text) => TimeSpan.FromMilliseconds(6000 + 60 * (text?.Length ?? 0));
@@ -147,29 +219,28 @@ public sealed partial class ShellViewModel
     private static StatusSeverity ClassifyLegacyStatus(string value)
     {
         if (!IsActionableStatus(value)) return StatusSeverity.Info;
-        return new[] { "could not", "cannot", "failed", "error", "denied", "unavailable" }
+        return FailureTerms
             .Any(word => value.Contains(word, StringComparison.OrdinalIgnoreCase)) ? StatusSeverity.Error : StatusSeverity.Warning;
     }
 
-    private static bool IsActionableStatus(string value) => new[]
-    {
-        "could not", "cannot", "failed", "unavailable", "error", "denied", "not found",
-        "changed while", "changed during", "try again", "review", "missing", "exceeds",
-    }.Any(word => value.Contains(word, StringComparison.OrdinalIgnoreCase));
+    private static bool IsActionableStatus(string value) => ActionableTerms.Any(word => value.Contains(word, StringComparison.OrdinalIgnoreCase));
 
-    private async Task ReturnToReadyAsync(int generation, TimeSpan minimum)
+    private async Task ReturnToReadyAsync(int generation, TimeSpan minimum, CancellationToken cancellation)
     {
-        try { await Task.Delay(minimum).ConfigureAwait(true); }
-        catch (OperationCanceledException) { return; }
-        while (!_disposed && generation == _statusGeneration)
+        try
         {
-            if (IsStatusHeld || IsBusy || IsIndexing || Volatile.Read(ref _activeStatusOperations) > 0 || StatusMessage.EndsWith('…'))
+            await Task.Delay(minimum, cancellation).ConfigureAwait(true);
+            while (!_disposed && generation == _statusGeneration)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(500)).ConfigureAwait(true);
-                continue;
+                if (IsStatusHeld || IsBusy || IsIndexing || Volatile.Read(ref _activeStatusOperations) > 0 || StatusMessage.EndsWith('…'))
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), cancellation).ConfigureAwait(true);
+                    continue;
+                }
+                StatusMessage = "Ready";
+                return;
             }
-            StatusMessage = "Ready";
-            return;
         }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
     }
 }

@@ -18,7 +18,7 @@ public sealed class PromptWindow : Window
     {
         // A destructive action is never the default button.
         if (defaultIndex == destructiveIndex) defaultIndex = -1;
-        DialogParts.Setup(this, title, 520, 360, DialogGuidance.Confirmation);
+        DialogParts.Setup(this, title, 520, 360, DialogGuidance.Confirmation, fitContentOnFirstOpen: true);
         MaxHeight = 720;
         MinWidth = 360;
         MinHeight = 120;
@@ -26,7 +26,7 @@ public sealed class PromptWindow : Window
         for (var i = 0; i < buttons.Count; i++)
         {
             var index = i;
-            var button = new Button { Content = buttons[i], MinWidth = 96, MinHeight = 34 };
+            var button = new Button { Content = buttons[i], MinWidth = 88, MinHeight = 36 };
             AutomationProperties.SetName(button, buttons[i]);
             button.Click += (_, _) => Close(index);
             if (i == defaultIndex)
@@ -95,11 +95,13 @@ public sealed class PromptWindow : Window
     public static async Task<int> AskAsync(Window owner, string title, string message, IReadOnlyList<string> buttons, int defaultIndex = 0, int cancelIndex = -1, int destructiveIndex = -1)
     {
         var prompt = new PromptWindow(title, message, buttons, defaultIndex, cancelIndex, destructiveIndex);
-        if (owner.Screens.ScreenFromWindow(owner) is { } screen)
+        Avalonia.Platform.Screen? screen;
+        try { screen = owner.Screens.ScreenFromWindow(owner); }
+        catch (ObjectDisposedException) { return cancelIndex; }
+        if (screen is not null)
         {
-            prompt.MaxWidth = Math.Max(1, screen.WorkingArea.Width / screen.Scaling - 32);
-            prompt.MaxHeight = Math.Min(prompt.MaxHeight, Math.Max(1, screen.WorkingArea.Height / screen.Scaling - 64));
-            prompt.Width = Math.Min(prompt.Width, prompt.MaxWidth);
+            prompt.Width = Math.Min(prompt.Width, Math.Max(1, screen.WorkingArea.Width / screen.Scaling - 32));
+            prompt.Height = Math.Min(prompt.Height, Math.Max(1, screen.WorkingArea.Height / screen.Scaling - 64));
         }
         return await prompt.ShowDialog<int?>(owner) ?? cancelIndex;
     }

@@ -31,7 +31,9 @@ public sealed class ShortcutsViewportTests
             Assert.Equal(1, Grid.GetRow(commands));
             Assert.True(commands.Bounds.Height >= 100, $"The commands viewport is {commands.Bounds.Height} at {scale:P0}.");
             Assert.True(commands.Bounds.Width > 100);
-            commands.ScrollIntoView(commands.Items[^1]); Pump(window);
+            var lastCommand = commands.Items[^1];
+            Assert.NotNull(lastCommand);
+            commands.ScrollIntoView(lastCommand); Pump(window);
             Assert.NotNull(commands.ContainerFromIndex(commands.ItemCount - 1));
             editor.BringIntoView(); Pump(window);
             Assert.True(editor.IsEffectivelyVisible);

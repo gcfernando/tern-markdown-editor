@@ -28,7 +28,7 @@ public sealed class ScrollbarPresentationTests
         var original = await PrepareDocument(f, theme);
         var bars = MainBars(f);
         foreach (var bar in bars) AssertGrip(bar);
-        Assert.Equal(BrushColor(bars[0], PreviewKeys.Muted), GripColor(bars[0]));
+        Assert.Equal(BrushColor(bars[0], ThemeManager.ControlBorder), GripColor(bars[0]));
         Assert.All(bars, bar => Assert.Equal(GripColor(bars[0]), GripColor(bar)));
         var outline = f.Window.FindControl<ListBox>("OutlineList")!;
         var outlineViewer = OutlineScroller(f);
@@ -48,7 +48,7 @@ public sealed class ScrollbarPresentationTests
         var thumb = ThumbOf(sourceBar);
         var point = thumb.TranslatePoint(new Point(thumb.Bounds.Width / 2, thumb.Bounds.Height / 2), f.Window)!.Value;
         f.Window.MouseMove(point); Pump(f.Window);
-        Assert.Equal(BrushColor(sourceBar, PreviewKeys.Foreground), GripColor(sourceBar));
+        Assert.Equal(BrushColor(sourceBar, PreviewKeys.Muted), GripColor(sourceBar));
         await Capture(f.Window, $"presentation-{theme}-hover");
         f.Window.MouseDown(point, MouseButton.Left); Pump(f.Window);
         try
@@ -151,7 +151,7 @@ public sealed class ScrollbarPresentationTests
     private static Thumb ThumbOf(ScrollBar bar) => Assert.Single(bar.GetVisualDescendants().OfType<Thumb>());
 
     private static Border GripOf(ScrollBar bar) => Assert.Single(ThumbOf(bar).GetVisualDescendants().OfType<Border>()
-        .Where(border => border.IsEffectivelyVisible && border.Background is ISolidColorBrush));
+, border => border.IsEffectivelyVisible && border.Background is ISolidColorBrush);
 
     private static Color GripColor(ScrollBar bar) => Assert.IsAssignableFrom<ISolidColorBrush>(GripOf(bar).Background).Color;
 

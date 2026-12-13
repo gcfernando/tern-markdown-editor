@@ -6,6 +6,8 @@ namespace Tern.App.Tests;
 /// <summary>Discovery, automatic selection, coverage and report filling for Explore your notes.</summary>
 public sealed class KnowledgeDiscoveryTests
 {
+    private static readonly string[] VersionHeadings = ["1.2.0", "1.10.0", "1.9.0"];
+
     private static async Task<ShellFixture> ProjectAsync()
     {
         var f = new ShellFixture();
@@ -53,7 +55,7 @@ public sealed class KnowledgeDiscoveryTests
     [Fact]
     public void Newest_release_is_chosen_by_version_not_by_position()
     {
-        var headings = new[] { "1.2.0", "1.10.0", "1.9.0" }.Select((text, index) => new Tern.Markdown.HeadingInfo(2, text, text, index + 1, default)).ToArray();
+        var headings = VersionHeadings.Select((text, index) => new Tern.Markdown.HeadingInfo(2, text, text, index + 1, default)).ToArray();
         Assert.Equal(1, KnowledgeRanking.NewestRelease(headings)!.Value.HeadingIndex);
     }
 
@@ -165,6 +167,21 @@ public sealed class KnowledgeDiscoveryTests
         Assert.Empty(result.Sources);
         Assert.Equal(KnowledgeEmptyReason.UnsupportedFiles, result.Coverage.EmptyReason);
         Assert.Contains("invoice-march.pdf", result.Coverage.ExplainEmpty().Why);
+    }
+
+    [Fact]
+    public async Task An_indefinite_article_does_not_opt_in_to_license_files()
+    {
+        using var fixture = new ShellFixture();
+        var subject = "item" + Guid.NewGuid().ToString("N");
+        await fixture.WriteAsync("LICENSE.md", $"# License\n\nA {subject} is documented here.");
+        using var workspace = await WorkspaceSession.OpenAsync(fixture.Docs, fixture.Root.File("index"));
+        var retrieval = new KnowledgeRetrieval();
+        var ordinary = await retrieval.SearchAsync(workspace, $"Is there a {subject}?", new());
+        Assert.Empty(ordinary.Sources);
+        Assert.True(ordinary.Coverage.HiddenMatches > 0);
+        var explicitRequest = await retrieval.SearchAsync(workspace, $"License for {subject}", new());
+        Assert.Contains(explicitRequest.Sources, source => source.RelativePath == "LICENSE.md");
     }
 
     [Fact]

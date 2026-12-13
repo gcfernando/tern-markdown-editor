@@ -15,6 +15,8 @@ namespace Tern.Desktop.Tests;
 
 public class CurrentDialogConventionTests
 {
+    private static readonly string[] ExpectedIgnorePatterns = ["drafts/", "private/**"];
+
     private static T Find<T>(Visual window, string name) where T : Control => window.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetName(c) == name);
     private static async Task Settle() { await Task.Delay(100); Dispatcher.UIThread.RunJobs(); }
 
@@ -28,7 +30,7 @@ public class CurrentDialogConventionTests
             window.Show(fixture.Window);
             await Settle();
             Assert.True(window.CanResize);
-            Assert.False(window.CanMaximize);
+            Assert.True(window.CanMaximize);
             Assert.False(window.CanMinimize);
             Assert.True(window.MinWidth > 0 && window.MinHeight > 0);
             Assert.True(window.Width <= window.MaxWidth && window.Height <= window.MaxHeight);
@@ -65,7 +67,7 @@ public class CurrentDialogConventionTests
         Assert.True(settings.PreviewFullWidth);
         Find<CheckBox>(window, "Use full preview width").IsChecked = false;
         Assert.False(settings.PreviewFullWidth);
-        Find<NumericUpDown>(window, "Interface text scale").Value = 1.25m;
+        Find<ComboBox>(window, "Interface text scale").SelectedItem = 1.25;
         Assert.Equal(1.25, settings.UiScale);
         Find<NumericUpDown>(window, "Library width").Value = 320;
         Assert.Equal(320, settings.SidebarWidth);
@@ -76,12 +78,12 @@ public class CurrentDialogConventionTests
         var exclusions = Find<TextBox>(window, "Workspace exclusion patterns");
         exclusions.Focus();
         exclusions.Text = "drafts/\nprivate/**\n";
-        Find<Button>(window, "Close settings").Focus();
+        Find<Button>(window, "Apply settings and close").Focus();
         Dispatcher.UIThread.RunJobs();
-        Assert.Equal(new[] { "drafts/", "private/**" }, settings.WorkspaceExclusions);
+        Assert.Equal(ExpectedIgnorePatterns, settings.WorkspaceExclusions);
         Assert.Empty(live.WorkspaceExclusions);
         Assert.True(live.PreviewFullWidth);
-        Find<Button>(window, "Close settings").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Find<Button>(window, "Apply settings and close").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Equal(settings.WorkspaceExclusions, live.WorkspaceExclusions);
         Assert.False(live.PreviewFullWidth);
     }

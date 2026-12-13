@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using Tern.App;
+using Tern.App.AI;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -16,47 +17,47 @@ namespace Tern.Desktop.Tests;
 
 public sealed class AIConnectionWizardTests
 {
+    private static readonly string[] ExpectedMessageRoles = ["system", "user"];
+
     [AvaloniaFact]
-    public void Saving_and_reloading_an_untested_profile_makes_no_request_and_stores_no_message()
+    public async Task Saving_and_reloading_a_tested_profile_stores_no_message_and_makes_no_extra_request()
     {
         using var f = new DesktopFixture(); var calls = 0; var vault = new Vault();
-        using (var window = Create(f, (_, _) => { calls++; return Task.FromResult(Json("{}")); }, vault))
+        using (var window = Create(f, (_, _) => { calls++; return Task.FromResult(Json("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}")); }, vault))
         {
             Next(window); Fill(window);
-            Find<TextBox>(window, "Connection name").Text = "Untested service";
-            Next(window); TryMessage(window);
-            Find<TextBox>(window, "Exact message to send").Text = "Private message that must not be saved";
+            Find<TextBox>(window, "Connection name").Text = "Tested service";
+            window.AssumeConnectedForTests();
+            Next(window); Next(window); Next(window);
+            Assert.False(Find<Button>(window, "Save connection").IsEnabled);
+            Click(Find<Button>(window, "Validate AI connection"));
+            await Until(() => Find<Button>(window, "Save connection").IsEnabled);
+            Assert.Equal(1, calls);
             Click(Find<Button>(window, "Save connection"));
             Assert.Contains("Connection saved", Find<TextBlock>(window, "AI connection status").Text, StringComparison.Ordinal);
-            Assert.Equal(0, calls); Assert.True(f.Window.AIBar.IsVisible);
+            Assert.Equal(1, calls);
             var metadata = File.ReadAllText(new AIProfileStore(f.Shell.Paths.SettingsDirectory).FilePath);
-            Assert.DoesNotContain("Private message", metadata, StringComparison.Ordinal);
             Assert.DoesNotContain("test-only-key", metadata, StringComparison.Ordinal);
             window.Close();
         }
         using var loaded = Create(f, (_, _) => { calls++; return Task.FromResult(Json("{}")); }, vault);
-        Find<ComboBox>(loaded, "Saved AI connections").SelectedIndex = 0; Pump(loaded); Next(loaded); Next(loaded);
-        Assert.Equal(0, calls);
-        Assert.Contains("Not tested", Find<TextBlock>(loaded, "AI validation status").Text, StringComparison.Ordinal);
+        Find<ComboBox>(loaded, "Saved AI connections").SelectedIndex = 0; Pump(loaded);
+        Assert.Equal(1, calls);
         Assert.Empty(Find<TextBox>(loaded, "API key (saved only when you choose Save connection)").Text!);
         loaded.Close();
     }
-
     [AvaloniaFact]
-    public void Required_fields_and_blank_messages_cannot_be_sent_and_manual_models_are_not_claimed_verified()
+    public void Required_fields_gate_validation_and_review_only_offers_the_generation_probe()
     {
         using var f = new DesktopFixture(); var calls = 0;
         using var window = Create(f, (_, _) => { calls++; return Task.FromResult(Json("{}")); });
         Next(window); Next(window);
         Assert.StartsWith("Step 2", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
-        Assert.True(Find<TextBlock>(window, "AI model error").IsVisible);
         Assert.True(Find<TextBlock>(window, "AI credential error").IsVisible);
-        Fill(window); Next(window); TryMessage(window);
+        Fill(window); Next(window); Next(window); Next(window);
         Assert.Contains("Model not verified", Find<TextBlock>(window, "AI validation status").Text, StringComparison.Ordinal);
-        Find<TextBox>(window, "Exact message to send").Text = " \n "; Pump(window);
-        Consent(window); Pump(window);
-        Assert.False(Button(window, "Send request").IsEnabled);
-        Click(Button(window, "Send request")); Assert.Equal(0, calls);
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<Expander>(), e => Equals(e.Header, "Try a message (optional)"));
+        Assert.Equal(0, calls);
         window.Close();
     }
 
@@ -91,42 +92,55 @@ public sealed class AIConnectionWizardTests
     }
 
     [AvaloniaFact]
-    public void Saved_custom_urls_and_blank_stored_credentials_survive_rename_and_deletion_can_be_canceled()
+    public async Task Saved_custom_urls_and_blank_stored_credentials_survive_rename_and_deletion_can_be_canceled()
     {
         using var f = new DesktopFixture(); var vault = new Vault(); var delete = false;
         var profile = Profile() with { Endpoint = "https://custom.test/team/chat", UseCustomEndpoint = true, ServiceId = "openai" };
         var store = new AIProfileStore(f.Shell.Paths.SettingsDirectory); store.Save([profile]); vault.Save(profile.Id, "test-stored-secret");
         using var window = new AIConnectionsWindow(f.Shell.Paths.SettingsDirectory, vault,
-            confirmDiscard: _ => Task.FromResult(true), confirmDelete: _ => Task.FromResult(delete));
+            connectionClient: new AIConnectionClient(new Handler((_, _) => Task.FromResult(Json("""{"choices":[{"message":{"content":"OK"}}]}""")))),
+            confirmDiscard: _ => Task.FromResult(true), confirmDelete: _ => Task.FromResult(delete), confirmAnother: _ => Task.FromResult(true));
         window.Show(f.Window); Find<ComboBox>(window, "Saved AI connections").SelectedIndex = 0; Pump(window); Next(window);
         Assert.Equal(profile.Endpoint, Find<TextBox>(window, "Full AI endpoint").Text);
         Assert.True(Find<CheckBox>(window, "Use custom AI endpoint").IsChecked);
         Assert.Empty(Find<TextBox>(window, "API key (saved only when you choose Save connection)").Text!);
         Find<TextBox>(window, "Connection name").Text = "Renamed";
         Next(window);
+        Click(Find<Button>(window, "Validate AI connection"));
+        await Until(() => Find<Button>(window, "Save connection").IsEnabled);
         Click(Find<Button>(window, "Save connection"));
         Assert.Equal("test-stored-secret", vault.Read(profile.Id));
         var saved = Assert.Single(store.Load());
+        Assert.Equal("Renamed", saved.Name);
         Assert.Equal(profile.Id, saved.Id); Assert.Equal(profile.Endpoint, saved.Endpoint);
         Assert.Equal("openai", saved.ServiceId); Assert.Equal("chat-completions", saved.Provider);
         Assert.DoesNotContain("test-stored-secret", File.ReadAllText(store.FilePath), StringComparison.Ordinal);
-        Back(window); Back(window);
+        Find<ComboBox>(window, "Saved AI connections").SelectedIndex = 0; Pump(window);
         Click(Find<Button>(window, "Delete AI connection"));
         Assert.Single(store.Load()); Assert.Equal("test-stored-secret", vault.Read(profile.Id));
         delete = true; Click(Find<Button>(window, "Delete AI connection"));
         Assert.Empty(store.Load()); Assert.Null(vault.Read(profile.Id));
-        Assert.Null(f.Window.AIConnectionPicker.SelectedItem);
-        Assert.Contains("set up", f.Window.FindControl<Button>("AIEntryButton")!.Content!.ToString());
+        Assert.Null(f.Window.AIWorkspace.SelectedConnection);
         window.Close();
     }
 
     [AvaloniaFact]
-    public void A_stored_credential_cannot_be_forwarded_to_a_new_origin_without_explicit_permission()
+    public async Task A_stored_credential_cannot_be_forwarded_to_a_new_origin_without_explicit_permission()
     {
         using var f = new DesktopFixture(); var vault = new Vault(); var calls = 0;
-        var profile = Profile(); var store = new AIProfileStore(f.Shell.Paths.SettingsDirectory);
+        var profile = Profile();
+        var protocol = AIConfig.CloneProtocol(profile.Protocol);
+        protocol.Name = Guid.NewGuid().ToString("N");
+        profile = profile with { Settings = protocol };
+        var store = new AIProfileStore(f.Shell.Paths.SettingsDirectory);
         store.Save([profile]); vault.Save(profile.Id, "test-stored-secret");
-        using var window = Create(f, (_, _) => { calls++; return Task.FromResult(Json("{}")); }, vault);
+        using var window = Create(f, (request, _) =>
+        {
+            calls++;
+            Assert.Equal("https://changed.test/team/chat", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("test-stored-secret", request.Headers.Authorization?.Parameter);
+            return Task.FromResult(Json("""{"choices":[{"message":{"content":"OK"}}]}"""));
+        }, vault);
         Find<ComboBox>(window, "Saved AI connections").SelectedIndex = 0; Pump(window); Next(window); Advanced(window);
         Find<CheckBox>(window, "Use custom AI endpoint").IsChecked = true;
         Find<TextBox>(window, "Full AI endpoint").Text = "https://changed.test/team/chat";
@@ -135,8 +149,16 @@ public sealed class AIConnectionWizardTests
         Assert.Equal(0, calls);
         Assert.Contains("origin", Find<TextBlock>(window, "AI credential error").Text, StringComparison.Ordinal);
         Assert.Equal(profile.Endpoint, Assert.Single(store.Load()).Endpoint);
-        Find<CheckBox>(window, "Allow credential at changed destination").IsChecked = true;
+        var consent = Find<CheckBox>(window, "Allow credential at changed destination");
+        Assert.Contains(protocol.Name, Assert.IsType<string>(consent.Content), StringComparison.Ordinal);
+        consent.IsChecked = true;
         Next(window);
+        Assert.Contains(protocol.Name, Find<TextBlock>(window, "Reviewed AI destination").Text, StringComparison.Ordinal);
+        Click(Find<Button>(window, "Save connection"));
+        Assert.Equal(profile.Endpoint, Assert.Single(store.Load()).Endpoint);
+        Click(Find<Button>(window, "Validate AI connection"));
+        await Until(() => Find<Button>(window, "Save connection").IsEnabled);
+        Assert.Equal(1, calls);
         Click(Find<Button>(window, "Save connection"));
         Assert.Equal("https://changed.test/team/chat", Assert.Single(store.Load()).Endpoint);
         Assert.Equal("test-stored-secret", vault.Read(profile.Id));
@@ -149,40 +171,13 @@ public sealed class AIConnectionWizardTests
         using var f = new DesktopFixture();
         var completed = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var window = Create(f, (_, _) => completed.Task);
-        Next(window); Fill(window); Next(window);
+        Next(window); Fill(window); Next(window); Next(window); Next(window);
         Click(Find<Button>(window, "Validate AI connection"));
-        Find<TextBox>(window, "Model name").Text = "changed-model"; Pump(window);
+        Find<TextBox>(window, "Smart model").Text = "changed-model"; Pump(window);
         completed.SetResult(Json("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}"));
         await Until(() => Find<Button>(window, "Validate AI connection").IsEnabled);
         Assert.Contains("Model not verified", Find<TextBlock>(window, "AI validation status").Text, StringComparison.Ordinal);
         Assert.DoesNotContain("Model is listed", Find<TextBlock>(window, "AI validation status").Text, StringComparison.Ordinal);
-        window.Close();
-    }
-
-    [AvaloniaFact]
-    public async Task Reviewed_whitespace_is_preserved_double_submit_sends_once_and_model_errors_block_until_corrected()
-    {
-        using var f = new DesktopFixture(); var calls = 0; string? sent = null;
-        var completed = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var window = Create(f, async (request, token) =>
-        {
-            calls++; using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
-            sent = json.RootElement.GetProperty("messages").EnumerateArray().Single(item => item.GetProperty("role").GetString() == "user").GetProperty("content").GetString();
-            return await completed.Task;
-        });
-        Next(window); Fill(window); Next(window);
-        const string message = "  Exact question\nSecond line  \n";
-        TryMessage(window);
-        Find<TextBox>(window, "Exact message to send").Text = message; Pump(window); Consent(window);
-        Click(Button(window, "Send request")); Click(Button(window, "Send request"));
-        Assert.Equal(1, calls); Assert.Equal(AIRequest.ConnectionTest(message).UserInput, sent);
-        completed.SetResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{\"error\":{\"code\":\"model_not_found\",\"message\":\"model unavailable\"}}") });
-        await Until(() => Find<TextBlock>(window, "AI connection status").Text?.Contains("model is unavailable", StringComparison.Ordinal) == true);
-        Consent(window); Assert.False(Button(window, "Send request").IsEnabled);
-        Click(Find<Button>(window, "Previous step")); Find<TextBox>(window, "Model name").Text = "corrected-model";
-        Next(window); Consent(window);
-        Assert.True(Button(window, "Send request").IsEnabled);
-        Assert.Contains("Model not verified", Find<TextBlock>(window, "AI validation status").Text, StringComparison.Ordinal);
         window.Close();
     }
 
@@ -195,8 +190,8 @@ public sealed class AIConnectionWizardTests
             calls++; method = request.Method; body = await request.Content!.ReadAsStringAsync(token);
             return Json("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}");
         });
-        Next(window); Fill(window); Next(window);
-        Assert.Contains("Validate and save", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
+        Next(window); Fill(window); Next(window); Next(window); Next(window);
+        Assert.Contains("Review and save", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
         Assert.True(Find<Button>(window, "Validate AI connection").IsEffectivelyVisible);
         Assert.True(Find<Button>(window, "Save connection").IsEffectivelyVisible);
         Assert.Equal(0, calls);
@@ -206,9 +201,9 @@ public sealed class AIConnectionWizardTests
         using var json = JsonDocument.Parse(body!);
         Assert.Equal("ssss", json.RootElement.GetProperty("model").GetString());
         var messages = json.RootElement.GetProperty("messages").EnumerateArray().ToArray();
-        Assert.Equal(new[] { "system", "user" }, messages.Select(item => item.GetProperty("role").GetString()));
+        Assert.Equal(ExpectedMessageRoles, messages.Select(item => item.GetProperty("role").GetString()));
         Assert.Equal(AIRequest.ConnectionTest(AIConnectionClient.ValidationMessage).Instructions, messages[0].GetProperty("content").GetString());
-        Assert.Equal(AIRequest.ConnectionTest(AIConnectionClient.ValidationMessage).UserInput, messages[1].GetProperty("content").GetString());
+        Assert.Equal(AIRequest.ConnectionTest(AIConnectionClient.StructuredValidationMessage).UserInput, messages[1].GetProperty("content").GetString());
         Assert.Contains("Generation endpoint responded", Find<TextBlock>(window, "AI validation status").Text, StringComparison.Ordinal);
         Click(Find<Button>(window, "Save connection"));
         Assert.Equal(1, calls); Assert.Single(new AIProfileStore(f.Shell.Paths.SettingsDirectory).Load());
@@ -224,7 +219,7 @@ public sealed class AIConnectionWizardTests
             ? Json("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}")
             : new HttpResponseMessage(HttpStatusCode.Unauthorized)
             { Content = new StringContent("{\"error\":{\"message\":\"invalid API key\"}}") }));
-        Next(window); Fill(window); Next(window);
+        Next(window); Fill(window); Next(window); Next(window); Next(window);
         Click(Find<Button>(window, "Validate AI connection"));
         await Until(() => Find<TextBlock>(window, "AI connection status").Text?.Contains("Validation succeeded", StringComparison.Ordinal) == true);
         Click(Find<Button>(window, "Validate AI connection"));
@@ -232,8 +227,7 @@ public sealed class AIConnectionWizardTests
         Assert.Contains("Check failed", Find<TextBlock>(window, "AI validation status").Text, StringComparison.Ordinal);
         Assert.DoesNotContain("Validation succeeded", Find<TextBlock>(window, "AI connection status").Text, StringComparison.Ordinal);
         Assert.False(string.IsNullOrWhiteSpace(Find<TextBlock>(window, "AI connection status").Text));
-        Click(Find<Button>(window, "Save connection"));
-        Assert.Contains("Validate it", Find<TextBlock>(window, "AI connection status").Text, StringComparison.Ordinal);
+        Assert.False(Find<Button>(window, "Save connection").IsEnabled);
         Assert.DoesNotContain("ready to use", Find<TextBlock>(window, "AI connection status").Text, StringComparison.Ordinal);
         window.Close();
     }
@@ -247,35 +241,302 @@ public sealed class AIConnectionWizardTests
         Assert.True(Find<Button>(window, "Next step").IsEffectivelyVisible);
         Assert.False(Find<Button>(window, "Validate AI connection").IsEffectivelyVisible);
         Assert.False(Find<Button>(window, "Save connection").IsEffectivelyVisible);
-        Assert.False(Button(window, "Send request").IsEffectivelyVisible);
         Assert.True(Find<TextBox>(window, "Connection name").IsEffectivelyVisible);
-        Fill(window); Next(window);
+        Fill(window); Next(window); Next(window); Next(window);
         Assert.False(Find<Button>(window, "Next step").IsEffectivelyVisible);
         Assert.True(Find<Button>(window, "Validate AI connection").IsEffectivelyVisible);
         Assert.True(Find<Button>(window, "Save connection").IsEffectivelyVisible);
         window.Close();
     }
 
-    private static AIConnectionProfile Profile() => new(Guid.NewGuid().ToString("N"), "Saved service", "chat-completions", AIServices.Get("openai").Endpoint, "test-model", "openai");
-    private static AIConnectionsWindow Create(DesktopFixture f, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send, Vault? vault = null)
+    [Fact]
+    public void Recommended_model_comes_from_published_data_and_never_from_model_names()
     {
-        var window = new AIConnectionsWindow(f.Shell.Paths.SettingsDirectory, vault ?? new Vault(), connectionClient: new AIConnectionClient(new Handler(send)), confirmDiscard: _ => Task.FromResult(true));
+        var ids = Enumerable.Range(0, 94).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
+        var capabilities = ids.ToDictionary(id => id, _ => (bool?)null, StringComparer.Ordinal);
+        Assert.Equal((ids[0], ids[0]), AIConnectionRules.RecommendModels(ids, capabilities));
+        var compatible = ids[Random.Shared.Next(ids.Length)];
+        foreach (var id in ids) capabilities[id] = id == compatible;
+        Random.Shared.Shuffle(ids);
+        Assert.Equal((compatible, compatible), AIConnectionRules.RecommendModels(ids, capabilities));
+        var other = ids.First(id => id != compatible);
+        capabilities[other] = null;
+        Assert.Equal((compatible, compatible), AIConnectionRules.RecommendModels(ids, capabilities));
+        capabilities[other] = true;
+        var first = ids.First(id => capabilities[id] == true);
+        Assert.Equal((first, first), AIConnectionRules.RecommendModels(ids, capabilities));
+        capabilities[other] = false;
+        capabilities[compatible] = false;
+        Assert.Equal(("", ""), AIConnectionRules.RecommendModels(ids, capabilities));
+        Assert.Equal(("", ""), AIConnectionRules.RecommendModels([], capabilities));
+    }
+
+    [Fact]
+    public async Task Discovery_uses_the_configured_operation_and_modalities_for_an_opaque_mixed_catalog()
+    {
+        string compatible = Guid.NewGuid().ToString("N"), unknown = Guid.NewGuid().ToString("N");
+        string url = "https://service.test/tenant/generate-text";
+        var architecture = new { input_modalities = new[] { "image", "text" }, output_modalities = new[] { "text" } };
+        var unrelatedOperations = new[] { "/other-operation" };
+        var rows = Enumerable.Range(0, 94).Select(_ => (object)new
+        {
+            id = Guid.NewGuid().ToString("N"), supported_endpoints = unrelatedOperations
+        }).Append(new { id = compatible, architecture, supported_endpoints = new[] { new Uri(url).AbsolutePath } })
+          .Append(new { id = unknown }).ToArray();
+        Random.Shared.Shuffle(rows);
+        using var client = new AIConnectionClient(new Handler((_, _) =>
+            Task.FromResult(Json(JsonSerializer.Serialize(new { data = rows })))));
+        var input = new AIConnectionInputs("openai", "chat-completions", url, "", "synthetic", DiscoveryEndpoint: "https://service.test/tenant/models");
+        var catalog = await client.CheckAsync(input, TestContext.Current.CancellationToken);
+        Assert.Equal(96, catalog.Models.Count);
+        Assert.Equal(true, catalog.TextGeneration[compatible]);
+        Assert.Null(catalog.TextGeneration[unknown]);
+        Assert.Equal(94, catalog.TextGeneration.Values.Count(support => support == false));
+        Assert.Equal((compatible, compatible), AIConnectionRules.RecommendModels(catalog.Models, catalog.TextGeneration));
+    }
+
+    [Fact]
+    public async Task Id_only_catalog_recovers_the_documented_pair_and_binds_the_selected_effort_to_both_roles()
+    {
+        const string fast = "gpt-6-luna", smart = "gpt-6.2-astra";
+        string[] ids = ["unrelated-model", smart, fast];
+        using var client = new AIConnectionClient(new Handler((_, _) =>
+            Task.FromResult(Json(JsonSerializer.Serialize(new { data = ids.Select(id => new { id }) })))));
+        var service = AIServices.Get("openai");
+        var input = new AIConnectionInputs(service.Id, service.Protocol, service.Endpoint, "", "synthetic");
+        var catalog = await client.CheckAsync(input, TestContext.Current.CancellationToken);
+        Assert.Equal(ids.Length, catalog.Models.Count);
+        Assert.Equal((fast, smart), AIConnectionRules.RecommendModels(catalog.Models, catalog.TextGeneration, catalog.Capacities, service.Id));
+        AIModelCapabilities Capability(string model) => new(model, true, true, catalog.Capacities[model])
+            { ReasoningOptions = catalog.ReasoningChoices[model] };
+        var profile = new AIConnectionProfile("test", "Writing", service.Protocol, service.Endpoint, smart, service.Id)
+        {
+            FastModel = fast, FastCapabilities = Capability(fast), SmartCapabilities = Capability(smart),
+            FastReasoningEffort = "high", ReasoningEffort = "high"
+        };
+        var adapter = AIProviders.For(profile);
+        foreach (var feature in AIFeatureProfiles.All.DistinctBy(f => f.Tier))
+        {
+            var request = profile.Bind(AIRequest.Create(feature.Purpose, "Instructions", "Question"));
+            var model = profile.RouteFor(feature.Purpose).Model;
+            var options = AIWireOptions.For(request, new Uri(service.Endpoint), model, adapter);
+            using var body = JsonDocument.Parse(adapter.CreateRequest(model, request, "system", options));
+            Assert.Equal("high", body.RootElement.GetProperty("reasoning_effort").GetString());
+        }
+
+        var custom = input with { Endpoint = "https://example.test/generate", DiscoveryEndpoint = "https://example.test/models" };
+        var other = await client.CheckAsync(custom, TestContext.Current.CancellationToken);
+        Assert.Null(other.TextGeneration[fast]);
+        Assert.Empty(other.ReasoningChoices[smart]);
+    }
+
+    [Fact]
+    public void Published_context_windows_are_read_whatever_the_provider_calls_them()
+    {
+        int? Read(string json) { using var d = System.Text.Json.JsonDocument.Parse(json); var limits = AIModelCatalogReader.ReadCapacity(d.RootElement); return limits.MaximumInputTokens ?? limits.ContextTokens; }
+        Assert.Equal(131072, Read("""{"id":"a","context_length":131072}"""));
+        Assert.Equal(1048576, Read("""{"name":"b","inputTokenLimit":1048576,"outputTokenLimit":8192}"""));
+        Assert.Equal(200000, Read("""{"id":"c","limits":{"max_input_tokens":200000}}"""));
+        Assert.Null(Read("""{"id":"d","created":1700000000}"""));
+        using var entry = JsonDocument.Parse("""{"id":"opaque","context_window":100000,"max_input_tokens":5100,"unrelated":{"max_input_tokens":999999}}""");
+        var capacity = AIModelCatalogReader.ReadCapacity(entry.RootElement);
+        Assert.Equal(5100, capacity.InputBudget(1000));
+        Assert.Equal(2000, capacity.InputBudget(98000));
+        Assert.Equal(0, capacity.InputBudget(110000));
+        Assert.Equal(5100, capacity.InputCeiling(null));
+        Assert.Equal(3200, new AIModelCapacity(null, 3200).InputCeiling(null));
+        Assert.Equal(3200, new AIModelCapacity(8000, 3200).InputCeiling(null));
+        Assert.Null(new AIModelCapacity(null, null).InputCeiling(null));
+
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Discovery_retains_independent_restrictive_limits_for_duplicate_ids(bool reverse)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        var rows = new[] {
+            new { id, max_input_tokens = 7100, context_window = 15000 },
+            new { id, max_input_tokens = 12000, context_window = 9100 }
+        };
+        if (reverse) Array.Reverse(rows);
+        using var client = new AIConnectionClient(new Handler((_, _) =>
+            Task.FromResult(Json(JsonSerializer.Serialize(new { data = rows })))));
+        var input = new AIConnectionInputs("openai", "chat-completions", "https://service.test/v1/chat/completions", id, "synthetic", DiscoveryEndpoint: "https://service.test/v1/models");
+        var result = await client.CheckAsync(input, TestContext.Current.CancellationToken);
+        Assert.Equal(id, Assert.Single(result.Models));
+        Assert.Equal(7100, result.Capacities[id].MaximumInputTokens);
+        Assert.Equal(9100, result.Capacities[id].ContextTokens);
+    }
+
+    [AvaloniaFact]
+    public void Start_page_separates_new_from_manage_and_footer_keeps_back_left_and_next_cancel_right()
+    {
+        using var f = new DesktopFixture();
+        using var window = Create(f, (_, _) => throw new InvalidOperationException("No automatic requests expected"));
+        Assert.EndsWith("Start", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
+        Assert.False(Find<Button>(window, "Previous step").IsEffectivelyVisible);
+        Next(window);
+        Assert.True(Find<Button>(window, "Previous step").IsEffectivelyVisible);
+        var back = Find<Button>(window, "Previous step").TranslatePoint(default, window)!.Value.X;
+        var next = Find<Button>(window, "Next step").TranslatePoint(default, window)!.Value.X;
+        var cancel = Find<Button>(window, "Cancel and close").TranslatePoint(default, window)!.Value.X;
+        Assert.True(back < next && next < cancel);
+        Assert.DoesNotContain(window.GetVisualDescendants().OfType<CheckBox>(), c => AutomationProperties.GetName(c)?.Contains("Send the shown", StringComparison.Ordinal) == true);
+        window.Close();
+    }
+    [AvaloniaFact]
+    public async Task Validate_tests_each_distinct_model_once_and_names_the_failing_tier()
+    {
+        using var f = new DesktopFixture(); var models = new List<string>();
+        using var window = Create(f, (request, _) =>
+        {
+            var body = request.Content!.ReadAsStringAsync(TestContext.Current.CancellationToken).Result;
+            var model = JsonElement.Parse(body).GetProperty("model").GetString()!; models.Add(model);
+            return Task.FromResult(model == "big-smart" ? new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("""{"error":{"message":"model not found"}}""") }
+                : Json("""{"choices":[{"message":{"content":"OK"}}]}"""));
+        });
+        Next(window); Fill(window);
+        Find<TextBox>(window, "Fast model").Text = "small-fast"; Find<TextBox>(window, "Smart model").Text = "big-smart"; Pump(window);
+        Next(window); Click(Find<Button>(window, "Validate AI connection"));
+        await Until(() => models.Count == 2);
+        await Until(() => Find<TextBlock>(window, "AI connection status").Text!.Contains("Smart model 'big-smart' failed", StringComparison.Ordinal));
+        Assert.Equal(["small-fast", "big-smart"], models);
+        Assert.DoesNotContain("Fast model 'small-fast' failed", Find<TextBlock>(window, "AI connection status").Text, StringComparison.Ordinal);
+        window.Close();
+    }
+
+    [AvaloniaTheory]
+    [InlineData("same", "same")]
+    [InlineData("", "only-smart")]
+    [InlineData("only-fast", "")]
+    public async Task Validate_sends_one_request_when_both_tiers_use_the_same_effective_model(string fast, string smart)
+    {
+        using var f = new DesktopFixture(); var calls = 0;
+        using var window = Create(f, (_, _) => { calls++; return Task.FromResult(Json("""{"choices":[{"message":{"content":"OK"}}]}""")); });
+        Next(window); Fill(window);
+        Find<TextBox>(window, "Fast model").Text = fast; Find<TextBox>(window, "Smart model").Text = smart; Pump(window);
+        Next(window); Click(Find<Button>(window, "Validate AI connection"));
+        await Until(() => Find<TextBlock>(window, "AI connection status").Text!.StartsWith("Validation succeeded", StringComparison.Ordinal));
+        Assert.Equal(1, calls);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task Connect_rejects_duplicate_names_before_discovery_and_keeps_the_model_count_for_a_unique_name()
+    {
+        using var fixture = new DesktopFixture();
+        new AIProfileStore(fixture.Shell.Paths.SettingsDirectory).Save([Profile() with { Name = "OpenAI API" }]);
+        int calls = 0;
+        using var window = Create(fixture, (_, _) =>
+        {
+            calls++;
+            return Task.FromResult(Json("""{"data":[{"id":"model-one"},{"id":"model-two"}]}"""));
+        });
+        Next(window);
+        var name = Find<TextBox>(window, "Connection name");
+        var validate = Find<Button>(window, "Validate key");
+        var error = Find<TextBlock>(window, "AI name error");
+        Find<TextBox>(window, "API key (saved only when you choose Save connection)").Text = "synthetic";
+        name.Text = "  OPENai Api ";
+        Pump(window);
+        Assert.True(error.IsEffectivelyVisible);
+        Assert.Contains("already exists", error.Text);
+        Assert.False(validate.IsEnabled);
+        Assert.False(Find<Button>(window, "Next step").IsEnabled);
+        Click(validate);
+        Assert.Equal(0, calls);
+        name.Text = "OpenAI research";
+        Pump(window);
+        Assert.False(error.IsVisible);
+        Assert.True(validate.IsEnabled);
+        Click(validate);
+        await Until(() => Find<Button>(window, "Next step").IsEnabled);
+        Assert.Equal(1, calls);
+        Assert.Contains("2 models loaded", Find<TextBlock>(window, "AI connection status").Text);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void Next_stays_off_until_the_connection_name_is_valid()
+    {
+        using var f = new DesktopFixture();
+        using var window = Create(f, (_, _) => Task.FromResult(Json("{}")));
+        Next(window); Fill(window);
+        Find<TextBox>(window, "Connection name").Text = ""; Pump(window);
+        Assert.False(Find<Button>(window, "Next step").IsEnabled);
+        Find<TextBox>(window, "Connection name").Text = "Work service"; Pump(window);
+        Assert.True(Find<Button>(window, "Next step").IsEnabled);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task Saving_asks_about_another_connection_and_No_closes_the_window()
+    {
+        using var f = new DesktopFixture(); var asked = 0;
+        var window = Create(f, (_, _) => Task.FromResult(Json("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}")), another: _ => { asked++; return Task.FromResult(false); });
+        Next(window); Fill(window); Find<TextBox>(window, "Connection name").Text = "Ask service";
+        Next(window); Next(window); Next(window);
+        Click(Find<Button>(window, "Validate AI connection"));
+        await Until(() => Find<Button>(window, "Save connection").IsEnabled);
+        Click(Find<Button>(window, "Save connection"));
+        await Until(() => !window.IsVisible);
+        Assert.Equal(1, asked);
+    }
+
+    [AvaloniaFact]
+    public async Task A_saved_connection_can_be_renamed_from_the_manage_list_without_opening_it()
+    {
+        using var f = new DesktopFixture();
+        var window = Create(f, (_, _) => Task.FromResult(Json("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}")), another: _ => Task.FromResult(false));
+        Next(window); Fill(window); Find<TextBox>(window, "Connection name").Text = "Old name";
+        Next(window); Next(window); Next(window);
+        Click(Find<Button>(window, "Validate AI connection"));
+        await Until(() => Find<Button>(window, "Save connection").IsEnabled);
+        Click(Find<Button>(window, "Save connection"));
+        await Until(() => !window.IsVisible);
+        using var again = Create(f, (_, _) => Task.FromResult(Json("{}")));
+        Find<RadioButton>(again, "Manage a saved connection").IsChecked = true; Pump(again);
+        Assert.DoesNotContain(again.GetVisualDescendants().OfType<Button>(), x => Equals(x.Content, "Rename"));
+        var label = Find<InlineRename>(again, "Connection name Old name");
+        label.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.F2 }); Pump(again);
+        var box = Find<TextBox>(again, "New name for Old name"); box.Text = "New name";
+        box.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter }); Pump(again);
+        Assert.Equal("New name", new AIProfileStore(f.Shell.Paths.SettingsDirectory).Load().Single().Name);
+        again.Close();
+    }
+    [AvaloniaFact]
+    public void Both_model_fields_blank_shows_a_clear_error()
+    {
+        using var f = new DesktopFixture();
+        using var window = Create(f, (_, _) => Task.FromResult(Json("{}")));
+        Next(window); Fill(window); Find<TextBox>(window, "Smart model").Text = ""; Find<TextBox>(window, "Fast model").Text = ""; Pump(window);
+        Next(window); Next(window);
+        Assert.Contains("Fast model, a Smart model, or both", Find<TextBlock>(window, "AI model error").Text, StringComparison.Ordinal);
+        window.Close();
+    }
+
+    private static AIConnectionProfile Profile() => new(Guid.NewGuid().ToString("N"), "Saved service", "chat-completions", AIServices.Get("openai").Endpoint, "test-model", "openai");
+    private static AIConnectionsWindow Create(DesktopFixture f, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send, Vault? vault = null, Func<string, Task<bool>>? another = null)
+    {
+        var window = new AIConnectionsWindow(f.Shell.Paths.SettingsDirectory, vault ?? new Vault(), connectionClient: new AIConnectionClient(new Handler(send)), confirmDiscard: _ => Task.FromResult(true), confirmAnother: another);
         window.Show(f.Window); Pump(window); return window;
     }
     private static void Fill(Window window)
     {
-        Find<TextBox>(window, "Model name").Text = "ssss";
+        Find<TextBox>(window, "Smart model").Text = "ssss";
         Find<TextBox>(window, "API key (saved only when you choose Save connection)").Text = "test-only-key"; Pump(window);
+        ((AIConnectionsWindow)window).AssumeConnectedForTests();
     }
     private static void Advanced(Window window) { window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Advanced: service address and protocol")).IsExpanded = true; Pump(window); }
-    private static void Next(Window window) { Click(Find<Button>(window, "Next step")); Pump(window); }
-    private static void Back(Window window) { Click(Find<Button>(window, "Previous step")); Pump(window); }
-    private static void TryMessage(Window window)
+    private static void Next(Window window)
     {
-        window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try your own message (optional)")).IsExpanded = true;
-        Pump(window);
+        var start = Find<TextBlock>(window, "AI setup step").Text?.EndsWith("Start", StringComparison.Ordinal) == true;
+        Click(Find<Button>(window, "Next step")); Pump(window);
+        if (start && Find<TextBlock>(window, "AI setup step").Text?.EndsWith("Choose service", StringComparison.Ordinal) == true) { Click(Find<Button>(window, "Next step")); Pump(window); }
     }
-    private static void Consent(Window window) { TryMessage(window); Find<CheckBox>(window, AIConnectionsWindow.TestConsentText).IsChecked = true; Pump(window); }
+    private static void Back(Window window) { Click(Find<Button>(window, "Previous step")); Pump(window); }
     private static T Find<T>(Visual root, string name) where T : Control => root.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetName(c) == name);
     private static Button Button(Visual root, string content) => root.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, content));
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));

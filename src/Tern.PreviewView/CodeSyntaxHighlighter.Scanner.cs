@@ -16,7 +16,7 @@ internal static partial class CodeSyntaxHighlighter
             : Scan(text, name, before, out after);
     }
 
-    private static IReadOnlyList<CodeToken> Scan(string text, string? name, CodeLexicalState before, out CodeLexicalState after)
+    private static List<CodeToken> Scan(string text, string? name, CodeLexicalState before, out CodeLexicalState after)
     {
         var tokens = new List<CodeToken>();
         var state = before;
@@ -204,7 +204,7 @@ internal static partial class CodeSyntaxHighlighter
             || name is "bash" or "yaml" && (index == 0 || char.IsWhiteSpace(text[index - 1]));
     }
 
-    private static IReadOnlyList<CodeToken> TokenizeMarkupLine(string text, string name, CodeLexicalState before, out CodeLexicalState after)
+    private static List<CodeToken> TokenizeMarkupLine(string text, string name, CodeLexicalState before, out CodeLexicalState after)
     {
         var tokens = new List<CodeToken>();
         var state = before; var index = 0;

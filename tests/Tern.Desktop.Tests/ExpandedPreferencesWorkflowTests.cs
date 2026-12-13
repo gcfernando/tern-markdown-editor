@@ -89,19 +89,20 @@ public sealed class ExpandedPreferencesWorkflowTests
     {
         using var f = new DesktopFixture();
         var tab = f.Shell.NewDocument("alpha\nbeta\n");
+        var clipboard = f.Window.Clipboard ?? throw new InvalidOperationException("Headless clipboard is unavailable.");
         f.Window.EditorControl.Select(6, 0);
         await f.Window.RunCommandAsync(CommandIds.Copy);
-        Assert.Equal("beta\n", await f.Window.Clipboard!.TryGetTextAsync());
+        Assert.Equal("beta\n", await clipboard.TryGetTextAsync());
         f.Shell.Settings.CutCopyWholeLine = false;
         f.Window.ApplySettings();
-        await f.Window.Clipboard.SetTextAsync("Keep clipboard");
+        await clipboard.SetTextAsync("Keep clipboard");
         await f.Window.RunCommandAsync(CommandIds.Copy);
-        Assert.Equal("Keep clipboard", await f.Window.Clipboard.TryGetTextAsync());
+        Assert.Equal("Keep clipboard", await clipboard.TryGetTextAsync());
         await f.Window.RunCommandAsync(CommandIds.Cut);
         Assert.Equal("alpha\nbeta\n", tab.CurrentText);
         f.Window.EditorControl.Select(6, 4);
         await f.Window.RunCommandAsync(CommandIds.Cut);
-        Assert.Equal("beta", await f.Window.Clipboard.TryGetTextAsync());
+        Assert.Equal("beta", await clipboard.TryGetTextAsync());
         Assert.Equal("alpha\n\n", tab.CurrentText);
         f.Window.EditorControl.Document.UndoStack.Undo();
         Assert.Equal("alpha\nbeta\n", tab.CurrentText);
@@ -128,7 +129,7 @@ public sealed class ExpandedPreferencesWorkflowTests
         Assert.Contains("of 3", f.Window.FindStatusText);
         f.Window.RegexToggle.IsChecked = true;
         f.Window.RegexToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        var saved = new SettingsStore(f.Shell.Paths.SettingsDirectory).Load();
+        var saved = await f.WaitForSettingsAsync(settings => settings.FindUseRegex && !settings.FindMatchCase && !settings.FindWholeWord);
         Assert.True(saved.FindUseRegex);
         Assert.False(saved.FindMatchCase || saved.FindWholeWord);
         var json = await File.ReadAllTextAsync(new SettingsStore(f.Shell.Paths.SettingsDirectory).FilePath);
@@ -162,10 +163,12 @@ public sealed class ExpandedPreferencesWorkflowTests
         Assert.DoesNotContain(rows.Items.OfType<SideRow>(), row => row.IsGroup);
         Assert.Equal(2, rows.Items.OfType<SideRow>().Count(row => row.Task is not null));
         var group = f.Window.FindControl<CheckBox>("TaskGroupByFile")!;
+        group.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.False((await f.WaitForSettingsAsync(settings => !settings.TaskGroupByFile)).TaskGroupByFile);
         group.IsChecked = true;
         group.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.Equal(2, rows.Items.OfType<SideRow>().Count(row => row.IsGroup));
-        Assert.True(new SettingsStore(f.Shell.Paths.SettingsDirectory).Load().TaskGroupByFile);
+        Assert.True((await f.WaitForSettingsAsync(settings => settings.TaskGroupByFile)).TaskGroupByFile);
         Assert.All(rows.Items.OfType<SideRow>().Where(row => row.Task is not null), row => Assert.False(row.Task!.Checked));
         Assert.Equal(firstBytes, await File.ReadAllBytesAsync(first));
         Assert.Equal(secondBytes, await File.ReadAllBytesAsync(second));

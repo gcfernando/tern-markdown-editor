@@ -18,25 +18,25 @@ Find marks all matches and outlines the active result. It jumps to the current m
 
 See the [Find and replace upgrade](search-improvements.md) for search controls, screenshots and scope limits.
 
-![Tern v1.0.5 Midnight Split workspace with Library, Source, Reading, mode controls, AI entry and document status](images/gui/split-midnight.png)
+![Tern v1.0.7 Midnight Split workspace with Library, Source, Reading, mode controls and document status](images/gui/split-midnight.png)
 
-![Tern v1.0.5 Paper Split workspace showing the same controls in the light theme](images/gui/split-paper.png)
+![Tern v1.0.7 Paper Split workspace showing the same controls in the light theme](images/gui/split-paper.png)
 
-At compact sizes, secondary controls move into Options, the AI entry and document details. The Library scrolls so Shortcuts stays reachable. Hiding an inspector does not change its saved visibility preference.
+At compact sizes, secondary controls move into Options and document details. The Library scrolls so Shortcuts stays reachable. Hiding an inspector does not change its saved visibility preference.
 
-![Tern v1.0.5 compact Midnight layout at 900 by 560 logical units and UI scale two, with source and reading controls reachable](images/gui/compact-midnight.png)
+![Tern v1.0.7 compact Midnight layout at 900 by 560 logical units and UI scale two, with source and reading controls reachable](images/gui/compact-midnight.png)
 
 ## Add or repair an image
 
-Source has **Table** commands in Format, its context menu and a contextual toolbar. Tab/Shift+Tab navigates cells, or indents/outdents list items outside tables. Spreadsheet text offers aligned table, plain text or cancellation. Ctrl+V converts supported HTML to Markdown; Ctrl+Shift+V keeps plain text. Paste Image as Attachment uses Ctrl+Alt+Shift+F3 by default. See [writing helpers](user-guide.md#tables-lists-paste-and-spelling) for limits and custom shortcuts.
+Source has **Table** commands in Format, its context menu and a contextual toolbar. Tab/Shift+Tab navigates cells, or indents/outdents list items outside tables. Spreadsheet text offers aligned table, plain text or cancellation. Ctrl+V converts supported HTML to Markdown; Ctrl+Shift+V keeps plain text. Paste Image as Attachment is available from Format and has no default shortcut. See [writing helpers](user-guide.md#tables-lists-paste-and-spelling) for limits and custom shortcuts.
 
 **Settings → Writing and editing → Windows spell checking** enables local prose squiggles and **Spelling** context-menu suggestions. Code, destinations and metadata are excluded; corrections are undoable and never write Windows dictionaries. Large documents are checked near the viewport. Missing dictionaries produce an actionable warning.
 
 Save a draft first. Insert Local Image lets you choose a file and inspect its thumbnail, description (alt text), filename and copy destination. **Copy into document assets (portable)** suggests an assets folder. Uncheck it to link a known original. Clipboard pixels require a copy. Cancel preserves the note; a collision keeps your entered values so you can choose another name. Undo removes the source link and may leave a copied file on disk.
 
-![Tern v1.0.5 Paper image form with thumbnail, alt text, portable copy choice, filename and destination](images/gui/insert-image-paper.png)
+![Tern v1.0.7 Paper image form with thumbnail, alt text, portable copy choice, filename and destination](images/gui/insert-image-paper.png)
 
-![Tern v1.0.5 Midnight image form with the same persistent labels and destination preview](images/gui/insert-image-midnight.png)
+![Tern v1.0.7 Midnight image form with the same persistent labels and destination preview](images/gui/insert-image-midnight.png)
 
 A failed image shows only a known cause. **Locate image…** selects a replacement for a missing local file; only its source destination changes, as an undoable edit. **Retry image** uses the existing approved loader for a failed remote load. **Review image access…** explains the block and opens the source without relaxing resource permissions. Unsupported or corrupt images retain Edit image source. Stale previews and changed notes cannot receive old picker results.
 
@@ -52,7 +52,7 @@ Reading task checkboxes edit only the intended current marker in a writable note
 
 Workspace **Tasks** also exposes checkboxes, grouped by file by default. Expand **Task filters** for path/tag filtering or to turn grouping off. A closed target opens in the background; its checkbox change is undoable in that document and needs Save. Stale/read-only task actions preserve text.
 
-## Explore a knowledge workspace
+## Work with a knowledge workspace
 
 Type `[[` in a saved workspace note for document/alias/heading completion, or choose **Insert Link → Workspace note**. **Library → Tags** shows aggregate document counts and starts scoped tag searches. **Save search** in workspace search adds the exact query to that workspace's Library Shortcuts.
 
@@ -62,7 +62,7 @@ A heading rename offers reviewed incoming-anchor updates. **Edit → Replace in 
 
 **Saved to file** means the file was saved. **Unsaved · recovery protected** means a checkpoint protects the current revision; it is not a disk save. A save or recovery failure stays visible. Open document save and recovery details to inspect the identity and error, Retry save, Retry recovery checkpoint or Save as.
 
-![Tern v1.0.5 Midnight recovery failure details with preserved draft text and explicit retry or save-copy actions](images/gui/recovery-details-midnight.png)
+![Tern v1.0.7 Midnight recovery failure details with preserved draft text and explicit retry or save-copy actions](images/gui/recovery-details-midnight.png)
 
 **Review recovered work** appears at startup after an unclean exit. Lines that differ between the current disk file and the checkpoint are highlighted and counted. Press Enter to Restore as unsaved copy (the default); Save recovered copy… saves it straight away; Ask later keeps the checkpoint for the next start. Discard checkpoint is a red button on the left and needs a second confirmation ("Discard recovered text" / Keep, with Keep as the default). If some recovery files are unreadable, Tern asks once: Show files, Delete damaged files (only the unreadable files; readable checkpoints are never touched) or Keep (moves them to `recovery\damaged`). Either way the message does not return at the next start.
 
@@ -72,7 +72,7 @@ If the drive or network share holding an open file stops answering (sleep, VPN d
 
 External conflicts begin unreviewed. Compare Original saved text, Your current edits and Changed file on disk. Review every conflict before Accept merged text becomes available. Manual edits count only when you mark that conflict resolved; replacing manual text requires an explicit decision.
 
-![Tern v1.0.5 Paper merge review with named comparison panes, unreviewed conflict and disabled acceptance](images/gui/merge-review-paper.png)
+![Tern v1.0.7 Paper merge review with named comparison panes, unreviewed conflict and disabled acceptance](images/gui/merge-review-paper.png)
 
 ## Export and inspect warnings
 
@@ -80,9 +80,9 @@ Choose HTML, PDF or Plain text and a separate destination. PDF exposes paper siz
 
 While exporting, **Cancel** stops actual parsing/rendering/writing at cancellation checkpoints and removes the temporary file without replacing an existing target. Closing the busy dialog requests cancellation rather than leaving an export running. After cancellation, choose Export to retry.
 
-![Tern v1.0.5 Paper export result showing a missing-image warning, created output and independent open or reveal actions](images/gui/export-warnings-paper.png)
+![Tern v1.0.7 Paper export result showing a missing-image warning, created output and independent open or reveal actions](images/gui/export-warnings-paper.png)
 
-![Tern v1.0.5 Midnight export result retaining the full inspectable warning](images/gui/export-warnings-midnight.png)
+![Tern v1.0.7 Midnight export result retaining the full inspectable warning](images/gui/export-warnings-midnight.png)
 
 **Print preview…** (`Ctrl+P`) shows the formatted PDF pages. Choose All, Current page or Pages, then **Print…** to choose a Windows printer and copies. **Open selected PDF…** is a secondary external-reader option. Merely opening the preview does not print.
 
@@ -94,21 +94,19 @@ Refresh uses captured note identity and revision. A newer edit blocks a stale re
 
 ## Ask for help or write with AI
 
-F1 opens Learn Tern. **Guides · offline** works without a provider. **Ask & learn** has its own persistent Text generation connection choice. Deleting that profile clears the selection; another provider is not silently chosen. Saved, previously checked and currently reachable are different states.
+F1 opens Learn Tern. **Guides · offline** works without a provider. **Ask & learn** uses the text-generation connection shared across Tern, or installed guides when offline. Deleting that profile clears the selection; another provider is not silently chosen. Saved, previously checked and currently reachable are different states.
 
-![Tern v1.0.5 Paper tutor setup with an independent Help connection selector, conversation scope, question and send controls](images/gui/tutor-setup-paper.png)
+![Tern v1.0.7 Paper tutor setup with the shared connection selector, question and send controls](images/gui/tutor-setup-paper.png)
 
-![Tern v1.0.5 Midnight tutor setup with the same question and offline guidance](images/gui/tutor-setup-midnight.png)
+![Tern v1.0.7 Midnight tutor setup with the same question and offline guidance](images/gui/tutor-setup-midnight.png)
 
-Tutor requests contain the exact question, local guide facts and up to four recent whole completed turns within 6,000 characters. Old turns are omitted whole. Copilot also has its actual complete-request budget; an oversized question is rejected, not silently truncated. Notes, selected text and file paths are not included. Changing provider starts a new conversation. Cancel, errors and deleted profiles preserve the typed question without adding a successful answer.
+Tutor requests contain the current question and descriptions of candidate installed guides, not earlier questions or answers. Simple follow-ups may refer to the last guide locally. The selected connection's complete-request budget applies; an oversized question is rejected, not silently truncated. Notes, selections and file paths are not attached automatically, but anything typed or pasted into the question is sent when using a service. Changing provider starts a new conversation. Cancel, errors and deleted profiles preserve the typed question without adding a successful answer.
 
 Grounded cards offer Show lesson, Open this tool and Try in practice document using only installed catalog items and current command eligibility. **Walk me through** uses a separate unsaved practice note, actual control targets, Back/Next/Pause/Exit and user confirmation of results. A changed tab or workspace pauses it; completing a walkthrough offers a recap and replay.
 
 For writing, review the scope before generation: **Selected text** or **Instruction only** when text is selected, and **Entire document** or **Instruction only** when it is not. **Apply changes** replaces the reviewed range, including any selection; **Insert result** adds a whole-note summary, explanation, task list or instruction-only result without replacing existing text. Both use one undoable, unsaved edit. A response arriving after an edit or tab switch remains available with **Copy result**, but Apply is disabled. **Insert at cursor** opens a fresh insertion review for the current writable note and cursor; nothing changes until you approve **Insert result**.
 
-**Edit → Explore your notes** (default Ctrl+Alt+F2, remappable) opens a separate, resizable nonmodal window. AI is required: with no connection Tern opens **AI Connections**. In Offline mode it stops on the first screen. Press **Open Settings** and turn off Offline mode. Otherwise it uses the AI chosen in the top **AI** menu. Use **Ask → Check your notes → Your answer**. Every screen gives one tip and one main button. No note text is sent until you press **Get my answer**. PDF, note and print create an A4 decision report that you review first.
-
-The toolbar's **AI** entry opens a bounded panel with a labelled connection picker, a concise status summary and expandable **Connection details**. The header and action buttons stay visible while long details scroll vertically. **Write with AI** is the primary action; **Connections** and **Explore your notes** share the same secondary-button structure.
+The toolbar's **AI** entry opens a bounded panel with a labelled connection picker, a concise status summary and expandable **Connection details**. The header and action buttons stay visible while long details scroll vertically. **Write with AI** is the primary action; **Connections** is the secondary button.
 
 ## Settings and activity
 
@@ -128,7 +126,7 @@ For installation, use the actual application ZIP from a release, extract it and 
 
 ## Tern 1.0.5 authoring and release workflows
 
-See the [illustrated 1.0.5 workflows](workflows-1.0.5.md) for the shared Welcome and Help replay, ten templates, compact tags dialog, three link destination types, save-before-image and replacement prompts, separate line endings and encoding, actual PDF page selection and Windows distribution/Explorer steps. The main toolbar AI connection entry remains; the separate editor formatting-toolbar AI button/flyout and the Write with AI Create content starter were removed.
+See the [illustrated 1.0.5 workflows](workflows-1.0.5.md) for the shared Welcome and Help replay, ten templates, compact tags dialog, three link destination types, save-before-image and replacement prompts, separate line endings and encoding, actual PDF page selection and Windows distribution/Explorer steps. The main toolbar AI entry, the separate editor formatting-toolbar AI button/flyout and the Write with AI Create content starter were removed; use Edit → Write with AI.
 
 ### Network privacy controls (WP18)
 

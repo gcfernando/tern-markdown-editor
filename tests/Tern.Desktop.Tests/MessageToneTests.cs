@@ -22,6 +22,13 @@ public sealed class MessageToneTests
     [InlineData("Could not stop checking…", "Info")]
     public void Status_text_gets_the_right_level(string text, string tone) => Assert.Equal(tone, MessageTones.Classify(text).ToString());
 
+    [Fact]
+    public void Long_dotted_status_text_can_be_displayed_with_an_informational_tone()
+    {
+        var text = string.Concat(Enumerable.Repeat("item.", 80_000));
+        Assert.Equal(MessageTone.Info, MessageTones.Classify(text));
+    }
+
     [AvaloniaTheory]
     [InlineData("Dark")]
     [InlineData("Light")]
@@ -57,9 +64,10 @@ public sealed class MessageToneTests
     public void At_signs_in_notes_survive_the_trip_to_copilot()
     {
         const string text = "Ask sara@example.com or @marco";
-        var sent = text.Replace('@', '＠');
+        var sent = CopilotTextClient.TextPolicy.Prepare(text);
         Assert.DoesNotContain('@', sent);
-        Assert.Equal(text, AIWorkspaceService.RestoreNoteText(sent));
+        Assert.Equal(text, CopilotTextClient.TextPolicy.Restore(sent));
+        Assert.Equal(sent, WriterTextPolicy.Plain.Restore(sent));
     }
 
     private static double Contrast(Color first, Color second)

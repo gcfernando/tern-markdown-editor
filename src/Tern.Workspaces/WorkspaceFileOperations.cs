@@ -42,6 +42,8 @@ public sealed class WorkspaceFileOperations
 {
     private readonly string _root;
     private readonly LinkRepairPlanner? _planner;
+    internal Action<string>? BeforeDuplicatePublish { get; set; }
+    internal Action<string>? AfterCaseRenameHop { get; set; }
 
     public WorkspaceFileOperations(string root, LinkRepairPlanner? planner = null)
     {
@@ -216,10 +218,6 @@ public sealed class WorkspaceFileOperations
 
         var directory = Path.GetDirectoryName(source)!;
         var isDirectory = Directory.Exists(source);
-        if (isDirectory && new DirectoryInfo(source).LinkTarget is not null)
-        {
-            return FileOperationResult.Fail(FileOperationError.InvalidTarget, "A link to a folder cannot be duplicated.");
-        }
         var stem = isDirectory ? Path.GetFileName(source) : Path.GetFileNameWithoutExtension(source);
         var extension = isDirectory ? string.Empty : Path.GetExtension(source);
 
@@ -233,22 +231,80 @@ public sealed class WorkspaceFileOperations
         }
         while (Exists(target));
 
+        return PublishCopy(source, directory, target, isDirectory);
+    }
+
+    /// <summary>Copies a file or folder into <paramref name="destinationDirectory"/>, keeping its name. Nothing is overwritten.</summary>
+    public FileOperationResult CopyInto(string path, string destinationDirectory, CollisionPolicy collision = CollisionPolicy.Fail)
+    {
+        var source = WorkspacePaths.Normalize(path);
+        var check = CheckSource(source);
+        if (check is not null) return check;
+        var directory = WorkspacePaths.Normalize(destinationDirectory);
+        if (!WorkspacePaths.IsSameOrUnder(_root, directory))
+            return FileOperationResult.Fail(FileOperationError.OutsideWorkspace, "The destination is outside the workspace.");
+        if (!Directory.Exists(directory))
+            return FileOperationResult.Fail(FileOperationError.NotFound, "The destination folder does not exist.");
+        if (!IsContained(directory))
+            return FileOperationResult.Fail(FileOperationError.OutsideWorkspace, "The destination is a link that leaves the workspace.");
+        var isDirectory = Directory.Exists(source);
+        if (isDirectory && WorkspacePaths.IsSameOrUnder(source, directory))
+            return FileOperationResult.Fail(FileOperationError.InvalidTarget, "A folder cannot be copied into itself.");
+        var name = Path.GetFileName(source);
+        var target = Path.Combine(directory, name);
+        if (Exists(target))
+        {
+            if (collision == CollisionPolicy.Fail)
+                return FileOperationResult.Fail(FileOperationError.AlreadyExists, "Something with that name already exists in the destination.");
+            target = FreeName(directory, name);
+        }
+        return PublishCopy(source, directory, target, isDirectory);
+    }
+
+    /// <summary>The name a move or copy of <paramref name="path"/> into <paramref name="directory"/> would get when the name is taken.</summary>
+    public static string KeepBothName(string directory, string path) => FreeName(directory, Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar)));
+
+    private FileOperationResult PublishCopy(string source, string directory, string target, bool isDirectory)
+    {
+        var staging = Path.Combine(directory, ".tern-copy-" + Guid.NewGuid().ToString("N"));
+        var stagingCreated = false;
         try
         {
+            var sourceAttributes = File.GetAttributes(source);
+            if (CloudFiles.IsOnlineOnly(sourceAttributes))
+                return FileOperationResult.Fail(FileOperationError.InvalidTarget, "Make the source available locally before duplicating it.");
+            if (isDirectory && CloudFiles.IsUnsafeReparsePoint(new DirectoryInfo(source)))
+                return FileOperationResult.Fail(FileOperationError.InvalidTarget, "A link to a folder cannot be duplicated.");
+            var skippedLinks = new List<string>();
             if (isDirectory)
             {
-                CopyDirectory(new DirectoryInfo(source), target);
+                if (Exists(staging)) return FileOperationResult.Fail(FileOperationError.AlreadyExists, "The temporary copy location already exists; try again.");
+                Directory.CreateDirectory(staging);
+                stagingCreated = true;
+                CopyDirectory(new DirectoryInfo(source), staging, skippedLinks);
+                BeforeDuplicatePublish?.Invoke(target);
+                Directory.Move(staging, target);
             }
             else
             {
-                File.Copy(source, target, overwrite: false);
+                File.Copy(source, staging, overwrite: false);
+                stagingCreated = true;
+                BeforeDuplicatePublish?.Invoke(target);
+                File.Move(staging, target, overwrite: false);
             }
 
-            return FileOperationResult.Ok(target);
+            if (skippedLinks.Count == 0) return FileOperationResult.Ok(target);
+            var examples = string.Join(", ", skippedLinks.Take(3));
+            var remaining = skippedLinks.Count > 3 ? $" and {skippedLinks.Count - 3} more" : string.Empty;
+            return FileOperationResult.Ok(target) with
+            { Message = $"The copy omits {skippedLinks.Count} linked item(s) and their targets: {examples}{remaining}." };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return FileOperationResult.Fail(FileOperationError.Failed, ex.Message);
+            var message = ex.Message;
+            if (stagingCreated || Exists(staging))
+                message += " The incomplete copy was kept at " + staging + "; inspect it before removing it.";
+            return FileOperationResult.Fail(FileOperationError.Failed, message);
         }
     }
 
@@ -276,7 +332,22 @@ public sealed class WorkspaceFileOperations
                     // Directory.Move refuses a destination that differs only by case, so hop through a unique name.
                     var hop = Path.Combine(Path.GetDirectoryName(source)!, $".{Guid.NewGuid():N}.tern-rename");
                     Directory.Move(source, hop);
-                    Directory.Move(hop, target);
+                    try
+                    {
+                        AfterCaseRenameHop?.Invoke(hop);
+                        Directory.Move(hop, target);
+                    }
+                    catch (Exception renameError) when (renameError is IOException or UnauthorizedAccessException)
+                    {
+                        try { Directory.Move(hop, source); }
+                        catch (Exception rollbackError) when (rollbackError is IOException or UnauthorizedAccessException)
+                        {
+                            return FileOperationResult.Fail(FileOperationError.Failed,
+                                renameError.Message + " The original location could not be restored. The folder remains at "
+                                + hop + ": " + rollbackError.Message);
+                        }
+                        return FileOperationResult.Fail(FileOperationError.Failed, renameError.Message + " The original folder location was restored.");
+                    }
                 }
                 else
                 {
@@ -417,24 +488,33 @@ public sealed class WorkspaceFileOperations
         }
     }
 
-    private static void CopyDirectory(DirectoryInfo source, string target)
+    private static void CopyDirectory(DirectoryInfo source, string target, List<string> skippedLinks)
     {
-        Directory.CreateDirectory(target);
-        foreach (var entry in source.EnumerateFileSystemInfos())
+        var pending = new Stack<(DirectoryInfo Source, string Target)>();
+        pending.Push((source, target));
+        while (pending.TryPop(out var folder))
         {
-            if (entry.LinkTarget is not null)
+            foreach (var entry in folder.Source.EnumerateFileSystemInfos())
             {
-                continue;
-            }
+                var attributes = entry.Attributes;
+                if (CloudFiles.IsOnlineOnly(attributes))
+                    throw new IOException("An item is online-only; make it available locally before duplicating this folder: " + entry.FullName);
+                if ((attributes & FileAttributes.ReparsePoint) != 0 && CloudFiles.IsUnsafeReparsePoint(entry))
+                {
+                    skippedLinks.Add(Path.GetRelativePath(source.FullName, entry.FullName));
+                    continue;
+                }
 
-            var destination = Path.Combine(target, entry.Name);
-            if (entry is DirectoryInfo directory)
-            {
-                CopyDirectory(directory, destination);
-            }
-            else if (entry is FileInfo file)
-            {
-                file.CopyTo(destination, overwrite: false);
+                var destination = Path.Combine(folder.Target, entry.Name);
+                if (entry is DirectoryInfo directory)
+                {
+                    Directory.CreateDirectory(destination);
+                    pending.Push((directory, destination));
+                }
+                else if (entry is FileInfo file)
+                {
+                    file.CopyTo(destination, overwrite: false);
+                }
             }
         }
     }

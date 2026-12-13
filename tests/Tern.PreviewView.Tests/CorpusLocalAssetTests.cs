@@ -21,7 +21,8 @@ public sealed class CorpusLocalAssetTests
         Assert.NotNull(root);
         var directory = Path.Combine(root.FullName, "artifacts", "rendering-validation", "tern", "remote-acceptance");
         var reportPath = Path.Combine(directory, "results.json");
-        if (!File.Exists(reportPath)) Assert.Skip("Run the explicit public-image acceptance probe first; this test performs no network requests.");
+        if (!File.Exists(reportPath))
+            reportPath = Path.Combine(root.FullName, "tests", "Fixtures", "RemoteImageAcceptance", "results.json");
         using var report = JsonDocument.Parse(File.ReadAllText(reportPath));
         var frames = Path.Combine(directory, "frames"); Directory.CreateDirectory(frames);
         var results = new List<object>(); var failures = new List<string>();
@@ -30,7 +31,8 @@ public sealed class CorpusLocalAssetTests
             var destination = entry.GetProperty("destination").GetString()!;
             var result = entry.GetProperty("result");
             if (result.GetProperty("Status").GetString() != "Pass") continue;
-            var bytes = await File.ReadAllBytesAsync(result.GetProperty("BytePath").GetString()!, TestContext.Current.CancellationToken);
+            var bytePath = Path.GetFullPath(result.GetProperty("BytePath").GetString()!, Path.GetDirectoryName(reportPath)!);
+            var bytes = await File.ReadAllBytesAsync(bytePath, TestContext.Current.CancellationToken);
             var hash = Convert.ToHexString(SHA256.HashData(bytes)); Assert.Equal(result.GetProperty("Sha256").GetString(), hash);
             var first = System.Text.Encoding.UTF8.GetString(bytes.AsSpan(0, Math.Min(bytes.Length, 200))).TrimStart('\uFEFF', ' ', '\r', '\n', '\t');
             var mime = first.StartsWith('<') ? "image/svg+xml" : "image/png";
@@ -63,7 +65,18 @@ public sealed class CorpusLocalAssetTests
         Assert.NotNull(root);
         var directory = Path.Combine(root.FullName, "artifacts", "rendering-validation");
         var frames = Path.Combine(directory, "tern", "images"); Directory.CreateDirectory(frames);
-        using var inventory = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "inventory.json")));
+        var inventoryPath = Path.Combine(directory, "inventory.json");
+        string inventoryJson;
+        if (File.Exists(inventoryPath)) inventoryJson = File.ReadAllText(inventoryPath);
+        else
+        {
+            // Without the external corpus inventory, use the markdown samples bundled with the tests.
+            var bundled = Path.Combine(root.FullName, "tests", "Fixtures", "MarkdownSamples");
+            var bundledFiles = Directory.EnumerateFiles(bundled, "*.md", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+                .Select(p => new { id = "bundled:" + Path.GetRelativePath(bundled, p), source = "bundled", localPath = p }).ToArray();
+            inventoryJson = JsonSerializer.Serialize(new { sources = new[] { new { id = "bundled", root = bundled } }, files = bundledFiles });
+        }
+        using var inventory = JsonDocument.Parse(inventoryJson);
         var roots = inventory.RootElement.GetProperty("sources").EnumerateArray().ToDictionary(s => s.GetProperty("id").GetString()!, s => s.GetProperty("root").GetString()!);
         var reports = new List<object>(); var failures = new List<string>(); var decoded = 0;
         foreach (var file in inventory.RootElement.GetProperty("files").EnumerateArray())

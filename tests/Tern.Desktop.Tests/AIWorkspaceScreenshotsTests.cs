@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -30,13 +30,13 @@ public sealed class AIWorkspaceScreenshotsTests
         await f.Window.RebuildPreviewAsync();
         f.Window.ShowAIWritingPrompt();
         f.Window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
-        Find<TextBox>(f.Window, "AI writing question").Text = "Turn these notes into a clear project plan.\nKeep the existing tasks and add a short introduction.";
-        await Capture(f.Window, "writing-prompt");
-        f.Window.HideOverlay();
+        Find<ProseBox>(f.Window.WritingPanel!, "AI writing question").Text = "Turn these notes into a clear project plan.\nKeep the existing tasks and add a short introduction.";
+        await Capture((Window)TopLevel.GetTopLevel(f.Window.WritingPanel!)!, "writing-prompt");
+        ((Window)TopLevel.GetTopLevel(f.Window.WritingPanel!)!).Close();
         f.Window.Editor.Select(0, "# Project notes".Length);
         f.Window.ShowAIWritingPrompt();
-        await Capture(f.Window, "writing-selected-text");
-        f.Window.HideOverlay();
+        await Capture((Window)TopLevel.GetTopLevel(f.Window.WritingPanel!)!, "writing-selected-text");
+        ((Window)TopLevel.GetTopLevel(f.Window.WritingPanel!)!).Close();
         var settings = new SettingsWindow(f.Shell.Settings, f.Shell.Registry, configureAI: _ => Task.CompletedTask,
             aiProfiles: () => f.Window.AIWorkspace.Profiles, initialCategory: "AI connections");
         settings.Show(f.Window);
@@ -49,9 +49,9 @@ public sealed class AIWorkspaceScreenshotsTests
         await Capture(connections, "connections-compact");
         connections.Close();
         var guide = new HelpWindow(f.Shell.Registry, answerAI: (_, _) => Task.FromResult(
-            "Start with a short summary of the meeting. Group the decisions under a clear heading, then list each action with its owner and due date.\n\nIn Tern, select a saved AI connection in the main toolbar and press Ctrl+Shift+Space. Ask it to turn the current note into an action plan while keeping names and dates. Check the result in Split view; Undo restores the previous draft."));
+            "Start with a short summary of the meeting. Group the decisions under a clear heading, then list each action with its owner and due date.\n\nIn Tern, select a saved AI connection in the main toolbar and press F9. Ask it to turn the current note into an action plan while keeping names and dates. Check the result in Split view; Undo restores the previous draft."));
         guide.Show(f.Window);
-        Find<TextBox>(guide, "Search feature help").Text = "How do I turn meeting notes into an action plan?";
+        Find<ProseBox>(guide, "Search feature help").Text = "How do I turn meeting notes into an action plan?";
         Find<Button>(guide, "Ask question").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Capture(guide, "guide-answer");
         guide.Width = 720; guide.Height = 600;

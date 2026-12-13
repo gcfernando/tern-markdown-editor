@@ -17,15 +17,19 @@ internal sealed class CommandControlIndex : IDisposable
 
     private readonly ILogical _root;
     private readonly Func<Control, bool> _include;
+    private readonly Action<Control>? _changed;
     private readonly Dictionary<ILogical, Entry> _entries = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Control> _controls = new(ReferenceEqualityComparer.Instance);
+    private bool _initializing = true;
     private bool _disposed;
 
-    public CommandControlIndex(ILogical root, Func<Control, bool> include)
+    public CommandControlIndex(ILogical root, Func<Control, bool> include, Action<Control>? changed = null)
     {
         _root = root;
         _include = include;
+        _changed = changed;
         Track(root, null);
+        _initializing = false;
     }
 
     public Control[] Snapshot() => [.. _controls];
@@ -104,7 +108,11 @@ internal sealed class CommandControlIndex : IDisposable
 
     private void Update(Control control)
     {
-        if (_include(control)) _controls.Add(control);
+        if (_include(control))
+        {
+            _controls.Add(control);
+            if (!_initializing) _changed?.Invoke(control);
+        }
         else _controls.Remove(control);
     }
 }

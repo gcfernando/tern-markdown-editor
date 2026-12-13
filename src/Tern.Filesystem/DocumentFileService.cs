@@ -45,6 +45,10 @@ public sealed class DocumentFileService
     // The current editor and parser require contiguous in-memory documents. Refuse
     // oversized inputs before allocation until an indexed large-file buffer exists.
     public const long MaximumEagerLoadBytes = 64L * 1024 * 1024;
+    private static readonly SemaphoreSlim EncodingBudget = new(2, 2);
+
+    // Deterministic interleaving for encoding and cancellation tests; never set by the application.
+    internal Func<string, TextFileFormat, byte[]>? EncodeForTest { get; set; }
 
     // Deterministic interleaving for filesystem contract tests; never set by the application.
     internal Action<string>? BeforeReplace { get; set; }
@@ -103,6 +107,8 @@ public sealed class DocumentFileService
     /// Saves against a content precondition. Checks refuse observed conflicts before replacement.
     /// Filesystem replacement is not compare-and-swap: the displaced file is retained until verified,
     /// and a late competing version is preserved in a named backup and reported as a failure.
+    /// Immutable text and format values are encoded on a bounded worker before any write begins.
+    /// Cancellation is observed before and after the noninterruptible codec operation.
     /// </summary>
     public async Task<SaveOutcome> SaveAsync(
         string path,
@@ -119,15 +125,29 @@ public sealed class DocumentFileService
         FileStream? displacedVerification = null;
         try
         {
-            bytes = TextFileCodec.Encode(text, format);
+            await EncodingBudget.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var encode = EncodeForTest ?? TextFileCodec.Encode;
+                bytes = await Task.Run(() =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var encoded = encode(text, format);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return encoded;
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            finally { EncodingBudget.Release(); }
         }
         catch (EncoderFallbackException ex)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return new SaveFailed($"The text contains characters that cannot be stored as {format.EncodingDisplayName}.", ex);
         }
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var conflict = await CheckPreconditionAsync(fullPath, expected, overwriteExisting, cancellationToken).ConfigureAwait(false);
             if (conflict is not null)
             {
@@ -147,6 +167,7 @@ public sealed class DocumentFileService
                 }
             }
             var directory = System.IO.Path.GetDirectoryName(targetPath)!;
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(directory);
 
             var tempPath = System.IO.Path.Combine(directory, $".{System.IO.Path.GetFileName(targetPath)}.{Guid.NewGuid():N}.tern-tmp");
@@ -273,6 +294,7 @@ public sealed class DocumentFileService
 
     private async Task WriteDurablyAsync(string path, byte[] bytes, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         await using var stream = new FileStream(path, new FileStreamOptions
         {
             Mode = FileMode.CreateNew,

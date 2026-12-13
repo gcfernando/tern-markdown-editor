@@ -48,10 +48,10 @@ public sealed class ScreenReviewRegressionTests
             const string url = "https://example.test/note.md";
             var directory = Path.Combine(root, MarkdownUrlLoader.Hash(MarkdownUrlLoader.GetFetchAddress(url).AbsoluteUri));
             Directory.CreateDirectory(directory);
-            await File.WriteAllTextAsync(Path.Combine(directory, "manifest.json"), """{"Source":"not a valid address","Name":"note.md","Assets":[],"Warnings":[]}""");
-            await File.WriteAllTextAsync(Path.Combine(directory, "document.md"), "# Synthetic");
-            await File.WriteAllTextAsync(Path.Combine(directory, "original.md"), "# Synthetic");
-            Assert.Null(await MarkdownUrlCache.ReadAsync(root, url));
+            await File.WriteAllTextAsync(Path.Combine(directory, "manifest.json"), """{"Source":"not a valid address","Name":"note.md","Assets":[],"Warnings":[]}""", cancellationToken: TestContext.Current.CancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(directory, "document.md"), "# Synthetic", cancellationToken: TestContext.Current.CancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(directory, "original.md"), "# Synthetic", cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Null(await MarkdownUrlCache.ReadAsync(root, url, cancellationToken: TestContext.Current.CancellationToken));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }

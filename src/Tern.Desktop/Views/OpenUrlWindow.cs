@@ -16,8 +16,8 @@ public sealed class OpenUrlWindow : Window
     public OpenUrlWindow(string? initialUrl, bool openImmediately = false) : this(new MarkdownUrlLoader(), initialUrl, openImmediately, MarkdownUrlCache.Root(Tern.App.Shell.AppPaths.Default().StateDirectory)) { }
     internal OpenUrlWindow(MarkdownUrlLoader loader, string? initialUrl = null, bool openImmediately = false, string? cacheRoot = null, Tern.App.Shell.ActivityFeed? activities = null)
     {
-        DialogParts.Setup(this, "Open Markdown URL", 660, 440, DialogGuidance.OpenUrl);
-        MinWidth = 500; MinHeight = 240;
+        DialogParts.Setup(this, "Open Markdown URL", 660, 440, DialogGuidance.OpenUrl, sizeFamily: DialogSizeFamily.OpenUrl);
+        MinWidth = 500; MinHeight = GuideParts.Scaled(240);
         this[!FontSizeProperty] = GuideParts.Font("Body").ToBinding();
         var url = new TextBox { PlaceholderText = "Paste an HTTP or HTTPS Markdown URL", MaxLength = 8192,
             [!TextBox.FontSizeProperty] = GuideParts.Font("Body").ToBinding() };

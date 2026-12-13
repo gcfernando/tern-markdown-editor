@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.VisualTree;
 using Tern.App.Settings;
 using Tern.App.Shell;
@@ -19,19 +20,15 @@ public sealed class MessageToneThemeTests
         ThemeManager.LineHighlight, ThemeManager.CanvasBackground,
     ];
 
-    private static readonly string[] ThemeNames = ["Midnight", "Paper", "Graphite", "Harbor", "Linen", "Mist"];
+    private static readonly string[] ThemeNames = Enum.GetValues<ThemeChoice>().Where(theme => theme != ThemeChoice.System).Select(theme => theme.ToString()).ToArray();
 
     public static TheoryData<string> Themes() => new(ThemeNames);
 
-    private static ResourceDictionary Palette(string theme) => theme switch
+    private static ResourceDictionary Palette(string theme)
     {
-        "Midnight" => ThemeManager.Midnight(),
-        "Paper" => ThemeManager.Paper(),
-        "Graphite" => ThemeManager.Graphite(),
-        "Harbor" => ThemeManager.Harbor(),
-        "Linen" => ThemeManager.Linen(),
-        _ => ThemeManager.Mist(),
-    };
+        var choice = Enum.Parse<ThemeChoice>(theme);
+        return ThemeManager.PaletteFor(choice, ThemeManager.VariantFor(choice) == ThemeVariant.Dark);
+    }
 
     [AvaloniaFact]
     public void The_list_covers_every_fixed_theme()

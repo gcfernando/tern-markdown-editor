@@ -29,6 +29,8 @@ public sealed record AppPaths(string SettingsDirectory, string RecoveryDirectory
         new(Path.Combine(root, "settings"), Path.Combine(root, "recovery"), Path.Combine(root, "state"), Path.Combine(root, "index"));
 }
 
+public enum RecoveryReplacementOutcome { NotApplied, AppliedCheckpointVerified, AppliedOriginalRetained }
+
 /// <summary>The application's state and workflows: tabs, workspace, recovery, session restore and link handling.</summary>
 public sealed partial class ShellViewModel : ObservableObject, IDisposable
 {
@@ -39,10 +41,18 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private readonly DocumentFileService _files = new();
     internal DocumentFileService FileService => _files;
     private readonly SettingsStore _settingsStore;
+    private readonly SettingsWriteQueue _settingsWriter;
+    private readonly SemaphoreSlim _settingsTransactionGate = new(1, 1);
+    private readonly Lock _settingsAppliedGate = new();
+    private long _settingsRequestVersion;
+    private long _settingsAppliedSequence;
+    private string[] _persistedWorkspaceExclusions;
     private readonly RecoveryScheduler _recovery;
     private readonly SessionStore _sessionStore;
     private readonly WorkspaceContextStore _contextStore;
     private readonly LinkedImageStore _linkedImages;
+    private readonly CancellationTokenSource _linkedImageLifetime = new();
+    private readonly CancellationToken _linkedImageCancellation;
     private readonly Stack<string> _closedTabs = new();
     private readonly Dictionary<string, FileViewState> _viewStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<DocumentTab, FileViewState> _tabViewStates = [];
@@ -56,29 +66,39 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private async Task<T> SerializeIdentityAsync<T>(Func<Task<T>> action,
         DocumentOperation operation = DocumentOperation.None, DocumentTab? document = null, bool quiet = false,
-        string? activityKind = null, ActivityScope? parentActivity = null)
+        string? activityKind = null, ActivityScope? parentActivity = null, CancellationToken cancellationToken = default)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task previous;
         lock (_identityGate) { previous = _identityTail; _identityTail = completion.Task; }
+        void CompleteTurn()
+        {
+            if (previous.IsCompleted) completion.TrySetResult();
+            else _ = previous.ContinueWith(static (_, state) => ((TaskCompletionSource)state!).TrySetResult(),
+                completion, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
         if (quiet)
         {
             // Background disk checks wait their turn behind saves and moves but must not flash the busy state.
             try
             {
-                await previous.ConfigureAwait(true);
+                await previous.WaitAsync(cancellationToken).ConfigureAwait(true);
+                cancellationToken.ThrowIfCancellationRequested();
                 return await action().ConfigureAwait(true);
             }
-            finally { completion.TrySetResult(); }
+            finally { CompleteTurn(); }
         }
         var kind = activityKind ?? (operation == DocumentOperation.Saving ? "Saving document"
             : operation == DocumentOperation.Loading ? "Opening document" : "Updating files");
         using var ownedActivity = parentActivity is null ? Activities.Begin(kind, document?.DisplayName, queued: !previous.IsCompleted) : null;
         var activity = parentActivity ?? ownedActivity!;
         if (!previous.IsCompleted) activity.Queue("Queued: " + kind);
+        var started = false;
         try
         {
-            await previous.ConfigureAwait(true);
+            await previous.WaitAsync(cancellationToken).ConfigureAwait(true);
+            cancellationToken.ThrowIfCancellationRequested();
+            started = true;
             activity.Report(kind);
             IsBusy = true;
             _documentOperation = operation;
@@ -100,12 +120,15 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         catch (Exception ex) { activity.Fail(ex.Message); throw; }
         finally
         {
-            IsBusy = false;
-            _documentOperation = DocumentOperation.None;
-            _operationDocument = null;
-            OnPropertyChanged(nameof(IsBusy));
-            OnPropertyChanged(nameof(ActiveDocumentState));
-            completion.TrySetResult();
+            if (started)
+            {
+                IsBusy = false;
+                _documentOperation = DocumentOperation.None;
+                _operationDocument = null;
+                OnPropertyChanged(nameof(IsBusy));
+                OnPropertyChanged(nameof(ActiveDocumentState));
+            }
+            CompleteTurn();
         }
     }
 
@@ -126,11 +149,14 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public ShellViewModel(AppPaths paths, IShellDialogs dialogs, IExternalLauncher launcher)
     {
+        _linkedImageCancellation = _linkedImageLifetime.Token;
         Paths = paths;
         _dialogs = dialogs;
         _launcher = launcher;
         _settingsStore = new SettingsStore(paths.SettingsDirectory);
+        _settingsWriter = new SettingsWriteQueue(_settingsStore.SaveAsync);
         Settings = _settingsStore.Load();
+        _persistedWorkspaceExclusions = EffectiveExclusions(Settings);
         if (_settingsStore.LastLoadProblem is { } problem)
         {
             SetStatus(problem, StatusSeverity.Warning);
@@ -138,14 +164,31 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         Registry = CommandRegistry.CreateDefault();
-        Registry.LoadOverrides(Settings.KeyBindings);
+        var shortcutMetadataUnderstood = Settings.TryGetExplicitShortcutIds(out var explicitIds);
+        Registry.LoadOverrides(Settings.KeyBindings, shortcutMetadataUnderstood ? explicitIds : null);
+        if (Registry.QuarantinedBindings.Count > 0)
+        {
+            const string notice = "Some saved shortcuts cannot be used safely or conflict. Their saved values were kept; review or reset them in Keyboard Shortcuts.";
+            SetStatus(notice, StatusSeverity.Warning);
+            if (Banner is null) ShowBanner(notice, StatusSeverity.Warning);
+        }
+        else if (Settings.ShortcutBindingMetadata is not null && !shortcutMetadataUnderstood)
+        {
+            const string notice = "Shortcut metadata is unrecognized and was preserved. Existing assignments were kept; review them in Keyboard Shortcuts.";
+            if (Banner is null) ShowBanner(notice, StatusSeverity.Warning);
+        }
+        else if (Registry.UnknownProvenanceIds.Count > 0)
+        {
+            const string notice = "Earlier shortcut assignments were kept because Tern cannot tell old defaults from personal choices. Review or reset them in Keyboard Shortcuts.";
+            if (Banner is null) ShowBanner(notice, StatusSeverity.Info);
+        }
         Recent = new RecentItemsStore(paths.StateDirectory);
         _sessionStore = new SessionStore(paths.StateDirectory);
         _contextStore = new WorkspaceContextStore(paths.StateDirectory);
         _linkedImages = new LinkedImageStore(paths.StateDirectory);
         RecoveryStore = new RecoveryStore(paths.RecoveryDirectory, protectCopies: true);
         DiscardedDrafts = new RecoveryStore(Path.Combine(paths.RecoveryDirectory, "discarded"), protectCopies: true);
-        HistoryStore = new DocumentHistoryStore(Path.Combine(paths.StateDirectory, "history"), Math.Clamp(Settings.HistoryBudgetMiB, 1, 1024) * 1024L * 1024L,
+        HistoryStore = new DocumentHistoryStore(Path.Combine(paths.StateDirectory, "history"), 32L * 1024L * 1024L,
             protectCopies: true, allowPersistence: path => !IsPrivatePath(path));
         // Retention sweep for history that can no longer be reached; best effort and never blocks startup.
         _ = Task.Run(async () => { try { await HistoryStore.SweepAsync(TimeSpan.FromDays(90)).ConfigureAwait(false); } catch (Exception) { } });
@@ -186,27 +229,141 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     /// <summary>Raised when a link or search result wants the editor to move to a line or heading in a tab.</summary>
     public event EventHandler<NavigationRequest>? NavigationRequested;
+    public event EventHandler? Disposed;
 
     public bool HasWorkspace => Workspace?.IsNamedWorkspace == true;
 
     /// <summary>
-    /// Writes preferences. Never throws: a locked or read-only settings folder leaves the current session's settings
-    /// in effect, shows a warning, and returns false so callers that must roll back can do so.
+    /// Blocking variant retained only for tests and non-UI tooling that seed preferences synchronously; no production
+    /// code calls it. Every UI workflow, including <see cref="ResetApplicationAsync"/>, uses <see cref="SaveSettingsAsync"/>.
     /// </summary>
     public bool SaveSettings()
     {
+        Interlocked.Increment(ref _settingsRequestVersion);
+        _settingsTransactionGate.Wait();
+        SettingsWriteCapture captured;
+        Task<SettingsWriteResult> write;
         try
         {
-            Settings.KeyBindings = new Dictionary<string, string>(Registry.Overrides);
-            _settingsStore.Save(Settings);
+            captured = CaptureSettingsWrite();
+            write = _settingsWriter.Enqueue(captured.Snapshot, coalesce: false);
+        }
+        finally { _settingsTransactionGate.Release(); }
+        try
+        {
+            var saved = write.GetAwaiter().GetResult();
             ConfigureAutoSave();
+            ApplyPersistedExclusions(saved);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or NotSupportedException)
         {
-            SetStatus("Settings could not be saved: " + PlainProblem(ex) + " Your changes apply until you close Tern.", StatusSeverity.Warning);
+            return SettingsWriteFailed(captured, ex);
+        }
+    }
+
+    /// <summary>Persists an owner-context snapshot without blocking the caller; explicit transactions are never coalesced.</summary>
+    public async Task<bool> SaveSettingsAsync(bool transactional = false)
+    {
+        Interlocked.Increment(ref _settingsRequestVersion);
+        await _settingsTransactionGate.WaitAsync().ConfigureAwait(true);
+        Task<bool> write;
+        try { write = QueueSettingsWrite(transactional); }
+        finally { _settingsTransactionGate.Release(); }
+        return await write.ConfigureAwait(true);
+    }
+
+    /// <summary>Applies and durably saves a change before allowing later settings snapshots to be captured.</summary>
+    public async Task<bool> CommitSettingsAsync(Action apply, Action rollback)
+    {
+        Interlocked.Increment(ref _settingsRequestVersion);
+        await _settingsTransactionGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            try
+            {
+                apply();
+                if (await QueueSettingsWrite(transactional: true).ConfigureAwait(true)) return true;
+            }
+            catch
+            {
+                rollback();
+                throw;
+            }
+            rollback();
             return false;
         }
+        finally { _settingsTransactionGate.Release(); }
+    }
+
+    /// <summary>Persists the latest settings after all changes requested while an earlier write was in flight.</summary>
+    public async Task<bool> FlushSettingsAsync()
+    {
+        while (true)
+        {
+            var before = Interlocked.Read(ref _settingsRequestVersion);
+            if (!await SaveSettingsAsync(transactional: true).ConfigureAwait(true)) return false;
+            if (Interlocked.Read(ref _settingsRequestVersion) == before + 1) return true;
+        }
+    }
+
+    private async Task<bool> QueueSettingsWrite(bool transactional)
+    {
+        var captured = CaptureSettingsWrite();
+        try
+        {
+            var saved = await _settingsWriter.Enqueue(captured.Snapshot, coalesce: !transactional).ConfigureAwait(true);
+            ConfigureAutoSave();
+            ApplyPersistedExclusions(saved);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or NotSupportedException)
+        {
+            return SettingsWriteFailed(captured, ex);
+        }
+    }
+
+    /// <summary>Skipped folder names become "name/" patterns that match at any depth, followed by the user's own patterns.</summary>
+    private static string[] EffectiveExclusions(AppSettings settings) =>
+        [.. settings.SkippedFolders.Where(name => !name.Equals(".git", StringComparison.OrdinalIgnoreCase)).Select(name => name + "/"), .. settings.WorkspaceExclusions];
+
+    private void ApplyPersistedExclusions(SettingsWriteResult saved)
+    {
+        if (UiDispatcher is { } dispatcher && !dispatcher.CheckAccess())
+        {
+            dispatcher.Post(() => { if (!_disposed) ApplyPersistedExclusions(saved); });
+            return;
+        }
+        lock (_settingsAppliedGate)
+        {
+            if (_disposed || saved.Sequence <= _settingsAppliedSequence) return;
+            _settingsAppliedSequence = saved.Sequence;
+            var exclusions = EffectiveExclusions(saved.Snapshot);
+            Volatile.Write(ref _persistedWorkspaceExclusions, exclusions);
+            foreach (var workspace in OpenWorkspaces.ToArray()) workspace.ApplyExclusionPatterns(exclusions);
+        }
+    }
+
+    private sealed record SettingsWriteCapture(AppSettings Snapshot, Dictionary<string, string> PreviousBindings,
+        System.Text.Json.Nodes.JsonNode? PreviousMetadata, Dictionary<string, string> CurrentBindings,
+        System.Text.Json.Nodes.JsonNode? CurrentMetadata);
+
+    private SettingsWriteCapture CaptureSettingsWrite()
+    {
+        var previousBindings = Settings.KeyBindings;
+        var previousMetadata = Settings.ShortcutBindingMetadata;
+        Settings.KeyBindings = new Dictionary<string, string>(Registry.Overrides);
+        Settings.UpdateShortcutBindingMetadata(Registry.ExplicitOverrideIds);
+        Settings.Normalize();
+        return new(Settings.Snapshot(), previousBindings, previousMetadata, Settings.KeyBindings, Settings.ShortcutBindingMetadata);
+    }
+
+    private bool SettingsWriteFailed(SettingsWriteCapture captured, Exception exception)
+    {
+        if (ReferenceEquals(Settings.KeyBindings, captured.CurrentBindings)) Settings.KeyBindings = captured.PreviousBindings;
+        if (ReferenceEquals(Settings.ShortcutBindingMetadata, captured.CurrentMetadata)) Settings.ShortcutBindingMetadata = captured.PreviousMetadata;
+        SetStatus("Settings could not be saved: " + PlainProblem(exception) + " Your changes apply until you close Tern.", StatusSeverity.Warning);
+        return false;
     }
 
     public async Task<bool> RetryRecoveryAsync(DocumentTab tab)
@@ -264,9 +421,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     }
 
     private async Task<DocumentTab?> OpenFileCoreAsync(string path, TextEncodingKind? encoding, bool activate, bool recordRecent,
-        bool openNewCopy = false, CreatedFileReceipt? createdFile = null)
+        bool openNewCopy = false, CreatedFileReceipt? createdFile = null, bool avoidAutomaticHydration = false)
     {
-        if (_disposed) return null;
+        if (_disposed || _sessionExitCommitted) return null;
         string full;
         try { full = Path.GetFullPath(path); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
@@ -287,7 +444,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             if (!openNewCopy)
             {
                 existing = await FindOpenTabAsync(full).ConfigureAwait(true);
-                if (_disposed) return null;
+                if (_disposed || _sessionExitCommitted) return null;
                 if (existing is not null)
                 {
                     if (activate) SelectTab(existing, TabActivationReason.User);
@@ -295,18 +452,34 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                     return existing;
                 }
             }
+            if (avoidAutomaticHydration && IsRestoredOnlineOnly(full)) return null;
             var tab = await DocumentTab.OpenAsync(full, _files, Settings.DefaultProfile, encoding, createdFile: createdFile).ConfigureAwait(true);
-            tab.LinkedImageFiles = _linkedImages.Get(full);
-            if (_disposed) { tab.Dispose(); return null; }
-            Attach(tab, activate);
-            if (recordRecent) Recent.AddFile(full);
-            if (tab.ReadOnlyReason is { } reason)
+            try
             {
-                StatusMessage = reason;
-            }
+                while (true)
+                {
+                    var images = await LookupLinkedImagesAsync(full).ConfigureAwait(true);
+                    if (_disposed || _sessionExitCommitted) return null;
+                    if (ApplyLinkedImagesIfCurrent(tab, full, images)) break;
+                }
+                if (avoidAutomaticHydration)
+                {
+                    var current = await _files.ReadBaselineAsync(full).ConfigureAwait(true);
+                    if (_disposed || _sessionExitCommitted || current is null || tab.Session.Baseline is not { } loaded
+                        || !current.SameContentAs(loaded)) return null;
+                }
+                Attach(tab, activate);
+                if (recordRecent) Recent.AddFile(full);
+                if (tab.ReadOnlyReason is { } reason)
+                {
+                    StatusMessage = reason;
+                }
 
-            return tab;
+                return tab;
+            }
+            finally { if (!Tabs.Contains(tab)) tab.Dispose(); }
         }
+        catch (OperationCanceledException) when (_disposed) { return null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.ComponentModel.Win32Exception)
         {
             _dialogs.ShowMessage("Cannot open file", $"The file could not be opened. Your current documents were kept. Check that the file still exists and you have permission to read it, or choose another Markdown file.\n\n{full}\n\nDetails: {PlainProblem(ex)}");
@@ -317,12 +490,15 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private void Attach(DocumentTab tab, bool activate = true)
     {
         Tabs.Add(tab);
-        _recovery.Track(tab.Session, () => tab.IsExternalDraft, () => tab.SourceUrl, () => tab.RecoveredFromPath, () => !IsPrivateDocument(tab));
+        if (!tab.IsContentPending) TrackRecovery(tab);
         tab.Session.StateChanged += OnTabStateChanged;
         tab.Session.ListenerFailed += OnSessionListenerFailed;
         tab.PropertyChanged += OnDocumentMetadataChanged;
         if (activate) ActiveTab = tab;
     }
+
+    private void TrackRecovery(DocumentTab tab) =>
+        _recovery.Track(tab.Session, () => tab.IsExternalDraft, () => tab.SourceUrl, () => tab.RecoveredFromPath, () => !IsPrivateDocument(tab));
 
     private void OnTabStateChanged(object? sender, EventArgs e)
     {
@@ -337,7 +513,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             var dirty = Tabs.Where(t => t.FilePath is { } open && SamePath(open, path) && t.IsDirty)
                 .OrderByDescending(t => ReferenceEquals(t, ActiveTab)).FirstOrDefault();
-            if (dirty is not null) workspace.SetUnsavedText(path, dirty.CurrentText);
+            if (dirty is not null)
+                workspace.SetUnsavedText(path, dirty.CurrentText, dirty.CaptureAnalysisSnapshot(workspace.Profile));
             else workspace.ClearUnsavedText(path);
         }
     }
@@ -360,6 +537,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         _movedTargets.Remove(tab);
+        CancelRestoredLoad(tab);
 
         if (tab.FilePath is { } path)
         {
@@ -378,7 +556,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             foreach (var workspace in OpenWorkspaces)
             {
                 var remaining = Tabs.FirstOrDefault(t => !ReferenceEquals(t, tab) && t.FilePath is { } open && SamePath(open, path) && t.IsDirty);
-                if (remaining is not null) workspace.SetUnsavedText(path, remaining.CurrentText);
+                if (remaining is not null)
+                    workspace.SetUnsavedText(path, remaining.CurrentText, remaining.CaptureAnalysisSnapshot(workspace.Profile));
                 else workspace.ClearUnsavedText(path);
             }
         }
@@ -387,7 +566,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         CancelAutoSave(tab);
         tab.Session.ListenerFailed -= OnSessionListenerFailed;
         tab.PropertyChanged -= OnDocumentMetadataChanged;
-        _recovery.Untrack(tab.Session, retireRecovery);
+        if (!tab.IsContentPending) _recovery.Untrack(tab.Session, retireRecovery);
         _tabViewStates.Remove(tab);
         Tabs.RemoveAt(index);
         if (ReferenceEquals(ActiveTab, tab))
@@ -515,10 +694,18 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             return false;
         }
 
-        if (!string.Equals(tab.CurrentText, text, StringComparison.Ordinal))
-            tab.ApplyEdits([new TextEdit(0, tab.CurrentText.Length, text)]);
+        var changed = !string.Equals(tab.CurrentText, text, StringComparison.Ordinal);
+        if (changed) tab.ApplyEdits([new TextEdit(0, tab.CurrentText.Length, text)]);
         SelectTab(tab, TabActivationReason.Programmatic);
-        SetStatus($"Replaced the contents of {tab.DisplayName} with {source}. Undo (Ctrl+Z) brings the previous text back; save to keep the change.", StatusSeverity.Success);
+        if (!changed)
+        {
+            SetStatus($"{tab.DisplayName} already matches {source}; no text was changed.", StatusSeverity.Info);
+            return true;
+        }
+
+        var shortcut = Gesture.Describe(Registry.GetGesture(CommandIds.Undo));
+        var undo = string.IsNullOrEmpty(shortcut) ? "Edit → Undo" : $"Undo ({shortcut})";
+        SetStatus($"Replaced the contents of {tab.DisplayName} with {source}. {undo} brings the previous text back; save to keep the change.", StatusSeverity.Success);
         return true;
     }
 
@@ -528,6 +715,13 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private async Task<bool> SaveTabAsCoreAsync(DocumentTab tab, ActivityScope activity)
     {
         if (_disposed || !Tabs.Contains(tab)) return false;
+        if (tab.IsContentPending)
+        {
+            const string message = "Load this restored document before saving a copy. Nothing was written.";
+            activity.Fail(message);
+            SetStatus(message, StatusSeverity.Warning);
+            return false;
+        }
         activity.WaitForUser("Choose where to save the document");
         var path = await _dialogs.PickSavePathAsync(SuggestName(tab), SaveFolder(tab)).ConfigureAwait(true);
         if (path is null)
@@ -706,8 +900,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public async Task CheckForExternalChangesAsync(DocumentTab? only = null)
     {
         var targets = only is null
-            ? Tabs.Where(t => !t.IsUntitled).ToList()
-            : Tabs.Contains(only) && !only.IsUntitled ? [only] : [];
+            ? Tabs.Where(t => !t.IsUntitled && !t.IsContentPending).ToList()
+            : Tabs.Contains(only) && !only.IsUntitled && !only.IsContentPending ? [only] : [];
         foreach (var tab in targets)
         {
             await CheckTabForExternalChangeAsync(tab).ConfigureAwait(true);
@@ -769,7 +963,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     {
         if (!Tabs.Contains(tab)) return;
         ActiveTab = tab;
-        if (reason == TabActivationReason.User && !tab.IsUntitled && !_confirmingClose) _ = CheckActivatedTabAsync(tab);
+        if (tab.IsContentPending) _ = LoadRestoredTabAsync(tab);
+        else if (reason == TabActivationReason.User && !tab.IsUntitled && !_confirmingClose) _ = CheckActivatedTabAsync(tab);
     }
 
     private async Task CheckActivatedTabAsync(DocumentTab tab)
@@ -785,6 +980,14 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private async Task<bool> ReloadFromDiskCoreAsync(DocumentTab tab, ActivityScope activity)
     {
         if (_disposed || !Tabs.Contains(tab) || tab.FilePath is null) return false;
+        if (tab.IsContentPending)
+        {
+            activity.Report("Loading the restored document");
+            var loaded = await LoadRestoredTabAsync(tab, allowOnlineOnly: true).ConfigureAwait(true);
+            if (loaded) activity.Complete(outcome: "Restored document loaded");
+            else activity.Fail(tab.ContentLoadError ?? "The restored document was not loaded.");
+            return loaded;
+        }
         if (tab.IsDirty)
         {
             activity.WaitForUser("Confirm replacing unsaved edits with the disk version");
@@ -958,14 +1161,16 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         SerializeWorkspacesAsync(turn => OpenWorkspaceCoreAsync(folder, null, recordRecent, namedWorkspace: false, turn, treeReady));
 
     private int _workspaceOpens;
+    private sealed class WorkspaceReplacementDeclinedException : Exception { }
 
     private async Task<bool> OpenWorkspaceCoreAsync(string folder, IProgress<Search.IndexProgress>? progress, bool recordRecent, bool namedWorkspace = true,
         WorkspaceTurn? turn = null, Action? treeReady = null)
     {
-        if (_disposed) return false;
+        if (_disposed || _sessionExitCommitted) return false;
         StatusOperation? operation = null;
         WorkspaceTurn? finishing = null;
         var counted = false;
+        var restoringContext = false;
         try
         {
             var root = WorkspacePaths.Normalize(folder);
@@ -980,6 +1185,17 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             IsIndexing = true;
             var definition = namedWorkspace ? await Task.Run(() => WorkspaceDefinition.Load(root)).ConfigureAwait(true) : null;
             var context = namedWorkspace ? await Task.Run(() => _contextStore.LoadOrMigrate(root, definition)).ConfigureAwait(true) : null;
+            if (_disposed || _sessionExitCommitted) return false;
+            if (recordRecent && namedWorkspace && context is not null)
+            {
+                lock (_sessionPersistenceGate)
+                {
+                    ++_workspaceContextRestoreDepth;
+                    ++_sessionRestoreGeneration;
+                    CancelPendingSessionSave();
+                }
+                restoringContext = true;
+            }
             var existing = OpenWorkspaces.FirstOrDefault(w => WorkspacePaths.PathsEqual(w.Root, root));
             WorkspaceSession? replacedFolder = null;
             if (existing is { IsNamedWorkspace: false } && namedWorkspace)
@@ -1001,8 +1217,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             }
             if (OpenWorkspaces.Count - (replacedFolder is null ? 0 : 1) >= SessionStore.MaxWorkspaces)
             { StatusMessage = $"At most {SessionStore.MaxWorkspaces} workspaces can be open at once. Close a workspace first."; return false; }
-            var options = new WorkspaceScanOptions { PruneEmptyDirectories = false, IncludeTextFiles = true };
-            foreach (var pattern in Settings.WorkspaceExclusions)
+            var options = new WorkspaceScanOptions { PruneEmptyDirectories = false, IncludeTextFiles = true, ExcludedDirectoryNames = [".git"] };
+            foreach (var pattern in Volatile.Read(ref _persistedWorkspaceExclusions))
             {
                 options.ExcludePatterns.Add(pattern);
             }
@@ -1010,16 +1226,22 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             using var opening = new CancellationTokenSource();
             operation = BeginStatusOperation("Opening " + (namedWorkspace ? "workspace" : "folder"), root, opening.Cancel);
             operation.Report("Scanning files");
-            void PublishTree(WorkspaceSession ready)
+            async Task PublishTreeAsync(WorkspaceSession ready)
             {
                 ready.IsNamedWorkspace = namedWorkspace;
                 ready.Name = definition?.Name ?? Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar));
                 ready.PreferredViewMode = ViewMode;
-                if (_disposed) { ready.Dispose(); return; }
+                if (_disposed || _sessionExitCommitted) { ready.Dispose(); return; }
+                if (replacedFolder is not null && OpenWorkspaces.Contains(replacedFolder))
+                {
+                    if (!await ConfirmWorkspaceParticipantsAsync([replacedFolder]).ConfigureAwait(true))
+                        throw new WorkspaceReplacementDeclinedException();
+                    if (_disposed || _sessionExitCommitted) { ready.Dispose(); return; }
+                    ready.PreferredViewMode = replacedFolder.PreferredViewMode;
+                }
                 var dirtyTabs = Tabs.Where(t => t.IsDirty && t.FilePath is not null).ToArray();
                 if (replacedFolder is not null && OpenWorkspaces.Contains(replacedFolder))
                 {
-                    ready.PreferredViewMode = replacedFolder.PreferredViewMode;
                     DetachWorkspace(replacedFolder);
                 }
                 OpenWorkspaces.Add(ready);
@@ -1043,7 +1265,13 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             try
             {
                 session = await WorkspaceSession.OpenAsync(root, Paths.IndexDirectory, options, Settings.DefaultProfile,
-                    indexProgress, opening.Token, indexContent: namedWorkspace, treeReady: PublishTree, privateWorkspace: definition?.Private == true).ConfigureAwait(true);
+                    indexProgress, opening.Token, indexContent: namedWorkspace, privateWorkspace: definition?.Private == true,
+                    treeReadyAsync: PublishTreeAsync).ConfigureAwait(true);
+            }
+            catch (WorkspaceReplacementDeclinedException)
+            {
+                operation.Cancel();
+                return false;
             }
             catch (OperationCanceledException) when (opening.IsCancellationRequested)
             {
@@ -1053,10 +1281,10 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             }
             // Finishing restores tabs and context, so it takes the workspace list back and rechecks that this session is still open.
             if (turn?.IsReleased == true) finishing = await AcquireWorkspaceTurnAsync().ConfigureAwait(true);
-            if (_disposed || !OpenWorkspaces.Contains(session)) { session.Dispose(); return false; }
+            if (_disposed || _sessionExitCommitted || !OpenWorkspaces.Contains(session)) { session.Dispose(); return false; }
             if (session.IsPrivate) await ClearWorkspaceCopiesAsync(session).ConfigureAwait(true);
             if (!session.IsContentReady)
-                operation.Complete(session.ContentStatus, warning: true, outcome: "Workspace open; search updates paused");
+                operation.Complete(session.ContentStatus, warning: true, outcome: "Workspace open; content coverage is incomplete");
             if (recordRecent && namedWorkspace) Recent.AddWorkspace(session.Root);
 
             if (recordRecent && namedWorkspace) await RestoreWorkspaceContextAsync(session, context).ConfigureAwait(true);
@@ -1068,7 +1296,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             {
                 SetStatus(session.ContentStatus, StatusSeverity.Warning);
                 ShowBanner(session.ContentStatus, StatusSeverity.Warning,
-                    new BannerAction("Rescan", session.RequestRescan));
+                    WorkspaceNoticeAction("Rescan", session, static current => current.RequestRescan()));
             }
             StartSaveFragmentScan(session);
             operation.Complete(session.Notices.Count > 0 ? string.Join(" ", session.Notices) : null,
@@ -1088,6 +1316,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             operation?.Dispose();
             finishing?.Release();
             if (counted && Interlocked.Decrement(ref _workspaceOpens) == 0) IsIndexing = false;
+            if (restoringContext)
+            {
+                lock (_sessionPersistenceGate) --_workspaceContextRestoreDepth;
+                QueueSessionSave();
+            }
         }
     }
 
@@ -1099,7 +1332,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     // ---- Links ----------------------------------------------------------------------------------------------------
 
     /// <summary>Acts on a link the user activated in the preview or outline. Nothing leaves the machine without confirmation.</summary>
-    public async Task<LinkActivation> ActivateLinkAsync(ResourceDecision decision)
+    public async Task<LinkActivation> ActivateLinkAsync(ResourceDecision decision, bool? openInNewTab = null)
     {
         switch (decision)
         {
@@ -1116,10 +1349,42 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
                 if (IsMarkdownPath(local.CanonicalPath))
                 {
-                    var tab = await OpenFileAsync(local.CanonicalPath).ConfigureAwait(true);
+                    DocumentTab? tab;
+                    string? problem = null;
+                    var sourcePath = ActiveTab?.FilePath;
+                    var newTab = openInNewTab ?? Settings.OpenLinkedNotesInNewTabs;
+                    if (!newTab && ActiveTab is { IsDirty: true })
+                    {
+                        // Unsaved edits are never discarded to make room for the linked note.
+                        newTab = true;
+                        StatusMessage = "The linked note opened in a new tab so your unsaved edits stay in the previous tab.";
+                    }
+                    if (newTab)
+                    {
+                        var source = ActiveTab;
+                        var revision = source?.Session.Revision;
+                        tab = await OpenFileAsync(local.CanonicalPath, activate: false).ConfigureAwait(true);
+                        if (tab is not null && (source is null ? ActiveTab is not null
+                            : !ReferenceEquals(ActiveTab, source) || !Tabs.Contains(source) || !source.Session.IsCurrent(revision!.Value)))
+                        {
+                            StatusMessage = "The linked note opened in another tab. Your current note changed while it was opening, so it was not replaced.";
+                            return new LinkActivation(LinkOutcome.OpenedDocument, local.CanonicalPath, local.Fragment, StatusMessage);
+                        }
+                        if (tab is not null) SelectTab(tab, TabActivationReason.User);
+                    }
+                    else
+                    {
+                        (tab, problem) = await OpenLinkedInCurrentTabAsync(local.CanonicalPath).ConfigureAwait(true);
+                        if (tab is not null && sourcePath is not null && !SamePath(sourcePath, local.CanonicalPath))
+                        {
+                            _linkBack.Push(sourcePath);
+                            _linkForward.Clear();
+                        }
+                    }
                     if (tab is null)
                     {
-                        return new LinkActivation(LinkOutcome.Blocked, local.CanonicalPath, null, "The file could not be opened.");
+                        return new LinkActivation(LinkOutcome.Blocked, local.CanonicalPath, null,
+                            problem ?? "The file could not be opened. Your current note was kept.");
                     }
 
                     NavigationRequested?.Invoke(this, new NavigationRequest(tab, null, local.Fragment, 0));
@@ -1153,6 +1418,100 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 return new LinkActivation(LinkOutcome.Blocked, null, null, text);
             default:
                 return new LinkActivation(LinkOutcome.Blocked, null, null, "This kind of link cannot be opened.");
+        }
+    }
+
+    private readonly Stack<string> _linkBack = new();
+    private readonly Stack<string> _linkForward = new();
+
+    public bool CanGoBackInLinks => _linkBack.Count > 0;
+    public bool CanGoForwardInLinks => _linkForward.Count > 0;
+
+    /// <summary>Moves to the previously (or next) visited note. A note with unsaved edits stays open in its own tab.</summary>
+    public async Task<bool> NavigateLinkHistoryAsync(bool back)
+    {
+        var from = back ? _linkBack : _linkForward;
+        var to = back ? _linkForward : _linkBack;
+        if (from.Count == 0) return false;
+        var current = ActiveTab?.FilePath;
+        var target = from.Pop();
+        if (!File.Exists(target))
+        {
+            StatusMessage = "The earlier note no longer exists: " + target;
+            return false;
+        }
+        DocumentTab? tab;
+        if (ActiveTab is { IsDirty: true } || current is null)
+        {
+            StatusMessage = "The note opened in a new tab so your unsaved edits stay in the previous tab.";
+            tab = await OpenFileAsync(target).ConfigureAwait(true);
+        }
+        else (tab, _) = await OpenLinkedInCurrentTabAsync(target).ConfigureAwait(true);
+        if (tab is null) { from.Push(target); return false; }
+        if (current is not null) to.Push(current);
+        return true;
+    }
+
+    private async Task<(DocumentTab? Tab, string? Problem)> OpenLinkedInCurrentTabAsync(string path)
+    {
+        var source = ActiveTab;
+        if (source is null) return (await OpenFileAsync(path).ConfigureAwait(true), null);
+        var initialRevision = source.Session.Revision;
+        bool IsSourceCurrent(long revision, string? filePath) => !_disposed && Tabs.Contains(source)
+            && ReferenceEquals(ActiveTab, source) && source.Session.IsCurrent(revision) && source.FilePath == filePath;
+        const string changed = "The current note changed while following the link. Your work was kept; try again.";
+        try
+        {
+            var initialPath = source.FilePath;
+            var existing = await FindOpenTabAsync(path).ConfigureAwait(true);
+            if (!IsSourceCurrent(initialRevision, initialPath)) return (null, changed);
+            if (ReferenceEquals(existing, source)) return (source, null);
+            if (!await ConfirmCloseAsync([source]).ConfigureAwait(true))
+                return (null, "Navigation did not replace your note. Your current work was kept.");
+            if (_disposed || !Tabs.Contains(source) || !ReferenceEquals(ActiveTab, source)
+                || !source.Session.IsCurrent(initialRevision)) return (null, changed);
+            var approvedPath = source.FilePath;
+            return await SerializeIdentityAsync<(DocumentTab?, string?)>(async () =>
+            {
+                if (!IsSourceCurrent(initialRevision, approvedPath)) return (null, changed);
+                var target = await FindOpenTabAsync(path).ConfigureAwait(true);
+                if (!IsSourceCurrent(initialRevision, approvedPath)) return (null, changed);
+                if (ReferenceEquals(target, source)) return (source, null);
+                var newlyOpened = target is null;
+                DocumentTab? candidate = null;
+                try
+                {
+                    if (target is null)
+                    {
+                        candidate = await DocumentTab.OpenAsync(path, _files, Settings.DefaultProfile).ConfigureAwait(true);
+                        while (true)
+                        {
+                            var images = await LookupLinkedImagesAsync(path).ConfigureAwait(true);
+                            if (!IsSourceCurrent(initialRevision, approvedPath)) return (null, changed);
+                            if (ApplyLinkedImagesIfCurrent(candidate, path, images)) break;
+                        }
+                        target = candidate;
+                        Attach(target, activate: false);
+                        candidate = null;
+                    }
+                    var index = Tabs.IndexOf(source);
+                    RemoveTab(source, retireRecovery: true);
+                    if (ReferenceEquals(_startupDraft, source)) _startupDraft = null;
+                    if (newlyOpened && Tabs.IndexOf(target) > index)
+                        Tabs.Move(Tabs.IndexOf(target), Math.Min(index, Tabs.Count - 1));
+                    SelectTab(target, TabActivationReason.User);
+                    if (target.FilePath is { } openedPath) Recent.AddFile(openedPath);
+                    if (target.ReadOnlyReason is { } reason) StatusMessage = reason;
+                    return (target, null);
+                }
+                finally { candidate?.Dispose(); }
+            }, DocumentOperation.Loading, source).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (_disposed) { return (null, changed); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            _dialogs.ShowMessage("Cannot open file", $"The linked file could not be opened. Your current note was kept.\n\n{path}\n\nDetails: {PlainProblem(ex)}");
+            return (null, "The linked file could not be opened. Your current note was kept.");
         }
     }
 
@@ -1202,26 +1561,107 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 SourceUrl = record.SourceUrl,
                 RecoveredFromPath = record.OriginalPath,
                 ResourceDocumentPath = record.IsExternalDraft ? null : record.OriginalPath,
-                LinkedImageFiles = record.OriginalPath is { } origin ? _linkedImages.Get(origin) : [],
                 RecoveryName = record.DisplayName,
                 DisplayName = "Recovered — " + record.DisplayName,
             };
-            Attach(tab);
-            activity.Report("Verifying the replacement checkpoint before retiring the old one");
-            var checkpointReady = await _recovery.FlushAllAsync().ConfigureAwait(true)
-                && RecoveryStore.Scan().Entries.Any(e => e.Record.SessionId == session.Id);
-            if (checkpointReady) RecoveryStore.Retire(record.SessionId);
-            SetStatus($"Recovered unsaved changes to {record.DisplayName}.", checkpointReady ? StatusSeverity.Success : StatusSeverity.Warning);
-            activity.Complete("The original file was not overwritten. " +
-                (checkpointReady ? "The new draft's recovery checkpoint was verified." : "The original recovery checkpoint was retained because the new checkpoint could not be verified."),
-                !checkpointReady, checkpointReady ? "Recovered as unsaved copy; original unchanged" : "Recovered copy ready; original checkpoint retained");
-            return tab;
+            try
+            {
+                if (record.OriginalPath is { } origin)
+                {
+                    while (true)
+                    {
+                        var images = await LookupLinkedImagesAsync(origin).ConfigureAwait(true);
+                        if (_disposed) throw new OperationCanceledException("Tern is closing; the original recovery checkpoint was kept.");
+                        if (ApplyLinkedImagesIfCurrent(tab, origin, images)) break;
+                    }
+                }
+                if (_disposed) throw new OperationCanceledException("Tern is closing; the original recovery checkpoint was kept.");
+                Attach(tab);
+                activity.Report("Verifying the replacement checkpoint before retiring the old one");
+                var (checkpointReady, problem) = await TryRetireRecoveryAfterSuccessorAsync(tab, record, session.Revision).ConfigureAwait(true);
+                if (_disposed || !Tabs.Contains(tab))
+                    throw new OperationCanceledException(checkpointReady
+                        ? "The recovered copy closed after checkpoint verification; review its save or discard outcome."
+                        : "The recovered copy closed before checkpoint verification; the original checkpoint was kept.");
+                if (!checkpointReady && tab.RecoveryError is { Length: > 0 } error)
+                    problem = (problem ?? string.Empty) + " Checkpoint error: " + error;
+                SetStatus(checkpointReady
+                    ? $"Recovered unsaved changes to {record.DisplayName}."
+                    : $"Recovered changes to {record.DisplayName}; the original recovery checkpoint was not retired. Review the checkpoint list." + problem,
+                    checkpointReady ? StatusSeverity.Success : StatusSeverity.Warning);
+                activity.Complete("The original file was not overwritten. " +
+                    (checkpointReady ? "The new draft's recovery checkpoint was verified." : "The original recovery checkpoint was not retired; review the checkpoint list.") + problem,
+                    !checkpointReady, checkpointReady ? "Recovered as unsaved copy; original unchanged" : "Recovered copy ready; review checkpoint status");
+                return tab;
+            }
+            finally { if (!Tabs.Contains(tab)) tab.Dispose(); }
         }
-        catch (OperationCanceledException) { activity.Cancel("Restore stopped; the original file was not overwritten. Any opened recovery copy remains unsaved."); throw; }
+        catch (OperationCanceledException) { activity.Cancel("Restore stopped; the original file was not overwritten. Review the checkpoint and any open recovery copy."); throw; }
         catch (Exception ex) { activity.Fail("Restore stopped; the original file was not overwritten. Any opened recovery copy remains unsaved. " + ex.Message); throw; }
     }
 
-    public void DiscardRecovery(RecoveryRecord record) => RecoveryStore.Retire(record.SessionId);
+    /// <summary>Applies recovered text without retiring its checkpoint until an equivalent successor is durable.</summary>
+    public async Task<RecoveryReplacementOutcome> ReplaceRecoveryContentsAsync(DocumentTab tab, RecoveryRecord record)
+    {
+        if (!ReplaceContents(tab, record.Text, "the recovered text")) return RecoveryReplacementOutcome.NotApplied;
+
+        var revision = tab.Session.Revision;
+        var (checkpointReady, problem) = await TryRetireRecoveryAfterSuccessorAsync(tab, record, revision).ConfigureAwait(true);
+        if (checkpointReady)
+        {
+            if (_disposed || !Tabs.Contains(tab))
+                SetStatus("The target document closed after the recovered text was protected. Review its save or discard outcome.", StatusSeverity.Warning);
+            else if (tab.Session.Revision != revision)
+                SetStatus("The document changed after the recovered text was protected. Save the current document to keep the newer edits.", StatusSeverity.Warning);
+            return RecoveryReplacementOutcome.AppliedCheckpointVerified;
+        }
+
+        var placement = _disposed || !Tabs.Contains(tab)
+            ? "The target document closed before recovery protection was verified."
+            : tab.Session.Revision != revision
+                ? "The document changed before recovery protection was verified."
+                : "The recovered text is in the open document.";
+        var reason = tab.RecoveryError is { Length: > 0 } error ? " Checkpoint error: " + error : string.Empty;
+        SetStatus(placement + " The original recovery checkpoint was not retired; review the checkpoint list." + reason + problem, StatusSeverity.Warning);
+        return RecoveryReplacementOutcome.AppliedOriginalRetained;
+    }
+
+    private async Task<(bool Retired, string? Problem)> TryRetireRecoveryAfterSuccessorAsync(
+        DocumentTab tab, RecoveryRecord record, long revision)
+    {
+        if (_disposed || !Tabs.Contains(tab) || !tab.IsDirty || IsPrivateDocument(tab)
+            || Tabs.Any(open => open.Session.Id == record.SessionId)) return (false, null);
+        if (tab.Session.Format != record.Format)
+            return (false, " The document's format differs from the original recovery checkpoint.");
+        if (!await _recovery.RetryAsync(tab.Session).ConfigureAwait(true)) return (false, null);
+
+        RecoveryRecord? successor;
+        try
+        {
+            successor = await Task.Run(() => RecoveryStore.Scan().Entries.Select(entry => entry.Record).FirstOrDefault(candidate =>
+                candidate.SessionId == tab.Session.Id && candidate.Revision == revision
+                && candidate.Format == record.Format
+                && string.Equals(candidate.Text, record.Text, StringComparison.Ordinal))).ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (false, " The replacement checkpoint could not be verified: " + PlainProblem(ex));
+        }
+
+        if (successor is null || _disposed || !Tabs.Contains(tab) || !tab.IsDirty || tab.Session.Revision != revision
+            || tab.Session.Format != record.Format || IsPrivateDocument(tab)
+            || Tabs.Any(open => open.Session.Id == record.SessionId)) return (false, null);
+        var retirement = await RecoveryStore.RetireIfProtectedAsync(record, successor).ConfigureAwait(true);
+        return (retirement.Retired, retirement.Problem is null ? null : " " + retirement.Problem);
+    }
+
+    public async Task<bool> DiscardRecoveryAsync(RecoveryRecord record)
+    {
+        var retirement = await RecoveryStore.RetireIfUnchangedAsync(record).ConfigureAwait(true);
+        if (retirement.Retired) return true;
+        SetStatus(retirement.Problem ?? "The recovery checkpoint could not be removed.", StatusSeverity.Warning);
+        return false;
+    }
 
     /// <summary>Opens the folder holding the first unreadable checkpoint so the user can inspect it.</summary>
     public void ShowDamagedRecovery(IReadOnlyList<CorruptRecovery> damaged)
@@ -1229,9 +1669,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         if (damaged.Count > 0) _launcher.RevealInFileManager(damaged[0].Path);
     }
 
-    public void DeleteDamagedRecovery(IReadOnlyList<CorruptRecovery> damaged)
+    public async Task DeleteDamagedRecoveryAsync(IReadOnlyList<CorruptRecovery> damaged)
     {
-        var removed = RecoveryStore.DeleteDamaged(damaged.Select(d => d.Path));
+        var removed = await RecoveryStore.DeleteDamagedAsync(damaged).ConfigureAwait(true);
         SetStatus(removed == damaged.Count
             ? $"Deleted {removed} damaged recovery file(s). Readable checkpoints were not touched."
             : $"Deleted {removed} of {damaged.Count} damaged recovery file(s); the rest could not be removed.",
@@ -1239,9 +1679,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>Keeps unreadable checkpoints but moves them aside so they are reported once, not at every startup.</summary>
-    public void QuarantineDamagedRecovery(IReadOnlyList<CorruptRecovery> damaged)
+    public async Task QuarantineDamagedRecoveryAsync(IReadOnlyList<CorruptRecovery> damaged)
     {
-        var moved = RecoveryStore.Quarantine(damaged.Select(d => d.Path));
+        var moved = await RecoveryStore.QuarantineAsync(damaged).ConfigureAwait(true);
         SetStatus(moved == damaged.Count
             ? $"Kept {moved} damaged recovery file(s) in {RecoveryStore.DamagedDirectory}."
             : $"Moved {moved} of {damaged.Count} damaged recovery file(s) to {RecoveryStore.DamagedDirectory}; the rest could not be moved.",
@@ -1270,18 +1710,26 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             CancelPendingSessionSave();
             if (window is not null) _sessionWindow = window;
+            if (_sessionRestoreDepth > 0 || _workspaceContextRestoreDepth > 0)
+            {
+                _sessionSaveError = "Session restoration is still in progress. The previous session was kept; wait for restoration to finish and retry.";
+                SetStatus(_sessionSaveError, StatusSeverity.Warning);
+                return false;
+            }
             var saved = _sessionStore.Save(CaptureSessionSnapshot());
-            if (!saved) SetStatus("The session could not be saved: " + _sessionStore.LastSaveError?.Message, StatusSeverity.Warning);
+            _sessionSaveError = saved ? null : _sessionStore.LastSaveError?.Message;
+            if (!saved) SetStatus("The session could not be saved: " + SessionSaveFailure, StatusSeverity.Warning);
             return saved;
         }
     }
 
-    /// <summary>Reopens the previous workspace and tabs. Missing files are skipped; returns the saved window layout, if any.</summary>
+    /// <summary>Reopens the previous workspace and restores saved tab descriptors, including unavailable files.</summary>
     public async Task<WindowLayoutHint?> RestoreSessionAsync(Action? activeDocumentReady = null)
     {
         lock (_sessionPersistenceGate)
         {
             ++_sessionRestoreDepth;
+            ++_sessionRestoreGeneration;
             CancelPendingSessionSave();
         }
         try { return await RestoreSessionCoreAsync(activeDocumentReady).ConfigureAwait(true); }
@@ -1306,28 +1754,61 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             _viewStates[path] = state;
         }
 
-        var restorable = await Task.Run(() => snapshot.Tabs.Select((state, index) => (State: state, Index: index))
-            .Where(t => File.Exists(t.State.Path)).ToArray()).ConfigureAwait(true);
+        var restorable = snapshot.Tabs.Select((state, index) => (State: state, Index: index)).ToArray();
         var first = restorable.FirstOrDefault(t => snapshot.ActiveTabIndex == t.Index);
         if (first.State is null) first = restorable.FirstOrDefault(t => snapshot.ActiveTab is { } active && SamePath(t.State.Path, active));
         if (first.State is null) first = restorable.FirstOrDefault();
         var restored = new Dictionary<int, DocumentTab>();
         var changed = new List<DocumentTab>();
+        var eagerCount = 0;
+        long eagerBytes = 0;
         async Task RestoreTabAsync(TabState state, int index, bool activate)
         {
             _viewStates[state.Path] = new FileViewState(state.CaretOffset, state.ScrollOffset);
-            var tab = await OpenFileAsync(state.Path, activate: activate, recordRecent: false,
-                duplicateBehavior: DuplicateOpenBehavior.NewTab).ConfigureAwait(true);
-            if (tab is not null)
+            DocumentTab? tab = null;
+            string? loadError = null;
+            if (activate || eagerCount < EagerRestoredTabLimit && eagerBytes < EagerRestoredFileBytes)
             {
-                _tabViewStates[tab] = new FileViewState(state.CaretOffset, state.ScrollOffset);
-                restored[index] = tab;
+                try
+                {
+                    var probe = await Task.Run(() => ProbeRestoredFile(state.Path)).ConfigureAwait(true);
+                    if (probe.OnlineOnly)
+                        loadError = "This file is online-only. Choose Load document to download it; restoring the session did not download it.";
+                    else if (activate || probe.Length <= EagerRestoredFileBytes - eagerBytes)
+                        tab = await OpenRestoredFileAsync(state.Path, activate).ConfigureAwait(true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
+                    or ArgumentException or System.ComponentModel.Win32Exception)
+                {
+                    loadError = "The file could not be loaded. Its saved tab is kept; check the drive or permissions and retry. " + PlainProblem(ex);
+                }
+            }
+            if (_disposed || _sessionExitCommitted) return;
+            if (tab is null)
+            {
+                tab = DocumentTab.CreatePending(state.Path, state.DiskSha256, _files, Settings.DefaultProfile);
+                tab.ContentLoadError = loadError;
+                Attach(tab, activate);
+            }
+            else
+            {
+                tab.IsRestoredTab = true;
+                eagerCount++;
+                var length = tab.Session.Baseline?.Length ?? 0;
+                eagerBytes = eagerBytes > long.MaxValue - length ? long.MaxValue : eagerBytes + length;
                 if (state.DiskSha256 is { } hash && tab.Session.Baseline is { } baseline
                     && !string.Equals(hash, baseline.Sha256, StringComparison.OrdinalIgnoreCase)) changed.Add(tab);
+                if (!activate && eagerBytes > EagerRestoredFileBytes && !tab.IsDirty && tab.Session.Revision == 0)
+                {
+                    _recovery.Untrack(tab.Session, retire: false);
+                    tab.DeferUneditedContent();
+                }
             }
+            _tabViewStates[tab] = new FileViewState(state.CaretOffset, state.ScrollOffset);
+            restored[index] = tab;
         }
         if (first.State is not null) await RestoreTabAsync(first.State, first.Index, activate: true).ConfigureAwait(true);
-        if (_disposed) return snapshot.Window;
+        if (_disposed || _sessionExitCommitted) return snapshot.Window;
         activeDocumentReady?.Invoke();
         async Task RestoreOtherDocumentsAsync()
         {
@@ -1335,7 +1816,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             var batchClock = System.Diagnostics.Stopwatch.StartNew();
             foreach (var tab in restorable)
             {
-                if (_disposed) break;
+                if (_disposed || _sessionExitCommitted) break;
                 if (tab.Index != first.Index)
                 {
                     await RestoreTabAsync(tab.State, tab.Index, activate: false).ConfigureAwait(true);
@@ -1355,12 +1836,12 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 .Select(WorkspacePaths.Normalize).Distinct(WorkspacePaths.Comparer).Take(SessionStore.MaxWorkspaces);
             foreach (var root in roots)
             {
-                if (_disposed) break;
+                if (_disposed || _sessionExitCommitted) break;
                 if (Directory.Exists(root)) await OpenWorkspaceAsync(root, recordRecent: false).ConfigureAwait(true);
             }
             foreach (var root in snapshot.OpenFolderRoots.Take(SessionStore.MaxWorkspaces))
             {
-                if (_disposed) break;
+                if (_disposed || _sessionExitCommitted) break;
                 if (Directory.Exists(root)) await OpenFolderAsync(root, recordRecent: false).ConfigureAwait(true);
             }
         }
@@ -1368,7 +1849,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         // Both paths retain their own serialization gates and UI continuations.
         // Index preparation can overlap background file I/O after the active tab is usable.
         await Task.WhenAll(RestoreWorkspaceRootsAsync(), RestoreOtherDocumentsAsync()).ConfigureAwait(true);
-        if (_disposed) return snapshot.Window;
+        if (_disposed || _sessionExitCommitted) return snapshot.Window;
         // The active document was restored first; place it once instead of shifting every preceding tab.
         if (restored.TryGetValue(first.Index, out var firstTab) && Tabs.IndexOf(firstTab) is var firstPosition && firstPosition >= 0)
         {
@@ -1407,6 +1888,9 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         StopLiveSessionPersistence();
         _disposed = true;
+        ReplaceStatusReset(false);
+        _linkedImageLifetime.Cancel();
+        _linkedImageLifetime.Dispose();
         foreach (var cancellation in _idleSaves.Values.ToArray()) cancellation.Cancel();
         _idleSaves.Clear();
         Tabs.CollectionChanged -= OnSessionStructureChanged;
@@ -1418,6 +1902,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             tab.Dispose();
         }
+        Disposed?.Invoke(this, EventArgs.Empty);
     }
 }
 

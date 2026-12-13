@@ -60,7 +60,7 @@ internal sealed class MathLayout(double baseSize)
         };
     }
 
-    private MathBox LayoutRun(MathRun run, double size, int level)
+    private static MathBox LayoutRun(MathRun run, double size, int level)
     {
         var effective = run.Kind == MathRunKind.BigOperator && level == 0 ? size * 1.35 : size;
         var box = new MathTextBox(run.Text, TypefaceFor(run.Style), effective);
@@ -112,7 +112,7 @@ internal sealed class MathLayout(double baseSize)
         return LayoutRow(group.Children, size, level);
     }
 
-    private MathBox LayoutRow(IReadOnlyList<MathNode> children, double size, int level)
+    private MathRowBox LayoutRow(IReadOnlyList<MathNode> children, double size, int level)
     {
         var boxes = new List<MathBox>(children.Count * 2);
         MathRunKind? previousKind = null;
@@ -168,7 +168,7 @@ internal sealed class MathLayout(double baseSize)
         };
     }
 
-    private MathBox LayoutFraction(MathFraction fraction, double size, int level)
+    private MathStackBox LayoutFraction(MathFraction fraction, double size, int level)
     {
         var partSize = level == 0 ? size : size * 0.85;
         var numerator = Layout(fraction.Numerator, partSize, level + 1);
@@ -193,7 +193,7 @@ internal sealed class MathLayout(double baseSize)
         return new MathStackBox(items).Padded(0, 0, width);
     }
 
-    private MathBox LayoutScripts(MathScripts scripts, double size, int level)
+    private MathStackBox LayoutScripts(MathScripts scripts, double size, int level)
     {
         var baseBox = Layout(scripts.Base, size, level);
         var scriptSize = Math.Max(size * 0.7, _baseSize * 0.45);
@@ -245,7 +245,7 @@ internal sealed class MathLayout(double baseSize)
         return new MathStackBox(parts).Padded(0, 0, baseBox.Width + extra + Math.Max(sup?.Width ?? 0, sub?.Width ?? 0));
     }
 
-    private MathBox LayoutDelimitedBody(MathBox body, string left, string right, double size)
+    private static MathRowBox LayoutDelimitedBody(MathBox body, string left, string right, double size)
     {
         var axis = size * 0.28;
         // Fences are symmetric about the axis and a little taller than the content.
@@ -268,12 +268,12 @@ internal sealed class MathLayout(double baseSize)
         return new MathRowBox(parts);
     }
 
-    private MathBox LayoutDelimited(MathDelimited delimited, double size, int level) =>
+    private MathRowBox LayoutDelimited(MathDelimited delimited, double size, int level) =>
         LayoutDelimitedBody(Layout(delimited.Body, size, level), Normalize(delimited.Left), Normalize(delimited.Right), size);
 
     private static string Normalize(string fence) => fence is "." or "" ? string.Empty : fence;
 
-    private MathBox LayoutMatrix(MathMatrix matrix, double size, int level)
+    private MathRowBox LayoutMatrix(MathMatrix matrix, double size, int level)
     {
         var columns = matrix.Rows.Count == 0 ? 0 : matrix.Rows.Max(r => r.Count);
         var cells = matrix.Rows.Select(r => r.Select(c => Layout(c, size, level + 1)).ToList()).ToList();

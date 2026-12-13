@@ -38,6 +38,8 @@ public sealed class SettingsDefaultsWorkflowTests
             Assert.False(bom.IsEnabled);
             Assert.Equal(TextEncodingKind.Utf8, f.Shell.Settings.DefaultEncoding);
             Click(window, "Apply");
+            await Task.Delay(150); Dispatcher.UIThread.RunJobs();
+            Assert.False(window.IsVisible);
             Assert.Equal(TextEncodingKind.Utf16BigEndian, f.Shell.Settings.DefaultEncoding);
             Assert.Equal(LineEnding.Lf, f.Shell.Settings.DefaultLineEnding);
             var stored = new SettingsStore(f.Shell.Paths.SettingsDirectory).Load();
@@ -48,6 +50,9 @@ public sealed class SettingsDefaultsWorkflowTests
             var next = f.Shell.NewDocument();
             Assert.Equal(TextEncodingKind.Utf16BigEndian, next.Session.Format.Encoding);
             Assert.Equal(LineEnding.Lf, next.Session.Format.DominantLineEnding);
+            window = new SettingsWindow(f.Shell.Settings, initialCategory: "Files", commit: () =>
+            { if (!f.Shell.SaveSettings()) throw new IOException("Settings save failed"); f.Window.ApplySettings(); });
+            window.Show(f.Window);
             Click(window, "Reset this category to defaults");
             encoding = Find<ComboBox>(window, "Default encoding (new files)");
             ending = Find<ComboBox>(window, "Default line endings (new files)");
@@ -117,7 +122,7 @@ public sealed class SettingsDefaultsWorkflowTests
         Pump(form);
         Click(form, "Create");
         var path = Path.Combine(f.Docs, "outside-default.md");
-        await Until(() => f.Shell.ActiveTab?.FilePath == path && !f.Window.OwnedWindows.Any(), f.Window);
+        await Until(() => f.Shell.ActiveTab?.FilePath == path && f.Window.OwnedWindows.Count == 0, f.Window);
         Assert.Equal(new byte[] { 0xef, 0xbb, 0xbf }, await File.ReadAllBytesAsync(path));
         Assert.Equal(LineEnding.Cr, f.Shell.ActiveTab!.Session.Format.DominantLineEnding);
         Assert.False(f.Shell.ActiveTab.IsDirty);

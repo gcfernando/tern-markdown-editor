@@ -49,6 +49,7 @@ internal sealed class ImageView : Border, IDisposable
     private readonly List<Task> _loads = [];
     // Deterministic lifecycle checkpoint for tests; application callers leave this null.
     private readonly Action? _beforeDecode;
+    internal Action? SvgSliceAdvanced { get; set; }
     private int _generation;
     private int _attachmentVersion;
     private bool _attached;
@@ -124,20 +125,20 @@ internal sealed class ImageView : Border, IDisposable
                 var data = await _remoteImageLoader(remoteImage.Original, token).ConfigureAwait(false);
                 if (data is null || data.Length > MaxFileBytes) return null;
                 token.ThrowIfCancellationRequested();
-                return LooksLikeSvg(data) ? LoadSvgBytes(data) : LoadBytes(data, _beforeDecode);
+                return LooksLikeSvg(data) ? LoadSvgBytes(data, _beforeDecode, token) : LoadBytes(data, _beforeDecode);
             };
             return Message(_alt.Length > 0 ? _alt : "Loading image…", muted: true);
         }
         switch (resolution)
         {
             case LocalFile { Exists: true } file when Path.GetExtension(file.CanonicalPath).Equals(".svg", StringComparison.OrdinalIgnoreCase):
-                _load = _ => Task.FromResult(LoadFile(file.CanonicalPath, _beforeDecode, svg: true));
+                _load = token => Task.FromResult(LoadFile(file.CanonicalPath, _beforeDecode, svg: true, token));
                 return Message(_alt.Length > 0 ? _alt : "Loading image…", muted: true);
             case LocalFile { Exists: true } file when RasterExtensions.Contains(Path.GetExtension(file.CanonicalPath)):
-                _load = _ => Task.FromResult(LoadFile(file.CanonicalPath, _beforeDecode));
+                _load = token => Task.FromResult(LoadFile(file.CanonicalPath, _beforeDecode, cancellationToken: token));
                 return Message(_alt.Length > 0 ? _alt : "Loading image…", muted: true);
             case InlineImage inline when inline.MediaType.Contains("svg", StringComparison.OrdinalIgnoreCase):
-                _load = _ => Task.FromResult(LoadSvgBytes(inline.Data));
+                _load = token => Task.FromResult(LoadSvgBytes(inline.Data, _beforeDecode, token));
                 return Message(_alt.Length > 0 ? _alt : "Loading image…", muted: true);
             case InlineImage inline when inline.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase):
                 _load = _ => Task.FromResult(LoadBytes(inline.Data, _beforeDecode));
@@ -147,7 +148,7 @@ internal sealed class ImageView : Border, IDisposable
         }
     }
 
-    private Control Unavailable()
+    private StackPanel Unavailable()
     {
         State = ImageState.Unavailable;
         if (Failure == ImageFailure.None) Failure = _resolution is Blocked { Reason: BlockReason.RemoteResourceBlocked } ? ImageFailure.DownloadFailed : ImageFailure.UnsupportedOrOverBudget;
@@ -185,7 +186,7 @@ internal sealed class ImageView : Border, IDisposable
         return panel;
     }
 
-    private TextBlock Message(string text, bool muted, bool italic = false)
+    private static TextBlock Message(string text, bool muted, bool italic = false)
     {
         var block = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontStyle = italic ? FontStyle.Italic : FontStyle.Normal };
         PreviewTheme.Bind(block, TextBlock.ForegroundProperty, muted ? PreviewKeys.Muted : PreviewKeys.Foreground);
@@ -277,37 +278,59 @@ internal sealed class ImageView : Border, IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 Interlocked.Increment(ref _activeDecodes);
                 decoding = true;
-                bitmap = await load(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    bitmap = await load(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
+                {
+                    // An unreadable or corrupt image falls back to the "unavailable" presentation.
+                }
+
+                lock (_ownership)
+                {
+                    if (cancellationToken.IsCancellationRequested || generation != _generation)
+                    {
+                        bitmap?.Dispose();
+                        return;
+                    }
+
+                    _pending = bitmap;
+                }
+
+                if (bitmap?.SvgPreparation is { } svg)
+                {
+                    var creation = await Dispatcher.UIThread.InvokeAsync(() => SafeSvgImage.BeginCreation(svg, cancellationToken),
+                        DispatcherPriority.Background, cancellationToken);
+                    while (creation is { IsComplete: false })
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            creation.Advance();
+                            SvgSliceAdvanced?.Invoke();
+                        }, DispatcherPriority.Background, cancellationToken);
+                    }
+                    await Dispatcher.UIThread.InvokeAsync(() => Complete(generation, creation?.Control),
+                        DispatcherPriority.Background, cancellationToken);
+                }
+                else Dispatcher.UIThread.Post(() => Complete(generation));
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                return;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException)
-            {
-                // An unreadable or corrupt image simply falls back to the "unavailable" presentation.
+                lock (_ownership)
+                {
+                    if (generation == _generation && ReferenceEquals(_pending, bitmap))
+                    {
+                        _pending?.Dispose();
+                        _pending = null;
+                    }
+                }
             }
             finally
             {
                 if (decoding) Interlocked.Decrement(ref _activeDecodes);
-                if (entered)
-                {
-                    DecodeSlots.Release();
-                }
+                if (entered) DecodeSlots.Release();
             }
-
-            lock (_ownership)
-            {
-                if (cancellationToken.IsCancellationRequested || generation != _generation)
-                {
-                    bitmap?.Dispose();
-                    return;
-                }
-
-                _pending = bitmap;
-            }
-
-            Dispatcher.UIThread.Post(() => Complete(generation));
         });
         lock (_ownership)
         {
@@ -316,7 +339,7 @@ internal sealed class ImageView : Border, IDisposable
         }
     }
 
-    private void Complete(int generation)
+    private void Complete(int generation, Control? svgControl = null)
     {
         DecodedImage? bitmap;
         lock (_ownership)
@@ -335,11 +358,12 @@ internal sealed class ImageView : Border, IDisposable
         {
             Child = Unavailable();
         }
-        else if (bitmap.SvgData is { } svg)
+        else if (bitmap.IsSvg)
         {
-            if (SafeSvgImage.TryCreate(svg, out var control))
+            bitmap.ReleaseSvgPreparation();
+            if (svgControl is not null)
             {
-                Child = control;
+                Child = svgControl;
                 State = ImageState.Loaded;
             }
             else Child = Unavailable();
@@ -360,20 +384,37 @@ internal sealed class ImageView : Border, IDisposable
     {
         if (TopLevel.GetTopLevel(this) is not Window owner || decoded.Bitmap is null) return;
         var lease = decoded.Retain();
+        var preview = this.FindAncestorOfType<PreviewView>();
         var window = new Window { Title = string.IsNullOrWhiteSpace(_alt) ? "Inspect image" : _alt, Width = 900, Height = 650, MinWidth = 360, MinHeight = 280 };
         var image = new Image { Source = decoded.Bitmap, Stretch = Stretch.None };
         AutomationProperties.SetName(image, _alt.Length > 0 ? _alt : "Image preview");
         var zoom = new LayoutTransformControl { Child = image };
+        var scroll = new ScrollViewer { Content = zoom, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
         var factor = 1d;
+        var fit = true;
+        void SetZoom(double value)
+        {
+            factor = value;
+            zoom.LayoutTransform = new ScaleTransform(factor, factor);
+        }
+        void FitImage()
+        {
+            if (!fit || decoded.Bitmap.Size.Width <= 0 || decoded.Bitmap.Size.Height <= 0) return;
+            var viewport = scroll.Viewport;
+            if (viewport.Width <= 0 || viewport.Height <= 0) return;
+            var desired = Math.Clamp(Math.Min(viewport.Width / decoded.Bitmap.Size.Width, viewport.Height / decoded.Bitmap.Size.Height), .01, 1);
+            if (Math.Abs(desired - factor) > .001) SetZoom(desired);
+        }
         var actions = new WrapPanel();
-        void Action(string label, System.Action action) { var button = new Button { Content = label, Margin = new Thickness(4) }; button.Click += (_, _) => action(); actions.Children.Add(button); }
-        Action("Zoom in", () => zoom.LayoutTransform = new ScaleTransform(factor = Math.Min(4, factor * 1.25), factor));
-        Action("Zoom out", () => zoom.LayoutTransform = new ScaleTransform(factor = Math.Max(.1, factor / 1.25), factor));
-        Action("Reset", () => zoom.LayoutTransform = new ScaleTransform(factor = 1, factor));
+        void Action(string label, System.Action action) { var button = InspectorWindowGeometry.Action(label); button.Click += (_, _) => action(); actions.Children.Add(button); }
+        Action("Zoom in", () => { fit = false; SetZoom(Math.Min(4, factor * 1.25)); });
+        Action("Zoom out", () => { fit = false; SetZoom(Math.Max(.01, factor / 1.25)); });
+        Action("Fit image", () => { fit = true; FitImage(); });
+        Action("Reset", () => { fit = false; SetZoom(1); });
         Action("Close", window.Close);
         if (_resolution is LocalFile file)
         {
-            var copy = new Button { Content = "Copy image location", Margin = new Thickness(4) };
+            var copy = InspectorWindowGeometry.Action("Copy image location");
             copy.Click += async (_, _) =>
             {
                 try { if (window.Clipboard is { } clipboard) { await clipboard.SetTextAsync(file.CanonicalPath); copy.Content = "Location copied"; } }
@@ -381,21 +422,35 @@ internal sealed class ImageView : Border, IDisposable
             };
             actions.Children.Add(copy);
         }
-        var layout = new Grid { Margin = new Thickness(12), RowDefinitions = new RowDefinitions("Auto,Auto,*") };
-        layout.Children.Add(actions);
+        var layout = new Grid { Margin = new Thickness(12), RowDefinitions = new RowDefinitions("Auto,*") };
         var description = Message((_alt.Length > 0 ? _alt + " · " : "") + "Inspection uses the approved decoded image (up to 2048 pixels). No additional download.", true);
-        Grid.SetRow(description, 1); layout.Children.Add(description);
-        var scroll = new ScrollViewer { Content = zoom, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
-        Grid.SetRow(scroll, 2); layout.Children.Add(scroll); window.Content = layout;
+        layout.Children.Add(InspectorWindowGeometry.Header(window, actions, description));
+        Grid.SetRow(scroll, 1); layout.Children.Add(scroll); window.Content = layout;
+        scroll.LayoutUpdated += (_, _) => FitImage();
+        _ = InspectorWindowGeometry.Attach(window);
+        window.Opened += (_, _) => actions.Children.OfType<Button>().First().Focus();
         window.KeyDown += (_, e) => { if (e.Key == Key.Escape) { window.Close(); e.Handled = true; } };
-        window.Closed += (_, _) => { lease.Dispose(); returnFocus.Focus(); };
-        window.Show(owner);
+        window.Closed += (_, _) =>
+        {
+            lease.Dispose();
+            if (returnFocus.IsAttachedToVisualTree() && returnFocus.Focus()) return;
+            if (preview?.IsAttachedToVisualTree() == true) preview.Focus();
+        };
+        try { window.Show(owner); }
+        catch { lease.Dispose(); throw; }
     }
 
-    private static DecodedImage? LoadSvgBytes(byte[] data) =>
-        SafeSvgPolicy.TryNormalize(data, out var normalized, out _) ? new DecodedImage(null, 0, normalized) : null;
+    private static DecodedImage? LoadSvgBytes(byte[] data, Action? beforeDecode, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        beforeDecode?.Invoke();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!SafeSvgPolicy.TryNormalize(data, out var normalized, out _, cancellationToken)) return null;
+        var prepared = SafeSvgImage.Prepare(normalized, cancellationToken);
+        return prepared is null ? null : new DecodedImage(null, 0, prepared);
+    }
 
-    private static DecodedImage? LoadFile(string path, Action? beforeDecode, bool svg = false)
+    private static DecodedImage? LoadFile(string path, Action? beforeDecode, bool svg = false, CancellationToken cancellationToken = default)
     {
         var info = new FileInfo(path);
         var limit = svg ? SafeSvgPolicy.MaxBytes : MaxFileBytes;
@@ -416,7 +471,8 @@ internal sealed class ImageView : Border, IDisposable
             stream.ReadExactly(data);
         }
 
-        return svg ? LoadSvgBytes(data) : LoadBytes(data, beforeDecode);
+        cancellationToken.ThrowIfCancellationRequested();
+        return svg ? LoadSvgBytes(data, beforeDecode, cancellationToken) : LoadBytes(data, beforeDecode);
     }
 
     private static DecodedImage? LoadBytes(byte[] data, Action? beforeDecode)
@@ -480,7 +536,7 @@ internal sealed class ImageView : Border, IDisposable
         return index < data.Length && data[index] == '<';
     }
 
-    private sealed class DecodedImage(Bitmap? bitmap, long pixels, byte[]? svgData = null) : IDisposable
+    private sealed class DecodedImage(Bitmap? bitmap, long pixels, SafeSvgImage.Prepared? svgPreparation = null) : IDisposable
     {
         private int _disposed;
         private int _leases;
@@ -488,7 +544,7 @@ internal sealed class ImageView : Border, IDisposable
 
         public IDisposable Retain()
         {
-            lock (this) { if (_disposeRequested) throw new ObjectDisposedException(nameof(DecodedImage)); _leases++; }
+            lock (this) { ObjectDisposedException.ThrowIf(_disposeRequested, this); _leases++; }
             return new ImageLease(this);
         }
         private sealed class ImageLease(DecodedImage owner) : IDisposable
@@ -498,7 +554,9 @@ internal sealed class ImageView : Border, IDisposable
         }
 
         public Bitmap? Bitmap { get; } = bitmap;
-        public byte[]? SvgData { get; } = svgData;
+        public bool IsSvg { get; } = svgPreparation is not null;
+        public SafeSvgImage.Prepared? SvgPreparation { get; private set; } = svgPreparation;
+        public void ReleaseSvgPreparation() => SvgPreparation = null;
 
         public void Dispose()
         {
@@ -513,6 +571,7 @@ internal sealed class ImageView : Border, IDisposable
             }
 
             Bitmap?.Dispose();
+            SvgPreparation = null;
             Interlocked.Add(ref _livePixels, -pixels);
         }
     }

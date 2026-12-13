@@ -6,6 +6,7 @@ using Tern.Domain.Merging;
 using Tern.Domain.Text;
 using Tern.Recovery;
 using Tern.Rendering.Resources;
+using Tern.Workspaces;
 
 namespace Tern.App.Tests;
 
@@ -80,8 +81,9 @@ internal sealed class ScriptedDialogs : IShellDialogs
 
     public bool DeleteFolderChoice { get; set; }
     public int LastFolderFileCount { get; private set; }
+    public Action? OnFolderDeleteConfirmation { get; set; }
     public Task<bool> ConfirmDeleteFolderAsync(string path, int fileCount, int openDocumentCount, int unsavedTabCount)
-    { LastFolderFileCount = fileCount; return Task.FromResult(DeleteFolderChoice); }
+    { LastFolderFileCount = fileCount; OnFolderDeleteConfirmation?.Invoke(); return Task.FromResult(DeleteFolderChoice); }
 
     public Task<SaveChoice> AskSaveChangesAsync(string documentName)
     {
@@ -655,6 +657,147 @@ public class ShellConflictTests
 public class ShellLinkTests
 {
     [Fact]
+    public async Task Local_link_replaces_the_current_tab_and_keeps_its_position()
+    {
+        using var f = new ShellFixture();
+        var source = (await f.Shell.OpenFileAsync(await f.WriteAsync("source.md", "# Source\n")))!;
+        var other = (await f.Shell.OpenFileAsync(await f.WriteAsync("other.md", "# Other\n")))!;
+        var destination = await f.WriteAsync("target.md", "# Target\n");
+        f.Shell.SelectTab(source, TabActivationReason.Programmatic);
+        NavigationRequest? navigation = null;
+        f.Shell.NavigationRequested += (_, request) => navigation = request;
+
+        var result = await f.Shell.ActivateLinkAsync(new LocalFile(destination, "target", false, true));
+
+        Assert.Equal(LinkOutcome.OpenedDocument, result.Outcome);
+        Assert.Equal(2, f.Shell.Tabs.Count);
+        Assert.DoesNotContain(source, f.Shell.Tabs);
+        Assert.Equal(destination, f.Shell.Tabs[0].FilePath);
+        Assert.Same(other, f.Shell.Tabs[1]);
+        Assert.Same(f.Shell.Tabs[0], f.Shell.ActiveTab);
+        Assert.Same(f.Shell.ActiveTab, navigation?.Tab);
+        Assert.Equal("target", navigation?.Anchor);
+    }
+
+    [Fact]
+    public async Task Current_tab_link_never_discards_unsaved_edits_and_opens_the_note_beside_them()
+    {
+        using var f = new ShellFixture();
+        var source = (await f.Shell.OpenFileAsync(await f.WriteAsync("source.md", "Original\n")))!;
+        source.ApplyEdits([TextEdit.Insert(0, "Edited ")]);
+        var destination = await f.WriteAsync("target.md", "# Target\n");
+        f.Shell.Settings.OpenLinkedNotesInNewTabs = false;
+
+        var result = await f.Shell.ActivateLinkAsync(new LocalFile(destination, null, false, true));
+
+        Assert.Equal(LinkOutcome.OpenedDocument, result.Outcome);
+        Assert.Equal(0, f.Dialogs.SavePrompts);
+        Assert.Contains(source, f.Shell.Tabs);
+        Assert.True(source.IsDirty);
+        Assert.Equal("Edited Original\n", source.CurrentText);
+        Assert.Equal(destination, f.Shell.ActiveTab?.FilePath);
+    }
+
+    [Fact]
+    public async Task Back_and_forward_move_between_visited_notes_in_the_current_tab()
+    {
+        using var f = new ShellFixture();
+        var sourcePath = await f.WriteAsync("source.md", "# Source\n");
+        await f.Shell.OpenFileAsync(sourcePath);
+        var destination = await f.WriteAsync("target.md", "# Target\n");
+        Assert.False(f.Shell.CanGoBackInLinks);
+
+        await f.Shell.ActivateLinkAsync(new LocalFile(destination, null, false, true));
+        Assert.Equal(destination, f.Shell.ActiveTab?.FilePath);
+        Assert.True(f.Shell.CanGoBackInLinks);
+
+        Assert.True(await f.Shell.NavigateLinkHistoryAsync(back: true));
+        Assert.Equal(sourcePath, f.Shell.ActiveTab?.FilePath);
+        Assert.Single(f.Shell.Tabs);
+        Assert.True(f.Shell.CanGoForwardInLinks);
+
+        Assert.True(await f.Shell.NavigateLinkHistoryAsync(back: false));
+        Assert.Equal(destination, f.Shell.ActiveTab?.FilePath);
+        Assert.Single(f.Shell.Tabs);
+    }
+
+    [Fact]
+    public async Task Same_tab_navigation_reuses_an_existing_destination_and_does_not_duplicate_it()
+    {
+        using var f = new ShellFixture();
+        var targetPath = await f.WriteAsync("target.md", "# Target\n");
+        var target = (await f.Shell.OpenFileAsync(targetPath))!;
+        target.ApplyEdits([TextEdit.Insert(0, "Target edit\n")]);
+        var source = (await f.Shell.OpenFileAsync(await f.WriteAsync("source.md", "# Source\n")))!;
+
+        var result = await f.Shell.ActivateLinkAsync(new LocalFile(targetPath, null, false, true));
+
+        Assert.Equal(LinkOutcome.OpenedDocument, result.Outcome);
+        Assert.Same(target, Assert.Single(f.Shell.Tabs));
+        Assert.DoesNotContain(source, f.Shell.Tabs);
+        Assert.True(target.IsDirty);
+        Assert.Equal("Target edit\n# Target\n", target.CurrentText);
+        Assert.Equal(0, f.Dialogs.SavePrompts);
+    }
+
+    [Fact]
+    public async Task A_link_to_the_current_note_does_not_ask_to_discard_its_edits()
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("source.md", "# Source\n");
+        var source = (await f.Shell.OpenFileAsync(path))!;
+        source.ApplyEdits([TextEdit.Insert(0, "Edited\n")]);
+        NavigationRequest? navigation = null;
+        f.Shell.NavigationRequested += (_, request) => navigation = request;
+
+        var result = await f.Shell.ActivateLinkAsync(new LocalFile(path, "source", false, true));
+
+        Assert.Equal(LinkOutcome.OpenedDocument, result.Outcome);
+        Assert.Same(source, Assert.Single(f.Shell.Tabs));
+        Assert.True(source.IsDirty);
+        Assert.Equal(0, f.Dialogs.SavePrompts);
+        Assert.Same(source, navigation?.Tab);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Separate_tab_preference_or_explicit_choice_keeps_the_dirty_source(bool usePreference)
+    {
+        using var f = new ShellFixture();
+        var source = (await f.Shell.OpenFileAsync(await f.WriteAsync("source.md", "# Source\n")))!;
+        source.ApplyEdits([TextEdit.Insert(0, "Edited\n")]);
+        var destination = await f.WriteAsync("target.md", "# Target\n");
+        f.Shell.Settings.OpenLinkedNotesInNewTabs = usePreference;
+
+        var result = await f.Shell.ActivateLinkAsync(new LocalFile(destination, null, false, true),
+            openInNewTab: usePreference ? null : true);
+
+        Assert.Equal(LinkOutcome.OpenedDocument, result.Outcome);
+        Assert.Equal(2, f.Shell.Tabs.Count);
+        Assert.Contains(source, f.Shell.Tabs);
+        Assert.True(source.IsDirty);
+        Assert.Equal("Edited\n# Source\n", source.CurrentText);
+        Assert.Equal(destination, f.Shell.ActiveTab?.FilePath);
+        Assert.Equal(0, f.Dialogs.SavePrompts);
+    }
+
+    [Fact]
+    public async Task A_failed_target_open_keeps_the_original_tab()
+    {
+        using var f = new ShellFixture();
+        var source = (await f.Shell.OpenFileAsync(await f.WriteAsync("source.md", "# Source\n")))!;
+        var destination = await f.WriteAsync("removed.md", "# Gone\n");
+        File.Delete(destination);
+
+        var result = await f.Shell.ActivateLinkAsync(new LocalFile(destination, null, false, true));
+
+        Assert.Equal(LinkOutcome.Blocked, result.Outcome);
+        Assert.Same(source, Assert.Single(f.Shell.Tabs));
+        Assert.Contains(f.Dialogs.Messages, message => message.Contains("could not be opened", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public async Task Local_markdown_link_opens_tab_and_requests_anchor()
     {
         using var f = new ShellFixture();
@@ -819,16 +962,29 @@ public class ShellWorkspaceAndSessionTests
     }
 
     [Fact]
-    public async Task Session_restore_skips_files_deleted_since()
+    public async Task Session_restore_keeps_missing_files_as_retryable_descriptors()
     {
         using var f = new ShellFixture();
         var a = await f.WriteAsync("a.md", "# A\n");
         await f.Shell.OpenFileAsync(a);
-        f.Shell.SaveSession();
+        Assert.True(f.Shell.SaveSession());
+        var savedHash = Assert.Single(new SessionStore(f.Shell.Paths.StateDirectory).Load().Tabs).DiskSha256;
         File.Delete(a);
         using var second = new ShellViewModel(AppPaths.Under(f.Root.File("appdata")), new ScriptedDialogs(), new RecordingLauncher());
         await second.RestoreSessionAsync();
-        Assert.Empty(second.Tabs);
+        var pending = Assert.Single(second.Tabs);
+        Assert.Equal(a, pending.FilePath);
+        Assert.True(pending.IsContentPending);
+        Assert.False(await second.LoadRestoredTabAsync(pending));
+        Assert.NotNull(pending.ContentLoadError);
+        Assert.Throws<InvalidOperationException>(() => pending.CurrentText);
+        Assert.True(second.SaveSession());
+        Assert.Equal(savedHash, Assert.Single(new SessionStore(second.Paths.StateDirectory).Load().Tabs).DiskSha256);
+
+        await File.WriteAllTextAsync(a, "# Restored externally\n");
+        Assert.True(await second.LoadRestoredTabAsync(pending));
+        Assert.False(pending.IsContentPending);
+        Assert.Equal("# Restored externally\n", pending.CurrentText);
     }
 
     [Fact]
@@ -938,7 +1094,7 @@ public class CommandRegistryTests
     }
 
     [Fact]
-    public void Overrides_round_trip_through_settings_and_bad_entries_are_dropped()
+    public void Overrides_keep_invalid_entries_quarantined_without_executing_them()
     {
         var registry = CommandRegistry.CreateDefault();
         var rejected = registry.LoadOverrides(new Dictionary<string, string>
@@ -951,7 +1107,10 @@ public class CommandRegistryTests
         Assert.Equal(2, rejected.Count);
         Assert.Equal("Ctrl+Alt+J", registry.GetGesture(CommandIds.Bold));
         Assert.Null(registry.GetGesture(CommandIds.Find));
-        Assert.Equal("Ctrl+I", registry.GetGesture(CommandIds.Italic));
+        Assert.Null(registry.GetGesture(CommandIds.Italic));
+        Assert.Equal("Ctrl+Nonsense+", registry.Overrides[CommandIds.Italic]);
+        Assert.Equal("Ctrl+Q", registry.Overrides["no.such.command"]);
+        Assert.Contains(CommandIds.Italic, registry.QuarantinedBindings.Keys);
     }
 
     [Fact]
@@ -962,6 +1121,7 @@ public class CommandRegistryTests
         f.Shell.SaveSettings();
         using var second = new ShellViewModel(AppPaths.Under(f.Root.File("appdata")), new ScriptedDialogs(), new RecordingLauncher());
         Assert.Equal("Ctrl+Alt+J", second.Registry.GetGesture(CommandIds.Bold));
+        Assert.Contains(CommandIds.Bold, second.Registry.ExplicitOverrideIds);
         await Task.CompletedTask;
     }
 }

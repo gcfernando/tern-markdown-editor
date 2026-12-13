@@ -1,8 +1,11 @@
 using Tern.App.Documents;
+using Tern.App.Settings;
 using Tern.App.Shell;
 using Tern.Desktop.Services;
+using Tern.Desktop.ViewModels;
 using Tern.Desktop.Views;
 using Tern.Domain.Merging;
+using Tern.Workspaces;
 
 namespace Tern.Desktop.Tests;
 
@@ -86,7 +89,7 @@ internal sealed class DesktopFixture : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "tern-desktop-tests", Guid.NewGuid().ToString("N"));
 
-    public DesktopFixture(Func<string, Tern.Desktop.Services.AIWorkspaceService>? createAI = null)
+    public DesktopFixture(Func<string, Tern.Desktop.Services.AIWorkspaceService>? createAI = null, RemoteImageLoader? remoteImages = null)
     {
         Docs = Path.Combine(_root, "docs");
         Directory.CreateDirectory(Docs);
@@ -96,7 +99,7 @@ internal sealed class DesktopFixture : IDisposable
         // Most workflow fixtures must not depend on host dictionaries or asynchronous native spelling.
         // Spelling-specific cases enable it explicitly and the native provider has its own check.
         Shell.Settings.SpellCheckEnabled = false;
-        Window = new MainWindow(Shell, aiWorkspace: createAI?.Invoke(Shell.Paths.SettingsDirectory), launcher: Launcher)
+        Window = new MainWindow(Shell, remoteImages: remoteImages, aiWorkspace: createAI?.Invoke(Shell.Paths.SettingsDirectory), launcher: Launcher)
         {
             TableDimensionsPicker = () => Task.FromResult<TableDimensions?>(new(3, 3)),
             LinkInputPicker = label => Task.FromResult<LinkInput?>(new(label.Length == 0 ? "link text" : label, "https://example.com")),
@@ -125,6 +128,35 @@ internal sealed class DesktopFixture : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, text);
         return path;
+    }
+
+    public async Task<SideRow> WaitForReferenceAsync(string path)
+    {
+        for (var attempt = 0; attempt < 300; attempt++)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Window.UpdateLayout();
+            var row = Window.SideList.Items.OfType<SideRow>().FirstOrDefault(item =>
+                item.Path is { } candidate && !item.IsOnline && WorkspacePaths.PathsEqual(candidate, path));
+            if (row?.ReferenceHint is { IsChecking: false, Invalidated: false, Result: not null }) return row;
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+        throw new TimeoutException("The recent reference availability check did not settle: " + path);
+    }
+
+    public async Task<AppSettings> WaitForSettingsAsync(Func<AppSettings, bool> condition)
+    {
+        var store = new SettingsStore(Shell.Paths.SettingsDirectory);
+        for (var attempt = 0; attempt < 500; attempt++)
+        {
+            if (File.Exists(store.FilePath))
+            {
+                var saved = store.Load();
+                if (condition(saved)) return saved;
+            }
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+        throw new TimeoutException("The expected settings were not persisted: " + store.FilePath);
     }
 
     public void Dispose()

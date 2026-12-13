@@ -110,5 +110,62 @@ public sealed class PreviewLinkTests
             Dispatcher.UIThread.RunJobs();
         }
         Assert.Equal(target, f.Shell.ActiveTab!.FilePath);
+        Assert.Single(f.Shell.Tabs);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shift_activation_opens_a_linked_note_in_a_separate_tab(bool keyboard)
+    {
+        using var f = new DesktopFixture();
+        var target = await f.WriteAsync("target.md", "# Target\n");
+        var source = (await f.Shell.OpenFileAsync(await f.WriteAsync("source.md", "Read the [user guide](target.md).\n")))!;
+        await f.Window.RunCommandAsync(CommandIds.ViewReading);
+        await f.Window.RebuildPreviewAsync();
+        f.Window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        var block = Assert.Single(f.Window.PreviewControl.GetVisualDescendants().OfType<SelectableTextBlock>());
+        if (keyboard)
+        {
+            Assert.True(block.Focus(NavigationMethod.Tab));
+            f.Window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.Shift);
+        }
+        else
+        {
+            var text = string.Concat(block.Inlines!.OfType<Run>().Select(run => run.Text));
+            var rect = block.TextLayout.HitTestTextRange(text.IndexOf("user guide", StringComparison.Ordinal), 10).First();
+            var point = block.TranslatePoint(rect.Center, f.Window)!.Value;
+            f.Window.MouseMove(point);
+            f.Window.MouseDown(point, MouseButton.Left, RawInputModifiers.Shift);
+            f.Window.MouseUp(point, MouseButton.Left, RawInputModifiers.Shift);
+        }
+        await WaitFor(() => f.Shell.ActiveTab?.FilePath == target);
+        Assert.Equal(target, f.Shell.ActiveTab?.FilePath);
+        Assert.Equal(2, f.Shell.Tabs.Count);
+        Assert.Contains(source, f.Shell.Tabs);
+    }
+
+    [AvaloniaFact]
+    public async Task Stale_preview_link_cannot_navigate_after_the_source_changes()
+    {
+        using var f = new DesktopFixture();
+        await f.WriteAsync("target.md", "# Target\n");
+        var source = (await f.Shell.OpenFileAsync(await f.WriteAsync("source.md", "Read the [user guide](target.md).\n")))!;
+        await f.Window.RunCommandAsync(CommandIds.ViewReading);
+        await f.Window.RebuildPreviewAsync();
+        f.Window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        var block = Assert.Single(f.Window.PreviewControl.GetVisualDescendants().OfType<SelectableTextBlock>());
+        var text = string.Concat(block.Inlines!.OfType<Run>().Select(run => run.Text));
+        var rect = block.TextLayout.HitTestTextRange(text.IndexOf("user guide", StringComparison.Ordinal), 10).First();
+        var point = block.TranslatePoint(rect.Center, f.Window)!.Value;
+        source.ApplyEdits([Tern.Domain.Text.TextEdit.Insert(0, "Edited\n")]);
+        f.Window.MouseMove(point);
+        f.Window.MouseDown(point, MouseButton.Left);
+        f.Window.MouseUp(point, MouseButton.Left);
+        Assert.Same(source, Assert.Single(f.Shell.Tabs));
+        Assert.True(source.IsDirty);
+        Assert.Contains("preview changed", f.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
     }
 }

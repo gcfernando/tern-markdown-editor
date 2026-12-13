@@ -34,7 +34,7 @@ internal sealed class DiagramControl : Control, IWidthAware
         return new Typeface(FontFamily.Default);
     });
 
-    internal string TypefaceFamilyName => Face.Value.GlyphTypeface.FamilyName;
+    internal static string TypefaceFamilyName => Face.Value.GlyphTypeface.FamilyName;
 
     private readonly FlowchartLayout? _flow;
     private readonly SequenceLayout? _sequence;

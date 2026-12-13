@@ -126,7 +126,7 @@ public sealed class BeginnerEditingTests
         {
             File.WriteAllText(Path.Combine(folder, "pasted-image.png"), "keep");
             File.WriteAllText(Path.Combine(folder, "pasted-image-2.png"), "keep too");
-            Assert.Equal("pasted-image-3.png", ImageAttachmentImporter.SuggestUniqueName(folder, "pasted-image.png"));
+            Assert.Equal("pasted-image-3.png", ImageAttachmentImporter.SuggestUniqueName(folder, "pasted-image.png", cancellationToken: TestContext.Current.CancellationToken));
             Assert.Equal("keep", File.ReadAllText(Path.Combine(folder, "pasted-image.png")));
         }
         finally { Directory.Delete(folder, recursive: true); }

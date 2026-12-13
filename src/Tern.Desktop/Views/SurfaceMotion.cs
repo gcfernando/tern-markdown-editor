@@ -49,7 +49,7 @@ internal sealed class SurfaceMotion(Control surface, Canvas layer, Action return
             var snapshot = new Image
             {
                 Source = bitmap, Width = bounds.Width, Height = bounds.Height, Stretch = Stretch.Fill,
-                IsHitTestVisible = false, Focusable = false, Name = "ChromeMotionSnapshot",
+                IsHitTestVisible = false, Focusable = false, Name = "ChromeMotionSnapshot", Tag = surface,
             };
             AutomationProperties.SetAccessibilityView(snapshot, AccessibilityView.Raw);
             Canvas.SetLeft(snapshot, position.X);

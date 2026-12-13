@@ -11,6 +11,8 @@ public sealed partial class WindowsRecycleBinService(nint ownerWindow = 0) : ILo
     // Tern asks for confirmation before this service is called. Suppress only the
     // duplicate Shell prompt; RECYCLEONDELETE still forbids permanent fallback.
     internal const uint OperationFlags = 0x00080000 | 0x00100000 | 0x0400 | 0x0004 | 0x20000000 | 0x0010;
+    // The native test supplies an owned COM sink created on the Shell worker's STA.
+    internal Func<nint>? ProgressSinkFactory { get; init; }
 
     public Task MoveToRecycleBinAsync(string path)
     {
@@ -21,12 +23,13 @@ public sealed partial class WindowsRecycleBinService(nint ownerWindow = 0) : ILo
             throw new IOException("A link cannot be sent to the Recycle Bin. Remove the link itself in File Explorer.");
         // A real folder is allowed; the shell recycles it as one item and never falls back to permanent deletion.
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var progressSinkFactory = ProgressSinkFactory;
         var worker = new Thread(() =>
         {
             try
             {
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The Windows Recycle Bin is not available.");
-                Recycle(fullPath, ownerWindow);
+                Recycle(fullPath, ownerWindow, progressSinkFactory);
                 completion.SetResult();
             }
             catch (Exception error) { completion.SetException(error); }
@@ -43,10 +46,10 @@ public sealed partial class WindowsRecycleBinService(nint ownerWindow = 0) : ILo
     }
 
     [SupportedOSPlatform("windows")]
-    private static unsafe void Recycle(string path, nint ownerWindow)
+    private static unsafe void Recycle(string path, nint ownerWindow, Func<nint>? progressSinkFactory)
     {
         CheckResult(CoInitializeEx(0, 2)); // COINIT_APARTMENTTHREADED
-        nint operation = 0, item = 0;
+        nint operation = 0, item = 0, progressSink = 0;
         try
         {
             var clsid = new Guid("3ad05575-8857-4850-9277-11b85bdb8e09");
@@ -59,7 +62,8 @@ public sealed partial class WindowsRecycleBinService(nint ownerWindow = 0) : ILo
             var table = *(nint**)operation;
             CheckResult(((delegate* unmanaged[Stdcall]<nint, uint, int>)table[5])(operation, OperationFlags));
             if (ownerWindow != 0) CheckResult(((delegate* unmanaged[Stdcall]<nint, nint, int>)table[9])(operation, ownerWindow));
-            CheckResult(((delegate* unmanaged[Stdcall]<nint, nint, nint, int>)table[18])(operation, item, 0));
+            progressSink = progressSinkFactory?.Invoke() ?? 0;
+            CheckResult(((delegate* unmanaged[Stdcall]<nint, nint, nint, int>)table[18])(operation, item, progressSink));
             var result = ((delegate* unmanaged[Stdcall]<nint, int>)table[21])(operation);
             var aborted = 0;
             var abortResult = ((delegate* unmanaged[Stdcall]<nint, int*, int>)table[22])(operation, &aborted);
@@ -70,6 +74,7 @@ public sealed partial class WindowsRecycleBinService(nint ownerWindow = 0) : ILo
         {
             Release(item);
             Release(operation);
+            Release(progressSink);
             CoUninitialize();
         }
     }

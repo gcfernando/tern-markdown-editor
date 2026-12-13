@@ -23,17 +23,27 @@ public sealed class WorkspaceScanner
     /// <summary>Scans the whole workspace. Unreadable directories are reported as warnings, never as failures.</summary>
     /// <exception cref="DirectoryNotFoundException">The root does not exist.</exception>
     /// <exception cref="OperationCanceledException">The scan was cancelled.</exception>
-    public Task<WorkspaceSnapshot> ScanAsync(string root, IProgress<int>? progress = null, CancellationToken cancellationToken = default) =>
-        Task.Run(() => Scan(root, null, progress, cancellationToken), cancellationToken);
+    public Task<WorkspaceSnapshot> ScanAsync(string root, IProgress<int>? progress = null, CancellationToken cancellationToken = default,
+        bool requireReadableIgnoreFile = false) =>
+        Task.Run(() => Scan(root, null, progress, requireReadableIgnoreFile, cancellationToken), cancellationToken);
+
+    /// <summary>Scans with one captured admission policy shared with other workspace consumers.</summary>
+    public Task<WorkspaceSnapshot> ScanAsync(WorkspaceFilter policy, IProgress<int>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        Task.Run(() => Scan(policy, null, progress, cancellationToken), cancellationToken);
 
     /// <summary>Refreshes files in existing directories; null means a full scan is required to establish current topology or admission.</summary>
     public Task<WorkspaceSnapshot?> TryRefreshFilesAsync(WorkspaceSnapshot snapshot, WorkspaceChangeSet changes,
-        CancellationToken cancellationToken = default) => Task.Run(() =>
+        CancellationToken cancellationToken = default, WorkspaceFilter? policy = null) => Task.Run(() =>
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (changes.RescanRequired || changes.Changes.Any(change => change.IsDirectory
             || change.Kind is not (WorkspaceChangeKind.Changed or WorkspaceChangeKind.Created))) return null;
-        var run = new ScanRun(new WorkspaceFilter(snapshot.Root, _options), _options, null, null, cancellationToken);
+        policy ??= new WorkspaceFilter(snapshot.Root, _options, requireReadableIgnoreFile: true);
+        if (!WorkspacePaths.PathsEqual(snapshot.Root, policy.Root))
+            throw new ArgumentException("Policy belongs to another workspace.", nameof(policy));
+        if (snapshot.Policy is { } previous && previous.Revision != policy.Revision) return null;
+        var run = new ScanRun(policy, policy.Options, null, null, cancellationToken);
         return run.TryRefreshFiles(snapshot, changes);
     }, cancellationToken);
 
@@ -48,7 +58,8 @@ public sealed class WorkspaceScanner
             {
                 try
                 {
-                    Scan(root, file => channel.Writer.WriteAsync(file, cancellationToken).AsTask().GetAwaiter().GetResult(), null, cancellationToken);
+                    Scan(root, file => channel.Writer.WriteAsync(file, cancellationToken).AsTask().GetAwaiter().GetResult(),
+                        null, requireReadableIgnoreFile: false, cancellationToken);
                     channel.Writer.TryComplete();
                 }
                 catch (Exception ex)
@@ -66,7 +77,8 @@ public sealed class WorkspaceScanner
         await producer.ConfigureAwait(false);
     }
 
-    private WorkspaceSnapshot Scan(string root, Action<WorkspaceFile>? onFile, IProgress<int>? progress, CancellationToken ct)
+    private WorkspaceSnapshot Scan(string root, Action<WorkspaceFile>? onFile, IProgress<int>? progress, bool requireReadableIgnoreFile,
+        CancellationToken ct)
     {
         var fullRoot = WorkspacePaths.Normalize(root);
         if (!Directory.Exists(fullRoot))
@@ -74,7 +86,14 @@ public sealed class WorkspaceScanner
             throw new DirectoryNotFoundException($"Workspace folder not found: {fullRoot}");
         }
 
-        var run = new ScanRun(new WorkspaceFilter(fullRoot, _options), _options, onFile, progress, ct);
+        return Scan(new WorkspaceFilter(fullRoot, _options, requireReadableIgnoreFile), onFile, progress, ct);
+    }
+
+    private static WorkspaceSnapshot Scan(WorkspaceFilter policy, Action<WorkspaceFile>? onFile, IProgress<int>? progress, CancellationToken ct)
+    {
+        if (!Directory.Exists(policy.Root))
+            throw new DirectoryNotFoundException($"Workspace folder not found: {policy.Root}");
+        var run = new ScanRun(policy, policy.Options, onFile, progress, ct);
         return run.Execute();
     }
 
@@ -89,7 +108,24 @@ public sealed class WorkspaceScanner
         private readonly List<ScanWarning> _warnings = [];
         private readonly List<(DirectoryInfo Link, FileTreeNode Node, int Depth)> _deferredLinks = [];
         private readonly HashSet<string> _visited = new(WorkspacePaths.Comparer);
+        private int _entriesScanned;
+        private bool _entryLimitReached;
+        private bool _depthLimitReported;
         private bool _walkingFromRoot;
+
+        private int _routineWarnings;
+        private int _suppressedWarnings;
+
+        // Huge unreadable or oversized trees must not grow the warning list without bound.
+        private void AddWarning(ScanWarningKind kind, string path, string message)
+        {
+            if (_routineWarnings < _options.MaxDetailedWarnings)
+            {
+                _routineWarnings++;
+                _warnings.Add(new ScanWarning(kind, path, message));
+            }
+            else _suppressedWarnings++;
+        }
 
         public ScanRun(WorkspaceFilter filter, WorkspaceScanOptions options, Action<WorkspaceFile>? onFile, IProgress<int>? progress, CancellationToken ct)
         {
@@ -105,20 +141,31 @@ public sealed class WorkspaceScanner
             if (_filter.IgnoreFileIsOnlineOnly)
                 _warnings.Add(new ScanWarning(ScanWarningKind.OnlineOnly, Path.Combine(_filter.Root, WorkspaceScanOptions.IgnoreFileName),
                     "The online-only .ternignore was not downloaded. Make it available locally and rescan to apply its rules."));
+            if (_filter.IgnoreFileWarning is { } ignoreWarning)
+                _warnings.Add(new ScanWarning(ScanWarningKind.IgnorePolicyUnavailable,
+                    Path.Combine(_filter.Root, WorkspaceScanOptions.IgnoreFileName),
+                    "Workspace exclusions could not be read; content coverage may be incomplete. " + ignoreWarning));
             var root = new DirectoryInfo(_filter.Root);
             var rootNode = new FileTreeNode(root.Name, _filter.Root, string.Empty, true, 0, root.LastWriteTimeUtc, false);
             _visited.Add(_filter.Root);
             _walkingFromRoot = true;
-            ScanDirectory(root, rootNode, 0, viaLink: false);
+            var pending = new Stack<DirectoryWork>();
+            pending.Push(new DirectoryWork(root, rootNode, 0, false));
+            DrainDirectories(pending);
 
             // Links are resolved last so that a target which is already part of the walk is never listed twice.
-            foreach (var (link, node, depth) in _deferredLinks)
+            for (var i = 0; i < _deferredLinks.Count; i++)
             {
-                FollowLink(link, node, depth);
+                var (link, node, depth) = _deferredLinks[i];
+                FollowLink(link, node, depth, pending);
+                DrainDirectories(pending);
             }
 
+            if (_suppressedWarnings > 0)
+                _warnings.Add(new ScanWarning(ScanWarningKind.WarningsSuppressed, _filter.Root,
+                    $"{_suppressedWarnings:N0} more skipped or unreadable items were not listed individually."));
             Finalize(rootNode);
-            return new WorkspaceSnapshot(_filter.Root, rootNode, _files, _warnings);
+            return new WorkspaceSnapshot(_filter.Root, rootNode, _files, _warnings, _filter);
         }
 
         public WorkspaceSnapshot? TryRefreshFiles(WorkspaceSnapshot snapshot, WorkspaceChangeSet changes)
@@ -148,7 +195,7 @@ public sealed class WorkspaceScanner
                 files[added.FullPath] = added;
                 if (previous is null) tree = WithFile(tree, parent.FullPath, temporary.Children[0]);
             }
-            return new WorkspaceSnapshot(snapshot.Root, tree, files.Values.ToArray(), snapshot.Warnings);
+            return new WorkspaceSnapshot(snapshot.Root, tree, files.Values.ToArray(), snapshot.Warnings, _filter);
         }
 
         private static FileTreeNode? FindDirectory(FileTreeNode node, string path)
@@ -184,7 +231,18 @@ public sealed class WorkspaceScanner
             return copy;
         }
 
-        private void ScanDirectory(DirectoryInfo directory, FileTreeNode node, int depth, bool viaLink)
+        private void DrainDirectories(Stack<DirectoryWork> pending)
+        {
+            while (pending.Count > 0 && !_entryLimitReached)
+            {
+                _ct.ThrowIfCancellationRequested();
+                var work = pending.Pop();
+                ScanDirectory(work.Directory, work.Node, work.Depth, work.ViaLink, pending);
+            }
+        }
+
+        private void ScanDirectory(DirectoryInfo directory, FileTreeNode node, int depth, bool viaLink,
+            Stack<DirectoryWork> pending)
         {
             _ct.ThrowIfCancellationRequested();
             try
@@ -203,34 +261,40 @@ public sealed class WorkspaceScanner
                 _warnings.Add(new ScanWarning(ScanWarningKind.InvalidWorkspaceDefinition, directory.FullName, "Workspace identity could not be read: " + ex.Message));
             }
 
-            List<FileSystemInfo> entries;
             try
             {
-                entries = [.. directory.EnumerateFileSystemInfos("*", ListingOptions)];
+                foreach (var entry in directory.EnumerateFileSystemInfos("*", ListingOptions))
+                {
+                    _ct.ThrowIfCancellationRequested();
+                    if (_options.MaxEntries is { } limit && _entriesScanned >= limit)
+                    {
+                        _entryLimitReached = true;
+                        _warnings.Add(new ScanWarning(ScanWarningKind.EntryLimit, directory.FullName,
+                            $"Workspace scan stopped after examining {limit:N0} filesystem entries. Increase the scan limit or narrow the workspace."));
+                        return;
+                    }
+                    _entriesScanned++;
+                    // The walk already owns the root-relative parent, including followed links.
+                    var relative = node.RelativePath.Length == 0 ? entry.Name : node.RelativePath + "/" + entry.Name;
+
+                    if (entry is DirectoryInfo child)
+                    {
+                        HandleDirectory(child, node, relative, depth, pending);
+                    }
+                    else if (entry is FileInfo file)
+                    {
+                        HandleFile(file, node, relative, viaLink);
+                    }
+                }
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
-                _warnings.Add(new ScanWarning(ScanWarningKind.UnreadableDirectory, directory.FullName, ex.Message));
-                return;
-            }
-
-            foreach (var entry in entries)
-            {
-                _ct.ThrowIfCancellationRequested();
-                var relative = WorkspacePaths.GetRelative(_filter.Root, Path.Combine(node.FullPath, entry.Name));
-
-                if (entry is DirectoryInfo child)
-                {
-                    HandleDirectory(child, node, relative, depth);
-                }
-                else if (entry is FileInfo file)
-                {
-                    HandleFile(file, node, relative, viaLink);
-                }
+                AddWarning(ScanWarningKind.UnreadableDirectory, directory.FullName, ex.Message);
             }
         }
 
-        private void HandleDirectory(DirectoryInfo child, FileTreeNode parent, string relative, int depth)
+        private void HandleDirectory(DirectoryInfo child, FileTreeNode parent, string relative, int depth,
+            Stack<DirectoryWork> pending)
         {
             if (_filter.IsDirectoryExcluded(child.Name, relative, child.Attributes))
             {
@@ -239,10 +303,16 @@ public sealed class WorkspaceScanner
 
             if (_options.MaxDepth is { } max && depth + 1 > max)
             {
+                if (!_depthLimitReported)
+                {
+                    _depthLimitReported = true;
+                    _warnings.Add(new ScanWarning(ScanWarningKind.DepthLimit, child.FullName,
+                        $"Workspace scan reached the configured maximum depth of {max}. Some folders were not scanned."));
+                }
                 return;
             }
 
-            var isLink = child.LinkTarget is not null;
+            var isLink = (child.Attributes & FileAttributes.ReparsePoint) != 0 && child.LinkTarget is not null;
             var node = new FileTreeNode(child.Name, Path.Combine(parent.FullPath, child.Name), relative, true, 0, SafeWriteTime(child), isLink);
             if (isLink)
             {
@@ -253,7 +323,7 @@ public sealed class WorkspaceScanner
                 }
                 else
                 {
-                    _warnings.Add(new ScanWarning(ScanWarningKind.SkippedLink, node.FullPath, "Directory link not followed."));
+                    AddWarning(ScanWarningKind.SkippedLink, node.FullPath, "Directory link not followed.");
                 }
 
                 return;
@@ -261,7 +331,7 @@ public sealed class WorkspaceScanner
 
             parent.Add(node);
             _visited.Add(node.FullPath);
-            ScanDirectory(child, node, depth + 1, viaLink: false);
+            pending.Push(new DirectoryWork(child, node, depth + 1, false));
         }
 
         private void HandleFile(FileInfo file, FileTreeNode parent, string relative, bool viaLink)
@@ -289,13 +359,13 @@ public sealed class WorkspaceScanner
             var ordinary = _walkingFromRoot && !viaLink && (file.Attributes & FileAttributes.ReparsePoint) == 0;
             if (!ordinary && !WorkspacePaths.IsPhysicallyContained(_filter.Root, fullPath))
             {
-                _warnings.Add(new ScanWarning(ScanWarningKind.SkippedLink, fullPath, "File link leaves the workspace or cannot be safely resolved."));
+                AddWarning(ScanWarningKind.SkippedLink, fullPath, "File link leaves the workspace or cannot be safely resolved.");
                 return;
             }
             var onlineOnly = Tern.Filesystem.CloudFiles.IsOnlineOnly(file.Attributes);
             if (!onlineOnly && _options.MaxFileSizeBytes is { } cap && length > cap)
             {
-                _warnings.Add(new ScanWarning(ScanWarningKind.FileTooLarge, fullPath, $"File is {length:N0} bytes; the limit is {cap:N0}."));
+                AddWarning(ScanWarningKind.FileTooLarge, fullPath, $"File is {length:N0} bytes; the limit is {cap:N0}.");
                 return;
             }
 
@@ -311,7 +381,7 @@ public sealed class WorkspaceScanner
             }
         }
 
-        private void FollowLink(DirectoryInfo link, FileTreeNode node, int depth)
+        private void FollowLink(DirectoryInfo link, FileTreeNode node, int depth, Stack<DirectoryWork> pending)
         {
             FileSystemInfo? target;
             try
@@ -325,7 +395,7 @@ public sealed class WorkspaceScanner
 
             if (target is null || !target.Exists)
             {
-                _warnings.Add(new ScanWarning(ScanWarningKind.SkippedLink, node.FullPath, "Link target does not exist."));
+                AddWarning(ScanWarningKind.SkippedLink, node.FullPath, "Link target does not exist.");
                 return;
             }
 
@@ -333,40 +403,43 @@ public sealed class WorkspaceScanner
             var linkPath = WorkspacePaths.Normalize(node.FullPath);
             if (!WorkspacePaths.IsUnder(_filter.Root, resolved))
             {
-                _warnings.Add(new ScanWarning(ScanWarningKind.SkippedLink, node.FullPath, "Link points outside the workspace."));
+                AddWarning(ScanWarningKind.SkippedLink, node.FullPath, "Link points outside the workspace.");
                 return;
             }
 
             if (WorkspacePaths.IsSameOrUnder(resolved, linkPath) || !_visited.Add(resolved))
             {
-                _warnings.Add(new ScanWarning(ScanWarningKind.SkippedLink, node.FullPath, "Link loops back or duplicates a folder that is already listed."));
+                AddWarning(ScanWarningKind.SkippedLink, node.FullPath, "Link loops back or duplicates a folder that is already listed.");
                 return;
             }
 
-            ScanDirectory(new DirectoryInfo(resolved), node, depth, viaLink: true);
+            pending.Push(new DirectoryWork(new DirectoryInfo(resolved), node, depth, true));
         }
 
         private void Finalize(FileTreeNode node)
         {
-            var count = 0;
-            foreach (var child in node.Children)
+            var ordered = new List<FileTreeNode>();
+            var pending = new Stack<FileTreeNode>();
+            pending.Push(node);
+            while (pending.Count > 0)
             {
-                if (child.IsDirectory)
-                {
-                    Finalize(child);
-                }
-
-                count += child.IsDirectory ? child.FileCount : 1;
+                var current = pending.Pop();
+                ordered.Add(current);
+                foreach (var child in current.Children)
+                    if (child.IsDirectory) pending.Push(child);
             }
 
-            node.FileCount = count;
-            if (_options.PruneEmptyDirectories)
+            for (var i = ordered.Count - 1; i >= 0; i--)
             {
-                node.RemoveEmptyDirectories();
-            }
+                var current = ordered[i];
+                current.FileCount = current.Children.Sum(child => child.IsDirectory ? child.FileCount : 1);
+                if (_options.PruneEmptyDirectories) current.RemoveEmptyDirectories();
 
-            node.Sort();
+                current.Sort();
+            }
         }
+
+        private readonly record struct DirectoryWork(DirectoryInfo Directory, FileTreeNode Node, int Depth, bool ViaLink);
 
         private static DateTime SafeWriteTime(FileSystemInfo info)
         {

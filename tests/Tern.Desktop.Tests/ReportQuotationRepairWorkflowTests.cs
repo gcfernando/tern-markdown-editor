@@ -8,6 +8,7 @@ namespace Tern.Desktop.Tests;
 
 public sealed partial class AIWritingWorkflowTests
 {
+
     [AvaloniaTheory]
     [InlineData(0)] // The single correction selects the exact original source line.
     [InlineData(1)] // An invalid source range must remain a failure.
@@ -23,7 +24,7 @@ public sealed partial class AIWritingWorkflowTests
         {
             title = "Launch budget report", hasDecision = false, headline = "What is the documented launch budget?",
             recommendation = outcome == 3 ? unsupportedClaim : "The documented budget is €90,000.",
-            findings = new[] { new { title = "Recorded budget", kind = "Fact", detail = "The plan records a budget of €90,000.", evidenceIds = new[] { 1 } } },
+            findings = new[] { new { title = "Recorded budget", kind = "Fact", detail = "The plan records a budget of €90,000.", evidenceIds = EvidenceIds } },
             evidence = new[] { new { id = 1, sourceId = 1, fact = "The documented budget is €90,000.", quote } },
         });
         var reportCalls = 0;
@@ -98,10 +99,16 @@ public sealed partial class AIWritingWorkflowTests
             {
                 Assert.True(Find<Button>(panel, "Share this answer").IsVisible);
                 await PrepareReport(panel, "Save as PDF");
+                Assert.Equal("Launch budget report", Find<TextBox>(panel, "Report title").Text);
+                Assert.Equal("The documented budget is €90,000.", Find<TextBox>(panel, "Report recommendation").Text);
+            }
+            else
+            {
+                // A failed check keeps the draft for review without opening the sharing editor.
+                Assert.Contains("Launch budget report", panel.CurrentReportMarkdown);
+                Assert.Contains(unsupportedClaim, panel.CurrentReportMarkdown);
             }
             Assert.Equal(outcome == 0, Find<Button>(panel, "Finish report").IsVisible);
-            Assert.Equal("Launch budget report", Find<TextBox>(panel, "Report title").Text);
-            Assert.Equal(outcome == 3 ? unsupportedClaim : "The documented budget is €90,000.", Find<TextBox>(panel, "Report recommendation").Text);
             Assert.Contains(sourceQuote, panel.CurrentReportMarkdown);
             Assert.DoesNotContain(alteredQuote, panel.CurrentReportMarkdown);
             if (outcome == 3)
@@ -113,7 +120,6 @@ public sealed partial class AIWritingWorkflowTests
                 Assert.False(File.Exists(output));
                 Assert.True(Find<Button>(panel, "Find my notes").IsVisible); // Failed initial correction returns to the current question.
                 Assert.False(panel.CheckedContentReady);
-                Assert.Equal(unsupportedClaim, Find<TextBox>(panel, "Report recommendation").Text);
                 Assert.Equal(1, reportCalls);
                 Assert.Equal(1, correctionCalls);
             }

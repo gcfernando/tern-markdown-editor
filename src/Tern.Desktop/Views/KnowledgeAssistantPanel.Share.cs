@@ -1,3 +1,4 @@
+using Tern.App.AI;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
@@ -21,6 +22,7 @@ internal sealed partial class KnowledgeAssistantPanel
     private readonly RadioButton _sharePrint = new() { GroupName = ShareGroup, Classes = { "tern-choice" } };
     private readonly TextBlock _sharePrintTitle = GuideParts.Body("Print");
     private readonly MessageBar _sharePrintHelp = new();
+    private readonly Button _retryPrinter = new() { Content = "Check printer again", IsVisible = false };
     private readonly Button _shareRun = new() { Content = "Copy for email" };
     private readonly MessageBar _shareBar = new();
     private (MessageTone Tone, string Text)? _shareResult;
@@ -60,13 +62,18 @@ internal sealed partial class KnowledgeAssistantPanel
     internal Func<string?> DefaultPrinterName
     {
         get => _defaultPrinterName;
-        set { _defaultPrinterName = value; _printerChecked = false; }
+        set { _defaultPrinterName = value; ResetPrinterCheck(); }
     }
+    private static readonly SemaphoreSlim PrinterCheckAdmission = new(1, 1);
     private Func<string?> _defaultPrinterName = () => OperatingSystem.IsWindows() ? WindowsTextPrinter.DefaultPrinterName() : null;
+    private CancellationTokenSource? _printerCheckCancellation;
     private string? _printerName;
+    private string? _printerError;
     private bool _printerChecked;
-    internal Func<string, byte[], CancellationToken, Task> PrintPdf { get; set; } = (title, pdf, token) =>
-        OperatingSystem.IsWindows() ? WindowsTextPrinter.PrintPdfToDefaultAsync(title, pdf, token) : throw new PlatformNotSupportedException("Printing needs Windows.");
+    private bool _printerChecking;
+    internal TimeSpan PrinterCheckTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    internal Func<string, string, byte[], CancellationToken, Task> PrintPdf { get; set; } = (printer, title, pdf, token) =>
+        OperatingSystem.IsWindows() ? WindowsTextPrinter.PrintPdfToPrinterAsync(printer, title, pdf, token) : throw new PlatformNotSupportedException("Printing needs Windows.");
     internal Func<string, Task<string?>>? PickPdfPath { get; set; }
     internal Func<string, Task>? CopyText { get; set; }
     internal Func<string, Task<string?>>? PickNote { get; set; }
@@ -76,9 +83,11 @@ internal sealed partial class KnowledgeAssistantPanel
     {
         NameControl(_shareCopy, "Copy for email"); NameControl(_sharePdf, "Save as PDF"); NameControl(_shareNote, "Add to my note");
         NameControl(_sharePrint, "Print"); NameControl(_shareRun, "Share this answer"); NameControl(_shareBar.Label, "Share status");
+        NameControl(_retryPrinter, "Check printer again");
         NameControl(_answerLines, "Answer");
-        foreach (var option in new[] { _shareCopy, _sharePdf, _shareNote, _sharePrint }) option.IsCheckedChanged += (_, _) => { _shareResult = null; if (_work is null) _status.Text = ""; RefreshShare(); SynchronizeReportOutputs(); RefreshReportAvailability(); QueueCheckpoint(); };
+        foreach (var option in new[] { _shareCopy, _sharePdf, _shareNote, _sharePrint }) option.IsCheckedChanged += (_, _) => { _shareResult = null; if (_work is null) _status.Text = ""; RefreshTemplateControls(); RefreshShare(); SynchronizeReportOutputs(); RefreshReportAvailability(); QueueCheckpoint(); };
         _shareRun.Click += async (_, _) => await RunAsync(ShareAsync);
+        _retryPrinter.Click += (_, _) => { ResetPrinterCheck(); RefreshShare(); RefreshReportAvailability(); };
         _foundIn[!WrapPanel.ItemSpacingProperty] = GuideParts.Space(8).ToBinding();
         _foundIn[!WrapPanel.LineSpacingProperty] = GuideParts.Space(8).ToBinding();
         var answerCard = GuideParts.Card(GuideParts.Vertical(_answerLines, GuideParts.Caption("Found in"), _foundIn));
@@ -91,12 +100,12 @@ internal sealed partial class KnowledgeAssistantPanel
         _shareNote.Content = ChoiceContent(GuideParts.Body("Add to my note"), "An editable report in Tern", "M5,4 H19 V20 H5 Z M8,9 H16 M8,13 H16 M8,17 H13");
         _sharePrint.Content = ChoiceContent(_sharePrintTitle, "A full A4 report on paper", "M7,8 V3 H17 V8 M5,8 H19 V17 H17 M7,17 H5 V8 M7,14 H17 V21 H7 Z");
         var options = new Avalonia.Controls.Primitives.UniformGrid { Columns = 2, Children = { _shareCopy, _sharePdf, _shareNote, _sharePrint } };
-        var page = GuideParts.Vertical(answerCard, _relatedArea, GuideParts.Card(GuideParts.Vertical(shareTitle, options, _sharePrintHelp, _shareBar)));
+        var page = GuideParts.Vertical(answerCard, _relatedArea, GuideParts.Card(GuideParts.Vertical(shareTitle, options, BuildTemplateControls(report: false), _sharePrintHelp, _retryPrinter, _shareBar)));
         NameControl(page, "Your answer");
         return page;
     }
 
-    private Control ChoiceContent(TextBlock title, string description, string icon)
+    private Grid ChoiceContent(TextBlock title, string description, string icon)
     {
         title.FontWeight = FontWeight.SemiBold;
         title.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -148,7 +157,7 @@ internal sealed partial class KnowledgeAssistantPanel
             GuideParts.Caption("Report title"), _reportTitle, GuideParts.Caption("Prepared by"), _reportBy,
             _reportHeadlineLabel, _reportHeadline, _reportRecommendationLabel, _reportRecommendation, edits,
             _reportIncludes, _reportMissingArea, _reportPartial, _reportNumbers,
-            _reportPreview, _reportCheck, _reportIssueDetails, _reportCorrect, _reportPrinter, _reportReviewed, BuildReportOutputs());
+            _reportPreview, _reportCheck, _reportIssueDetails, _reportCorrect, _reportPrinter, _reportReviewed, BuildReportOutputs(), BuildTemplateControls(report: true));
         NameControl(page, "Check your report");
         return page;
     }
@@ -161,6 +170,7 @@ internal sealed partial class KnowledgeAssistantPanel
         _reportIssues = []; _reportIssuesKey = null;
         _reportLoaded = false;
         _cachedNotes = []; _cachedCoverage = null; _sourceStates.Clear(); _contentSourceKey = ""; InvalidateCheckedContent();
+        ClearTemplateChoices();
         foreach (var box in new[] { _reportTitle, _reportBy, _reportHeadline, _reportRecommendation, _reportFindings, _reportConditions, _reportRisks, _reportNextAction, _reportFinalAssessment }) box.Text = "";
         _reportMissing.Children.Clear(); _reportIssueDetails.Content = null; _reportIssueDetails.IsVisible = false;
         _shareCopy.IsChecked = true;
@@ -205,24 +215,100 @@ internal sealed partial class KnowledgeAssistantPanel
         _relatedArea.IsVisible = _relatedRows.Children.Count > 0;
     }
 
+    private bool PrinterAvailable => !_printerChecking && _printerError is null && _printerName is not null;
+    private bool PrintDestinationReady => _sharePrint.IsChecked != true || PrinterAvailable;
+    private string PrinterProblem => _printerChecking ? "Checking the Windows default printer..."
+        : _printerError ?? "No printer found. Add one in Windows Settings.";
+
+    private void ResetPrinterCheck()
+    {
+        _printerCheckCancellation?.Cancel();
+        _printerCheckCancellation = null;
+        _printerName = null;
+        _printerError = null;
+        _printerChecked = false;
+        _printerChecking = false;
+    }
+
+    private void StartPrinterCheck()
+    {
+        if (_printerChecked || _disposed) return;
+        _printerChecked = true;
+        _printerChecking = true;
+        var cancellation = new CancellationTokenSource();
+        _printerCheckCancellation = cancellation;
+        _ = CompletePrinterCheckAsync(QueryPrinterAsync(_defaultPrinterName, cancellation.Token), cancellation);
+    }
+
+    private static async Task<(string? Name, Exception? Error)> QueryPrinterAsync(Func<string?> lookup, CancellationToken token)
+    {
+        try
+        {
+            await PrinterCheckAdmission.WaitAsync(token).ConfigureAwait(false);
+            try { return (await Task.Run(lookup).ConfigureAwait(false), null); }
+            finally { PrinterCheckAdmission.Release(); }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return (null, null); }
+        catch (Exception error)
+        {
+            System.Diagnostics.Trace.TraceError("Default printer lookup failed: " + error.GetType().Name);
+            return (null, error);
+        }
+    }
+
+    private async Task CompletePrinterCheckAsync(Task<(string? Name, Exception? Error)> query, CancellationTokenSource cancellation)
+    {
+        try
+        {
+            var result = await query.WaitAsync(PrinterCheckTimeout, cancellation.Token);
+            if (_disposed || !ReferenceEquals(_printerCheckCancellation, cancellation)) return;
+            _printerChecking = false;
+            _printerName = string.IsNullOrWhiteSpace(result.Name) ? null : result.Name;
+            if (result.Error is { } error)
+            {
+                _printerError = "Could not check the default printer. Check the Windows print service, then try again.";
+                _shell.ReportUnexpectedError("check the default printer", error);
+            }
+            RefreshShare();
+            RefreshReportAvailability();
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (TimeoutException)
+        {
+            if (_disposed || !ReferenceEquals(_printerCheckCancellation, cancellation)) return;
+            _printerChecking = false;
+            _printerError = "Checking the printer took too long. Check the Windows print service, then try again.";
+            System.Diagnostics.Trace.TraceWarning("Default printer lookup timed out.");
+            RefreshShare();
+            RefreshReportAvailability();
+        }
+        finally
+        {
+            if (ReferenceEquals(_printerCheckCancellation, cancellation)) _printerCheckCancellation = null;
+            cancellation.Cancel();
+            cancellation.Dispose();
+        }
+    }
+
     private void RefreshShare()
     {
-        // Asking Windows can stall on a slow print service, and this runs on every keystroke. Ask once per visit to the answer page.
-        if (_stage is AnswerStage or ReportStage && !_printerChecked) { _printerName = DefaultPrinterName(); _printerChecked = true; }
-        var printer = _printerName;
+        if (_stage is AnswerStage or ReportStage) StartPrinterCheck();
+        var printer = PrinterAvailable ? _printerName : null;
         _sharePrintTitle.Text = printer is null ? "Print" : "Print on " + printer;
         ToolTip.SetTip(_sharePrint, _sharePrintTitle.Text);
         _sharePrint.IsEnabled = printer is not null && _work is null;
-        ShowMessage(_sharePrintHelp, printer is null, MessageTone.Warning, "No printer found. Add one in Windows Settings.");
-        if (printer is null && _sharePrint.IsChecked == true) _shareCopy.IsChecked = true;
+        ShowMessage(_sharePrintHelp, printer is null, _printerChecking ? MessageTone.Info : _printerError is null ? MessageTone.Warning : MessageTone.Error, PrinterProblem);
+        _retryPrinter.IsVisible = printer is null && !_printerChecking;
+        _retryPrinter.IsEnabled = _work is null;
         foreach (var option in new[] { _shareCopy, _sharePdf, _shareNote }) option.IsEnabled = _work is null;
         _shareRun.Content = "Use this checked report";
         var aiProblem = _evidenceNeedsRefresh ? "Your notes changed. Press Refresh notes before sharing."
+            : TemplateProblem(out _) is { } templateProblem ? templateProblem
             : ContentReady ? null
             : Model is null ? "Add an AI connection to create a report."
             : _connectionProblem is { } connection ? connection
             : _shell.Settings.OfflineMode ? "Offline mode is on. Turn it off in Settings to create a report."
-            : !CanTransmit(Model) ? "Tern needs your OK to use online AI. Allow it in Settings."
+            : !CanTransmit(Model) ? "Allow online AI for this question, or enable reviewed remote requests in Settings."
             : null;
         _shareRun.IsEnabled = _work is null && _conversation.Turns.Count > 0 && aiProblem is null;
         if (_work is not null) _shareBar.Clear();
@@ -236,27 +322,30 @@ internal sealed partial class KnowledgeAssistantPanel
     {
         var complete = !string.IsNullOrWhiteSpace(_reportTitle.Text) && !string.IsNullOrWhiteSpace(_reportHeadline.Text) && !string.IsNullOrWhiteSpace(_reportRecommendation.Text);
         var reviewed = _reportReviewed.IsChecked == true;
+        var templateProblem = TemplateProblem(out _);
         _reportRun.Content = !ContentReady ? "Check report" : _sharePdf.IsChecked == true ? "Save PDF" : _shareNote.IsChecked == true ? "Review insertion" : _shareCopy.IsChecked == true ? "Copy for email" : "Print now";
         var connectionReady = Model is { } model && CanTransmit(model) && _connectionProblem is null;
         _reportPreview.IsEnabled = _draft is not null && _work is null;
         foreach (var box in new[] { _reportTitle, _reportBy, _reportHeadline, _reportRecommendation, _reportFindings, _reportConditions, _reportRisks, _reportNextAction, _reportFinalAssessment }) box.IsEnabled = _work is null;
         _reportReviewed.IsEnabled = _work is null;
-        _reportRun.IsEnabled = _work is null && _draft is not null && complete && (ContentReady ? reviewed : connectionReady) && !_evidenceNeedsRefresh;
+        _reportRun.IsEnabled = _work is null && _draft is not null && complete && (ContentReady ? reviewed && PrintDestinationReady : connectionReady) && !_evidenceNeedsRefresh && templateProblem is null;
         _reportCorrect.IsVisible = _stage == ReportStage && _reportIssues.Length > 0;
         _reportCorrect.IsEnabled = _work is null && IssuesMatchReport() && connectionReady && !_evidenceNeedsRefresh;
         ToolTip.SetTip(_reportCorrect, _evidenceNeedsRefresh ? "Press Refresh notes first; your current report and issues are kept."
             : !connectionReady ? "Choose an available AI connection and turn off Offline mode to correct the report."
             : !IssuesMatchReport() ? "The report changed since this check. Review it and check the report again to get current issues."
             : "Send this current report, these exact issues and your ticked notes to AI once. A checked correction will need your review before sharing.");
-        ToolTip.SetTip(_reportRun, _evidenceNeedsRefresh ? "Press Refresh notes first." : !ContentReady && !connectionReady ? "Choose an available AI connection to check the report." : !ContentReady ? "Check these edits before sharing. This does not export anything." : !reviewed ? "Read the report and tick I reviewed this report." : "Use the already checked report. No AI request is needed.");
+        ToolTip.SetTip(_reportRun, _evidenceNeedsRefresh ? "Press Refresh notes first." : templateProblem ?? (!ContentReady && !connectionReady ? "Choose an available AI connection to check the report." : !ContentReady ? "Check these edits before sharing. This does not export anything." : !reviewed ? "Read the report and tick I reviewed this report." : !PrintDestinationReady ? PrinterProblem : "Use the already checked report. No AI request is needed."));
         ToolTip.SetShowOnDisabled(_reportRun, true);
-        _reportPrinter.IsVisible = _sharePrint.IsChecked == true && _printerName is not null;
+        _reportPrinter.IsVisible = _sharePrint.IsChecked == true && PrinterAvailable;
         _reportPrinter.Text = "Your printer: " + _printerName;
         foreach (var box in new[] { _reportTitle, _reportHeadline, _reportRecommendation })
             box.Classes.Set("rename-error", _draft is not null && string.IsNullOrWhiteSpace(box.Text));
-        var (tone, text) = !complete ? (MessageTone.Warning, "Fill in the title and main points to continue.")
+        var (tone, text) = templateProblem is not null ? (MessageTone.Warning, templateProblem)
+            : !complete ? (MessageTone.Warning, "Fill in the title and main points to continue.")
             : !ContentReady ? (MessageTone.Info, "Check your edits before sharing the report.")
             : !reviewed ? (MessageTone.Warning, "Tick \u201cI reviewed this report\u201d to continue.")
+            : !PrintDestinationReady ? (MessageTone.Warning, PrinterProblem + " Go back to the answer to check again, or choose another output.")
             : (MessageTone.Success, "Report checked. Choose what to do.");
         ShowMessage(_reportBar, _work is null && _stage == ReportStage && _draft is not null, tone, text);
     }
@@ -264,7 +353,7 @@ internal sealed partial class KnowledgeAssistantPanel
     private async Task CopyAsync(string text)
     {
         if (CopyText is { } copy) { await copy(text); return; }
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard ?? throw new InvalidOperationException("The clipboard is not available right now.");
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard ?? throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.theClipboardIsNotAvailableRightNow"));
         await clipboard.SetTextAsync(text);
     }
 
@@ -299,11 +388,11 @@ internal sealed partial class KnowledgeAssistantPanel
 
     private async Task<KnowledgeReportDraft> BuildReportAsync(KnowledgeTurn turn, CancellationToken token)
     {
-        if (Scope is not { } root || Model is not { } model || !CanTransmit(model)) throw new InvalidOperationException("The AI connection is not available. Check it, then try again.");
+        if (Scope is not { } root || Model is not { } model || !CanTransmit(model)) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.theAiConnectionIsNotAvailableCheckItThenTry"));
         _sending = true;
         var taskId = _taskId; var generation = _generation;
         bool Current() => ScopeCurrent(root) && _taskId == taskId && _generation == generation && Model == model && CanTransmit(model)
-            && ReferenceEquals(_conversation.Turns.LastOrDefault(), turn) && !token.IsCancellationRequested;
+            && ReferenceEquals(_conversation.LastTurn, turn) && !token.IsCancellationRequested;
         if (_cachedNotes.Length == 0) await CacheCurrentNotesAsync(root, _answerSources, token);
         var notes = CachedNotes;
         var reader = NewReader(model, Current);
@@ -317,10 +406,10 @@ internal sealed partial class KnowledgeAssistantPanel
             await ValidateTaskEvidenceAsync(stepToken);
             if (!Current()) throw new OperationCanceledException(stepToken);
             _status.Text = request.Purpose == AIPurpose.ReportRepair ? "AI is correcting the source quotations…" : "Preparing your report…";
-            var response = await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, request), Current, stepToken, skipCopilotCheck: true);
+            var response = await _ai.SendWritingAsync(model.Id, _ai.PrepareNoteText(model.Id, request), Current, stepToken);
             await ValidateTaskEvidenceAsync(stepToken);
             if (!Current()) throw new OperationCanceledException(stepToken);
-            return AIWorkspaceService.RestoreNoteText(response);
+            return model.TextPolicy.Restore(response);
         }
         KnowledgeReportDraft draft;
         try
@@ -328,13 +417,13 @@ internal sealed partial class KnowledgeAssistantPanel
             var (reply, material) = await reader.WriteRequestAsync(turn.Question, text => KnowledgeReportBuilder.ReportRequest(turn.Question, text), read.Material, Room, token);
             _reportMaterial = material;
             draft = await KnowledgeReportSections.ReadAsync(reply, turn.Question, material, notes, _reportBy.Text ?? "", DateTimeOffset.Now,
-                Math.Min(reader.Limit, _ai.SendCharactersFor(model.Id)), Ask, token);
+                Math.Min(reader.Limit, _ai.SendCharactersFor(model.Id)), Ask, token, _ai.RequestGate(model.Id));
         }
         catch (AIReplyIncompleteException)
         {
             _status.Text = "Finishing the remaining report sections…";
             draft = await KnowledgeReportSections.CompleteAsync(turn.Question, read.Material, notes, _reportBy.Text ?? "", DateTimeOffset.Now,
-                Math.Min(reader.Limit, _ai.SendCharactersFor(model.Id)), Ask, token);
+                Math.Min(reader.Limit, _ai.SendCharactersFor(model.Id)), Ask, token, _ai.RequestGate(model.Id));
         }
         await ValidateTaskEvidenceAsync(token);
         if (!Current()) throw new OperationCanceledException(token);
@@ -392,57 +481,77 @@ internal sealed partial class KnowledgeAssistantPanel
 
     private async Task FinishReportAsync(CancellationToken token)
     {
-        if (_draft is null || Scope is not { } root || _conversation.Turns.LastOrDefault() is not { } turn) return;
+        if (_draft is null || Scope is not { } root || _conversation.LastTurn is not { } turn) return;
         if (!ContentReady) { await PrepareCurrentContentAsync(token); return; }
         if (_reportReviewed.IsChecked != true) return;
         var content = _checkedContent!;
         var pdf = _cachedReportPdf!;
         var report = content.Report;
+        var templateKind = CurrentTemplateKind;
+        var template = SelectedTemplate();
+        var output = _sharePdf.IsChecked == true ? "pdf" : _shareNote.IsChecked == true ? "note" : _sharePrint.IsChecked == true ? "print" : "email";
+        var printer = output == "print" && PrinterAvailable ? _printerName : null;
+        if (output == "print" && printer is null) throw new InvalidOperationException(PrinterProblem);
         var task = _taskId; var generation = _generation; var revision = _reportEditRevision;
         bool Current() => !_disposed && task == _taskId && generation == _generation && revision == _reportEditRevision
-            && ScopeCurrent(root) && ReferenceEquals(content, _checkedContent) && ContentReady && !token.IsCancellationRequested;
+            && ScopeCurrent(root) && ReferenceEquals(content, _checkedContent) && ContentReady
+            && TemplateStillCurrent(templateKind, template)
+            && output == (_sharePdf.IsChecked == true ? "pdf" : _shareNote.IsChecked == true ? "note" : _sharePrint.IsChecked == true ? "print" : "email")
+            && (output != "print" || PrinterAvailable && string.Equals(printer, _printerName, StringComparison.Ordinal))
+            && !token.IsCancellationRequested;
 
         // The destination picker is the first awaited work after a ready Save PDF click.
         string? destination = null;
-        if (_sharePdf.IsChecked == true)
+        if (output == "pdf")
         {
             destination = await ChoosePdfPathAsync(report.Title);
             if (destination is null) { _status.Text = "Saving was cancelled. Your checked report is still here."; return; }
         }
         await ValidateTaskEvidenceAsync(token);
-        if (!Current()) throw new InvalidOperationException("This task changed. Your report is kept; check it before sharing.");
-        string done;
-        if (_shareCopy.IsChecked == true)
+        if (!Current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisTaskChangedYourReportIsKeptCheckItBefore"));
+        string? templatedText = null;
+        if (template is not null)
         {
-            await CopyAsync(content.Email);
+            _status.Text = "Preparing your selected template...";
+            if (templateKind == ReportTemplateKind.Pdf)
+                pdf = await Task.Run(() => RenderTemplatePdf(template, content, token), token);
+            else
+                templatedText = await Task.Run(() => ReportTemplates.Render(template, content), token);
+            await ValidateTaskEvidenceAsync(token);
+            if (!Current()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.theTaskOrTemplateChangedReviewItAgainBeforeSharing"));
+        }
+        string done;
+        if (output == "email")
+        {
+            await CopyAsync(templatedText ?? content.Email);
             done = "Copied. Paste the management email into your email app.";
         }
-        else if (_sharePdf.IsChecked == true)
+        else if (output == "pdf")
         {
             DecisionReportPdf.SaveRendered(pdf, destination!, token);
             done = "Saved as " + Path.GetFileName(destination) + ".";
         }
-        else if (_sharePrint.IsChecked == true && _printerName is { } printer)
+        else if (output == "print" && printer is not null)
         {
-            await PrintPdf(report.Title, pdf.Data.ToArray(), token);
+            await PrintPdf(printer, report.Title, pdf.Data.ToArray(), token);
             done = "Sent to " + printer + ".";
         }
-        else if (_shareNote.IsChecked == true)
+        else if (output == "note")
         {
             _insertionPending = true;
             var sourceRevision = _sourceRevision;
             bool InsertionCurrent() => Current() && _insertionPending && sourceRevision == _sourceRevision;
-            _review(turn.Answer, content.Markdown, InsertionCurrent, async check =>
+            _review(turn.Answer, templatedText ?? content.Markdown, InsertionCurrent, async check =>
             {
-                if (!InsertionCurrent()) throw new InvalidOperationException("This task changed. Review the report again before inserting it.");
+                if (!InsertionCurrent()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisTaskChangedReviewTheReportAgainBeforeInsertingIt"));
                 await ValidateTaskEvidenceAsync(check);
-                if (!InsertionCurrent()) throw new InvalidOperationException("This task changed. Review the report again before inserting it.");
+                if (!InsertionCurrent()) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.thisTaskChangedReviewTheReportAgainBeforeInsertingIt"));
             });
             done = "Review the report in your note before inserting it.";
         }
-        else throw new InvalidOperationException("No printer found. Add one in Windows Settings.");
+        else throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.noPrinterFoundAddOneInWindowsSettings"));
         token.ThrowIfCancellationRequested();
-        _shareResult = (_shareNote.IsChecked == true ? MessageTone.Info : MessageTone.Success, done);
+        _shareResult = (output == "note" ? MessageTone.Info : MessageTone.Success, done);
         _status.Text = done;
         ShowStage(ReportStage);
     }
@@ -452,7 +561,7 @@ internal sealed partial class KnowledgeAssistantPanel
         var safe = string.Concat(title.Where(character => !Path.GetInvalidFileNameChars().Contains(character))).Trim();
         var suggested = (safe.Length > 0 ? safe : "Report") + ".pdf";
         if (PickPdfPath is { } pick) return await pick(suggested);
-        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { CanSave: true } storage) throw new InvalidOperationException("Saving is not available in this window.");
+        if (TopLevel.GetTopLevel(this)?.StorageProvider is not { CanSave: true } storage) throw new InvalidOperationException(AIConfig.Message("err.knowledgeAssistantPanel.savingIsNotAvailableInThisWindow"));
         var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save report as PDF", SuggestedFileName = suggested, DefaultExtension = "pdf",

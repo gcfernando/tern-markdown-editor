@@ -22,7 +22,10 @@ public partial class MainWindow
         var text = currentLine ? CurrentSourceLineAnnouncement()
             : $"{tab.DisplayName}, {(tab.IsDirty || tab.IsUntitled ? "unsaved" : "saved")}{(tab.IsReadOnly ? ", read-only" : "")}, "
               + $"line {Editor.TextArea.Caret.Line} of {Editor.Document.LineCount}, "
-              + (tab.Analysis is { } analysis ? $"last analyzed count {analysis.WordCount:N0} words." : "word count updating.");
+              + (CurrentDocumentAnalysis(tab) is { } analysis ? $"{analysis.WordCount:N0} words."
+                  : tab.AnalysisError is not null ? "Word count unavailable because analysis failed."
+                  : tab.IsAnalysisDeferred ? "Analysis is paused for this large note. Run full analysis to update the word count."
+                  : "Word count updating.");
         var peer = ControlAutomationPeer.CreatePeerForElement(StatusPosition);
         var previous = AutomationProperties.GetName(StatusPosition);
         AutomationProperties.SetName(StatusPosition, text);

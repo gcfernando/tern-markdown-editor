@@ -41,7 +41,8 @@ public sealed class ExportDefaultPreferencesTests
             Find<CheckBox>(settings, "Default HTML front matter properties").IsChecked = true;
             Assert.Empty(f.Shell.Settings.ExportPreferences.Formats);
             Click(Find<Button>(settings, "Apply"));
-            Assert.True(settings.IsVisible);
+            await Task.Delay(150); Dispatcher.UIThread.RunJobs();
+            Assert.False(settings.IsVisible);
         }
         finally { await DiscardAndClose(settings); }
 
@@ -78,7 +79,7 @@ public sealed class ExportDefaultPreferencesTests
                 Assert.True(await export.ExportAsync(output));
                 if (kind == ExportFormat.Pdf)
                 {
-                    using var pdf = PdfReader.Open(output, PdfDocumentOpenMode.ReadOnly);
+                    using var pdf = PdfReader.Open(output, PdfDocumentOpenMode.Import);
                     Assert.True(pdf.PageCount > 0);
                     Assert.InRange(pdf.Pages[0].Width.Point, 611.9, 612.1);
                     Assert.InRange(pdf.Pages[0].Height.Point, 791.9, 792.1);

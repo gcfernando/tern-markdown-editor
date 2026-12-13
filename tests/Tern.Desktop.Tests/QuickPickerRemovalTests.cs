@@ -17,6 +17,29 @@ namespace Tern.Desktop.Tests;
 
 public sealed class QuickPickerRemovalTests
 {
+    [AvaloniaFact]
+    public async Task Quick_picker_uses_live_owner_bounds_for_width_and_results()
+    {
+        using var fixture = new DesktopFixture();
+        await fixture.WriteAsync("sized-picker.md", "A result");
+        fixture.Window.Width = 800;
+        fixture.Window.Height = 600;
+        fixture.Window.ShowQuickOpen("");
+        Pump(fixture);
+        var picker = fixture.Window.Picker!;
+        var initialWidth = picker.MaxWidth;
+        var initialResultsHeight = picker.Results.MaxHeight;
+
+        fixture.Window.Width = 1200;
+        fixture.Window.Height = 900;
+        Pump(fixture);
+
+        Assert.True(picker.MaxWidth > initialWidth);
+        Assert.Equal(840, picker.MaxWidth);
+        Assert.True(picker.Results.MaxHeight > initialResultsHeight);
+        Assert.True(picker.Bounds.Width <= fixture.Window.ClientSize.Width);
+    }
+
     [AvaloniaTheory]
     [InlineData(ThemeChoice.Paper)]
     [InlineData(ThemeChoice.Midnight)]
@@ -28,7 +51,7 @@ public sealed class QuickPickerRemovalTests
         await fixture.Shell.OpenFileAsync(await fixture.WriteAsync("reference.md", "Reference"));
         await fixture.Window.ShowNavAsync("Files");
         fixture.Window.ShowQuickOpen("");
-        Pump(fixture);
+        await WaitForPickerAsync(fixture);
         var buttons = fixture.Window.GetVisualDescendants().OfType<Button>().Where(b => AutomationProperties.GetName(b) is "Recent entry actions" or "File reference actions" && b.IsEffectivelyVisible).ToArray();
         Assert.Equal(2, buttons.Length);
         Assert.All(buttons, button =>
@@ -53,7 +76,7 @@ public sealed class QuickPickerRemovalTests
         var active = (await fixture.Shell.OpenFileAsync(await fixture.WriteAsync("active.md", "Active\n")))!;
         if (missing) File.Delete(path);
         fixture.Window.ShowQuickOpen("");
-        Pump(fixture);
+        await WaitForPickerAsync(fixture);
         var picker = fixture.Window.Picker!;
         var item = Assert.Single(picker.Results.Items.OfType<PickerItem>(), r => Equals(r.Payload, path));
         Assert.NotNull(item.RemoveReference);
@@ -69,7 +92,7 @@ public sealed class QuickPickerRemovalTests
         fixture.Window.MouseUp(point, MouseButton.Left);
         Pump(fixture);
         Assert.Single(Assert.IsType<MenuFlyout>(remove.Flyout).Items.OfType<MenuItem>()).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
-        Pump(fixture);
+        await WaitForPickerAsync(fixture);
         Assert.True(fixture.Window.IsOverlayOpen);
         Assert.Same(active, fixture.Shell.ActiveTab);
         Assert.Contains(tab, fixture.Shell.Tabs);
@@ -84,13 +107,29 @@ public sealed class QuickPickerRemovalTests
     }
 
     [AvaloniaFact]
+    public async Task Quick_open_uses_recent_files_added_after_the_picker_was_opened()
+    {
+        using var fixture = new DesktopFixture();
+        await fixture.Shell.OpenFileAsync(await fixture.WriteAsync("first.md", "First"));
+        fixture.Window.ShowQuickOpen("");
+        await WaitForPickerAsync(fixture);
+
+        var second = await fixture.WriteAsync("second.md", "Second");
+        await fixture.Shell.OpenFileAsync(second);
+        fixture.Window.Picker!.Input.Text = "second";
+        await WaitForPickerAsync(fixture);
+
+        Assert.Equal(second, fixture.Window.Picker.Results.Items.OfType<PickerItem>().First().Payload);
+    }
+
+    [AvaloniaFact]
     public async Task Quick_open_remove_reports_persistence_failure_without_closing_the_picker()
     {
         using var fixture = new DesktopFixture();
         var path = await fixture.WriteAsync("kept.md", "Kept\n");
         await fixture.Shell.OpenFileAsync(path);
         fixture.Window.ShowQuickOpen("");
-        Pump(fixture);
+        await WaitForPickerAsync(fixture);
         var recentPath = Path.Combine(AppPaths.Under(fixture.AppData).StateDirectory, RecentItemsStore.FileName);
         using var preventReplacement = new FileStream(recentPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         var item = Assert.Single(fixture.Window.Picker!.Results.Items.OfType<PickerItem>());
@@ -111,7 +150,7 @@ public sealed class QuickPickerRemovalTests
         await fixture.WriteAsync("workspace.md", "# Heading\n");
         await fixture.Shell.OpenWorkspaceAsync(fixture.Docs);
         fixture.Window.ShowQuickOpen("");
-        Pump(fixture);
+        await WaitForPickerAsync(fixture);
         Assert.NotEmpty(fixture.Window.Picker!.Results.Items.OfType<PickerItem>());
         Assert.All(fixture.Window.Picker.Results.Items.OfType<PickerItem>(), r => Assert.Null(r.RemoveReference));
         Assert.DoesNotContain(fixture.Window.Picker.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == "Remove file reference");
@@ -126,6 +165,19 @@ public sealed class QuickPickerRemovalTests
         fixture.Window.UpdateLayout();
         Dispatcher.UIThread.RunJobs();
         fixture.Window.UpdateLayout();
+    }
+
+    private static async Task WaitForPickerAsync(DesktopFixture fixture)
+    {
+        var picker = fixture.Window.Picker!;
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            var work = picker.QueryWork;
+            await work;
+            Pump(fixture);
+            if (ReferenceEquals(work, picker.QueryWork) && picker.State != PickerPresentationState.Searching) return;
+        }
+        throw new TimeoutException("The current Quick Open search did not settle.");
     }
 
     private static void Capture(DesktopFixture fixture, string name)

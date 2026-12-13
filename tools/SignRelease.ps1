@@ -17,4 +17,4 @@ foreach ($file in $files) {
     & $SignToolPath sign /sha1 $CertificateThumbprint /s My /fd SHA256 /tr $TimestampServer.AbsoluteUri /td SHA256 $file.FullName
     if ($LASTEXITCODE -ne 0) { throw "Signing failed for $($file.Name). No package was produced." }
 }
-& (Join-Path $PSScriptRoot 'VerifyReleaseSignatures.ps1') -PublishDirectory $root
+& (Join-Path $PSScriptRoot 'VerifyReleaseSignatures.ps1') -PublishDirectory $root -CertificateThumbprint $CertificateThumbprint

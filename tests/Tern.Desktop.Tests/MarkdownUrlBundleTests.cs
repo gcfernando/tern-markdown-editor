@@ -49,9 +49,9 @@ public sealed class MarkdownUrlBundleTests
         var asset = "assets/" + new string('a', 64) + ".png";
         var source = new MarkdownUrlDocument(new Uri(url), "note.md", $"![image]({asset})")
             { Assets = new Dictionary<string, byte[]> { [asset] = new byte[1_000_000] } };
-        var first = await MarkdownUrlCache.WriteAsync(folder.Path, url, source);
-        var second = await MarkdownUrlCache.WriteAsync(folder.Path, url, source);
-        var lazy = await MarkdownUrlCache.ReadAsync(folder.Path, url, includeAssets: false);
+        var first = await MarkdownUrlCache.WriteAsync(folder.Path, url, source, cancellationToken: TestContext.Current.CancellationToken);
+        var second = await MarkdownUrlCache.WriteAsync(folder.Path, url, source, cancellationToken: TestContext.Current.CancellationToken);
+        var lazy = await MarkdownUrlCache.ReadAsync(folder.Path, url, includeAssets: false, cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(lazy);
         Assert.Empty(lazy.Assets);
         Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(lazy.CachedPath!)!, asset)));

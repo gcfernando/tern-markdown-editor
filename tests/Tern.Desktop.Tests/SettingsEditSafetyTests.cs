@@ -54,7 +54,11 @@ public sealed class SettingsEditSafetyTests
         {
             window.WorkingSettings.WordWrap = false;
             Click(Find<Button>(window, "Apply"));
+            await Task.Delay(150); Dispatcher.UIThread.RunJobs();
             Assert.False(live.WordWrap);
+            Assert.False(window.IsVisible);
+            window = new SettingsWindow(live);
+            window.Show(f.Window);
             window.WorkingSettings.WordWrap = true;
             if (method == "cancel") Click(Find<Button>(window, "Cancel"));
             else if (method == "close") window.Close();
@@ -124,6 +128,47 @@ public sealed class SettingsEditSafetyTests
         finally { await DiscardAndClose(window); }
     }
 
+    [AvaloniaFact]
+    public async Task Locked_settings_apply_keeps_the_dispatcher_responsive_and_newer_edits_pending()
+    {
+        using var f = new DesktopFixture();
+        Assert.True(f.Shell.SaveSettings());
+        var path = Path.Combine(f.Shell.Paths.SettingsDirectory, "settings.json");
+        var window = new SettingsWindow(f.Shell.Settings, f.Shell.Registry, commitTransactionAsync: async (apply, rollback) =>
+        {
+            if (!await f.Shell.CommitSettingsAsync(apply, rollback)) throw new IOException("Synthetic settings write failed.");
+        });
+        window.Show(f.Window);
+        try
+        {
+            Find<TextBox>(window, "Find a setting").Text = "Wrap long lines";
+            Pump(window);
+            var wrap = Find<CheckBox>(window, "Wrap long lines");
+            wrap.IsChecked = false;
+            using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Click(Find<Button>(window, "Apply"));
+                await Task.Delay(150);
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(Find<Button>(window, "Apply").IsEnabled);
+                wrap.IsChecked = true;
+                window.Close();
+                Assert.True(window.IsVisible);
+                Assert.True(window.WorkingSettings.WordWrap);
+            }
+            await WaitUntil(() => Find<Button>(window, "Apply").IsEnabled);
+            Assert.False(f.Shell.Settings.WordWrap);
+            Assert.False(new SettingsStore(f.Shell.Paths.SettingsDirectory).Load().WordWrap);
+            Assert.True(window.WorkingSettings.WordWrap);
+            window.Close();
+            Click(Find<Button>(Assert.Single(window.OwnedWindows.OfType<PromptWindow>()), "Discard changes"));
+            await Settle();
+            Assert.False(window.IsVisible);
+            Assert.False(f.Shell.Settings.WordWrap);
+        }
+        finally { await DiscardAndClose(window); }
+    }
+
     private static async Task DiscardAndClose(Window window)
     {
         if (!window.IsVisible) return;
@@ -137,4 +182,10 @@ public sealed class SettingsEditSafetyTests
         .Single(control => AutomationProperties.GetName(control) == name || control is Button button && Equals(button.Content, name));
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     private static void Pump(Window window) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        for (var attempt = 0; attempt < 250 && !condition(); attempt++)
+        { await Task.Delay(20); Dispatcher.UIThread.RunJobs(); }
+        Assert.True(condition(), "The asynchronous settings operation did not finish.");
+    }
 }

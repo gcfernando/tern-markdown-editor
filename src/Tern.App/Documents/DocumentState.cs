@@ -23,7 +23,7 @@ public static class DocumentStateResolver
         if (inaccessible) return DocumentState.Inaccessible;
         if (changedOnDisk) return DocumentState.ChangedOnDisk;
         if (document.IsReadOnly) return DocumentState.ReadOnly;
-        if (!document.HasFile) return document.Buffer.GetText().Length == 0 ? DocumentState.NewEmpty : DocumentState.NewModified;
+        if (!document.HasFile) return document.Buffer.Length == 0 ? DocumentState.NewEmpty : DocumentState.NewModified;
         return document.IsDirty ? DocumentState.SavedModified : DocumentState.SavedClean;
     }
 }

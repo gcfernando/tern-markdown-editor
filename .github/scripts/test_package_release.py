@@ -45,6 +45,7 @@ class PackageTests(unittest.TestCase):
         self.publish.mkdir()
         for name in package.REQUIRED:
             (self.publish / name).write_bytes(b"dummy fixture; never executed")
+        (self.publish / "Tern.deps.json").write_text('{"libraries":{"Tern/1.0.0":{"type":"project"}}}')
         (self.publish / "Tern.runtimeconfig.json").write_text(
             json.dumps(
                 {
@@ -119,6 +120,32 @@ class PackageTests(unittest.TestCase):
     def build(self):
         return package.package(self.publish, self.root / "release", "a" * 40)
 
+    def test_published_dependencies_require_notices_even_if_absent_from_restore_assets(self):
+        for kind in ("package", "runtimepack"):
+            with self.subTest(kind=kind):
+                (self.publish / "Tern.deps.json").write_text(json.dumps({"libraries": {"unlisted/7.1": {"type": kind}}}))
+                with self.assertRaisesRegex(package.PackageError, "missing from the licensing inventory"):
+                    self.build()
+                self.assertFalse((self.root / "release-payload").exists())
+
+    def test_private_and_test_files_are_refused_before_staging(self):
+        for name in (".env", "AI-Connections.json", "release.PFX", "results.trx", "Tern.App.Tests.dll"):
+            with self.subTest(name=name):
+                injected = self.publish / name
+                injected.write_text("fixture", encoding="utf-8")
+                with self.assertRaisesRegex(package.PackageError, "private or development"):
+                    self.build()
+                self.assertFalse((self.root / "release-payload").exists())
+                injected.unlink()
+
+    def test_private_key_material_is_refused_under_an_unrelated_filename(self):
+        (self.publish / "unexpected.txt").write_bytes(
+            b"-----BEGIN PRIVATE KEY-----\nZml4dHVyZQ==\n-----END PRIVATE KEY-----\n"
+        )
+        with self.assertRaisesRegex(package.PackageError, "private key material"):
+            self.build()
+        self.assertFalse((self.root / "release-payload").exists())
+
     def test_signed_route_requires_verified_signatures_and_produces_no_archive_on_failure(self):
         with patch.object(package, "verified_signatures", side_effect=package.PackageError("No trusted signature")):
             with self.assertRaisesRegex(package.PackageError, "No trusted signature"):
@@ -134,6 +161,13 @@ class PackageTests(unittest.TestCase):
         manifest = package.verify_archive(archive)
         self.assertEqual(manifest["signing"], "Verified Authenticode signatures")
         self.assertEqual(manifest["signatures"], evidence)
+        with patch.object(package, "verified_signatures", side_effect=package.PackageError("No trusted signature")):
+            with self.assertRaisesRegex(package.PackageError, "No trusted signature"):
+                package.verify_archive(archive, require_signed=True)
+
+    def test_require_signed_verification_rejects_an_unsigned_preview(self):
+        with self.assertRaisesRegex(package.PackageError, "Authenticode signatures are required"):
+            package.verify_archive(self.build(), require_signed=True)
 
     def test_complete_package_hashes_licenses_runtime_and_portable_guides(self):
         archive = self.build()
@@ -156,7 +190,6 @@ class PackageTests(unittest.TestCase):
             manifest["acceptance"]["manualTestMethods"],
             [
                 "Tern.PreviewView.Tests.CorpusLocalAssetTests.Every_corpus_image_records_actual_native_load_or_explicit_policy_block",
-                "Tern.PreviewView.Tests.CorpusLocalAssetTests.Explicit_remote_acceptance_payloads_render_offline_in_native_controls",
             ],
         )
         excluded = manifest["acceptance"]["manualTestClasses"] + manifest["acceptance"]["manualTestMethods"]

@@ -94,8 +94,23 @@ public partial class MainWindow
                 scroll.Offset = new Vector(0, scroll.Offset.Y);
             UpdateTabNavigation();
         }, DispatcherPriority.Loaded);
-        TabStrip.LayoutUpdated += (_, _) => UpdateTabNavigation();
+        // LayoutUpdated can be raised from a nested layout request in the middle of a measure pass; touching
+        // titles and arrow visibility there mutates the tab strip while its realized-element list is in flux.
+        TabStrip.LayoutUpdated += (_, _) => QueueTabNavigationUpdate();
         UpdateTabNavigation();
+    }
+
+    private bool _tabNavigationQueued;
+
+    private void QueueTabNavigationUpdate()
+    {
+        if (_tabNavigationQueued) return;
+        _tabNavigationQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _tabNavigationQueued = false;
+            UpdateTabNavigation();
+        }, DispatcherPriority.Loaded);
     }
 
     private ScrollViewer? TabScroller => TabStrip.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
@@ -117,7 +132,7 @@ public partial class MainWindow
     private static string TabTitle(DocumentTab tab, ILookup<string, DocumentTab> names)
     {
         var peers = names[tab.DisplayName].ToArray();
-        if (peers.Length <= 1) return tab.DisplayName;
+        if (peers.Length <= 1 || (tab.FilePath is null && tab.SourceUrl is null)) return tab.DisplayName;
         var location = tab.FilePath is { } path ? Path.GetDirectoryName(path) : tab.SourceUrl ?? "Unsaved draft";
         if (tab.FilePath is not null)
         {
@@ -155,7 +170,7 @@ public partial class MainWindow
             return _shell.Tabs.Where(t => t.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || (t.FilePath?.Contains(query, StringComparison.OrdinalIgnoreCase) == true))
             .Select(tab => new PickerItem(TabTitle(tab, names), tab.FilePath ?? tab.SourceUrl ?? "Unsaved draft",
-                (ReferenceEquals(tab, _shown) ? "Active · " : "") + (tab.IsReadOnly ? "Read-only" : tab.IsDirty ? "Unsaved" : "Saved"), tab,
+                (ReferenceEquals(tab, _shown) ? "Active · " : "") + (tab.IsContentPending ? "Not loaded" : tab.IsReadOnly ? "Read-only" : tab.IsDirty ? "Unsaved" : "Saved"), tab,
                 CloseDocument: async () => { if (_shell.Tabs.Contains(tab)) await _shell.CloseTabAsync(tab); })).ToArray();
         },
         item => { if (item.Payload is DocumentTab tab && _shell.Tabs.Contains(tab)) _shell.SelectTab(tab, Tern.App.Shell.TabActivationReason.User); HideOverlay(); }, "No open documents");

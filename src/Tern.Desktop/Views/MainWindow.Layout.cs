@@ -2,18 +2,22 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Tern.App.Commands;
+using Tern.Desktop.Themes;
 using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
 public partial class MainWindow
 {
-    private Flyout? _aiEntryFlyout;
-    internal bool IsAIPopupOpen => _aiEntryFlyout?.IsOpen == true;
     private bool _inspectorForcedCompact;
-    private bool _wasNarrow;
     private bool _libraryAutoCollapsed;
     private bool _libraryForcedOpen;
+    private bool _librarySpaceSuppressed;
+    private double _libraryDisplayWidth;
+    private bool _previewSpaceSuppressed;
+    private bool _referenceRequested;
+    private ResponsivePane _preferredPane;
+    private double _referenceShare = 1d / 3;
     private bool _shortScreen;
     private SurfaceMotion? _libraryMotion;
     private SurfaceMotion? _inspectorMotion;
@@ -51,64 +55,35 @@ public partial class MainWindow
     // Below ~1000 effective px the Library collapses; the Expand Library button and its shortcut still toggle it.
     private void ApplyLibraryVisibility()
     {
-        var shown = _libraryAutoCollapsed ? _libraryForcedOpen : _shell.Settings.SidebarVisible;
+        var shown = _shell.Settings.SidebarVisible && (!_libraryAutoCollapsed || _libraryForcedOpen) && !_librarySpaceSuppressed;
         _libraryMotion!.SetVisible(shown);
-        Body.ColumnDefinitions[0].Width = shown ? new GridLength(_shell.Settings.SidebarWidth) : new GridLength(0);
-    }
-
-    private void ConfigureCompactAI()
-    {
-        MainToolbarGrid.Children.Remove(AIBar);
-        AIBar.IsVisible = true;
-        _aiEntryFlyout = DialogParts.PanelFlyout(AIBar);
-    }
-
-    private void OnAIEntryClick(object? sender, RoutedEventArgs e)
-    {
-        ReloadAIConnections();
-        FitAIPopup();
-        _aiEntryFlyout?.ShowAt(AIEntryButton);
-    }
-
-    private void FitAIPopup()
-    {
-        // Constrain measure, not just the final arrangement: long names/paths must wrap
-        // inside the card instead of giving the flyout an oversized scroll extent.
-        AIBar.Width = Math.Clamp(Bounds.Width - 48, 240, 420);
-        AIBar.MaxHeight = Math.Max(160, Math.Min(640, Bounds.Height - 80));
-        AIConnectionDetailsText.MaxWidth = Math.Max(160, AIBar.Width - 64);
-    }
-
-    private void OnAIEntryCloseClick(object? sender, RoutedEventArgs e) => _aiEntryFlyout?.Hide();
-
-    private void OnAIConnectionsClick(object? sender, RoutedEventArgs e)
-    {
-        _aiEntryFlyout?.Hide();
-        OnMenuCommandClick(sender, e);
+        Body.ColumnDefinitions[0].Width = shown ? new GridLength(_libraryDisplayWidth > 0 ? _libraryDisplayWidth : _shell.Settings.SidebarWidth) : new GridLength(0);
     }
 
     private void UpdateResponsiveLayout()
     {
         if (_windowClosed) return;
-        FitAIPopup();
-        var scale = Math.Max(1, _shell.Settings.UiScale);
-        var collapse = WindowSizing.IsCompactWidth(EffectiveWidth, scale);
+        var scale = ThemeMetrics.LayoutScale(_shell.Settings);
+        var width = EffectiveWidth;
+        var height = EffectiveHeight;
+        var collapse = WindowSizing.IsCompactWidth(width, scale);
         if (collapse != _libraryAutoCollapsed)
         {
             _libraryAutoCollapsed = collapse;
-            _libraryForcedOpen = false;
-            if (!_focusMode) ApplyLibraryVisibility();
         }
-        var short_ = WindowSizing.IsShortHeight(EffectiveHeight);
+        var short_ = WindowSizing.IsShortHeight(height, scale);
         _shortScreen = short_;
+        DocumentFrame.Classes.Set("short", short_);
+        // On very short windows the Format menu replaces the toolbar so the editor keeps its space.
+        if (AuthoringToolbar?.Parent is Control toolbarFrame) toolbarFrame.IsVisible = !short_;
         ContextGuidance.IsVisible = !short_ && _shell.Settings.ShowContextGuidance;
-        var compact = Width < 1180 * Math.Max(1, _shell.Settings.UiScale);
-        FindResults.MaxHeight = Math.Clamp((Height / Math.Max(.75, _shell.Settings.UiScale) - 480) * .5, 28, 160);
+        var compact = width < 1180 * scale;
+        FindResults.MaxHeight = Math.Clamp((height / scale - 480) * .5, 28, 160);
         UpdateFindLayout(compact);
         Breadcrumb.IsVisible = VersionLabel.IsVisible = TitleGuideButton.IsVisible = TitleSettingsButton.IsVisible = !compact;
         DocumentCaption.IsVisible = false;
         TitleLayout.ColumnDefinitions[0].Width = new GridLength((compact ? 100 : 220) * scale);
-        SearchBox.Width = (compact ? 180 : 300) * scale;
+        SearchBox.MaxWidth = (compact ? 180 : 300) * scale;
         SearchHint.IsVisible = !compact;
         if (_shown is not null) LocationBadge.IsVisible = !compact;
         Grid.SetRow(DocumentActions, compact ? 1 : 0);
@@ -116,34 +91,78 @@ public partial class MainWindow
         Grid.SetColumnSpan(DocumentActions, compact ? 3 : 1);
         DocumentActions.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right;
         FocusButton.IsVisible = !compact;
-        AIEntryButton.MaxWidth = compact ? 130 : 180;
-        UpdateAIEntryCaption();
         MainToolbarGrid.RowSpacing = compact ? GuideParts.SpaceValue(4) : 0;
         StatusFields.ItemSpacing = GuideParts.SpaceValue(compact ? 4 : 12);
-        Grid.SetRow(StatusFields, 0);
-        Grid.SetColumn(StatusFields, compact ? 0 : 1);
-        Grid.SetColumnSpan(StatusFields, compact ? 2 : 1);
+        StatusViewport.HorizontalScrollBarVisibility = short_ && compact
+            ? Avalonia.Controls.Primitives.ScrollBarVisibility.Auto
+            : Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled;
+        Grid.SetColumn(StatusViewport, compact ? 0 : 1);
+        Grid.SetColumnSpan(StatusViewport, compact ? 2 : 1);
         UpdateResponsiveStatus();
-        var scrollLibrary = Height < 700 * Math.Min(1.4, _shell.Settings.UiScale);
+        var scrollLibrary = height < 700 * Math.Min(1.4, scale);
         SidebarScroll.VerticalScrollBarVisibility = scrollLibrary ? Avalonia.Controls.Primitives.ScrollBarVisibility.Auto : Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled;
-        LibraryContent.MaxHeight = scrollLibrary ? Math.Max(120, (Height - 200) * .5) : double.PositiveInfinity;
+        LibraryContent.MaxHeight = scrollLibrary ? Math.Max(120, (height - 200) * .5) : double.PositiveInfinity;
 
-        var narrow = Width < 1180;
-        if (narrow != _wasNarrow) _inspectorForcedCompact = false;
-        _wasNarrow = narrow;
-        _compactInspector = narrow && !_inspectorForcedCompact;
+        _compactInspector = compact && !_inspectorForcedCompact;
+        var libraryWanted = !_focusMode && _shell.Settings.SidebarVisible && (!_libraryAutoCollapsed || _libraryForcedOpen);
+        var inspectorWanted = !_focusMode && _shell.Settings.InspectorVisible && !_compactInspector;
+        var splitWanted = _shown is not null && _shell.ViewMode == Tern.App.Settings.ViewMode.Split;
+        var frameInset = DocumentFrame.Margin.Left + DocumentFrame.Margin.Right
+            + DocumentFrame.BorderThickness.Left + DocumentFrame.BorderThickness.Right;
+        var fit = WindowSizing.FitPanes(width, scale, _shell.Settings.SidebarWidth, _shell.Settings.InspectorWidth, frameInset,
+            libraryWanted, inspectorWanted, _shown is not null && _referenceRequested, splitWanted, _preferredPane);
+        _librarySpaceSuppressed = libraryWanted && !fit.Library;
+        _libraryDisplayWidth = fit.LibraryWidth;
+        _previewSpaceSuppressed = splitWanted && !fit.Reading;
         if (!_focusMode)
         {
-            _inspectorMotion!.SetVisible(_shell.Settings.InspectorVisible && !_compactInspector);
-            Body.ColumnDefinitions[4].Width = RightPanel.IsVisible ? new GridLength(_shell.Settings.InspectorWidth) : new GridLength(0);
+            ApplyLibraryVisibility();
+            _inspectorMotion!.SetVisible(fit.Inspector);
+            Body.ColumnDefinitions[4].Width = RightPanel.IsVisible ? new GridLength(fit.InspectorWidth) : new GridLength(0);
+            if (RightPanel.IsVisible && _inspectorRefreshPending) RefreshPanels();
         }
+        ApplyDocumentPaneSpace(fit, width, frameInset);
         UpdatePanelRestoreButtons();
         RefreshAuthoringState();
     }
 
+    private void ApplyDocumentPaneSpace(ResponsivePaneFit fit, double width, double frameInset)
+    {
+        var mode = _shell.ViewMode;
+        var hasTab = _shown is not null;
+        var split = hasTab && mode == Tern.App.Settings.ViewMode.Split && fit.Reading;
+        var reference = hasTab && fit.Reference;
+        var returnFocus = ReferencePane.IsVisible && !reference && ReferencePane.IsKeyboardFocusWithin
+            || PreviewHost.IsVisible && mode == Tern.App.Settings.ViewMode.Split && !split && PreviewHost.IsKeyboardFocusWithin;
+        ReferencePane.IsVisible = ReferenceSplitter.IsVisible = reference;
+        EditorHost.IsVisible = hasTab && mode != Tern.App.Settings.ViewMode.Reading;
+        PreviewHost.IsVisible = hasTab && mode != Tern.App.Settings.ViewMode.Source && (mode != Tern.App.Settings.ViewMode.Split || split);
+        ContentSplitter.IsVisible = split;
+        SyncScrollingCheck.IsEnabled = split;
+
+        var available = Math.Max(1, width - (fit.Library ? fit.LibraryWidth : 0)
+            - (fit.Inspector ? fit.InspectorWidth : 0) - frameInset - 2 - (reference ? 4 : 0));
+        var minimumReferenceShare = Math.Min(1, fit.MinimumDocumentWidth / available);
+        var maximumReferenceShare = Math.Max(minimumReferenceShare,
+            1 - (fit.MinimumDocumentWidth * (split ? 2 : 1) + (split ? 1 : 0)) / available);
+        var referenceShare = reference ? Math.Clamp(_referenceShare, minimumReferenceShare, maximumReferenceShare) : 0;
+        DocumentPanes.ColumnDefinitions[0].Width = new GridLength(reference ? 1 - referenceShare : 1, GridUnitType.Star);
+        DocumentPanes.ColumnDefinitions[1].Width = new GridLength(reference ? 4 : 0);
+        DocumentPanes.ColumnDefinitions[2].Width = reference ? new GridLength(referenceShare, GridUnitType.Star) : new GridLength(0);
+        var contentWidth = Math.Max(1, available * (1 - referenceShare) - (split ? 1 : 0));
+        var minimumShare = Math.Min(.5, fit.MinimumDocumentWidth / contentWidth);
+        var sourceShare = Math.Clamp(_shell.Settings.SourceShare, minimumShare, 1 - minimumShare);
+        ContentGrid.ColumnDefinitions[0].Width = mode == Tern.App.Settings.ViewMode.Reading ? new GridLength(0)
+            : new GridLength(split ? sourceShare : 1, GridUnitType.Star);
+        ContentGrid.ColumnDefinitions[1].Width = new GridLength(split ? 1 : 0);
+        ContentGrid.ColumnDefinitions[2].Width = mode == Tern.App.Settings.ViewMode.Source || _previewSpaceSuppressed
+            ? new GridLength(0) : new GridLength(split ? 1 - sourceShare : 1, GridUnitType.Star);
+        if (returnFocus) FocusVisibleContent();
+    }
+
     private void UpdateResponsiveStatus()
     {
-        var compact = Width < 1180 * Math.Max(1, _shell.Settings.UiScale);
+        var compact = EffectiveWidth < 1180 * ThemeMetrics.LayoutScale(_shell.Settings);
         StatusPath.IsVisible = StatusProfile.IsVisible = _shown is not null && !compact && !_shortScreen;
         StatusWords.IsVisible = _shown is not null && (Editor.SelectionLength > 0 || !compact && !_shortScreen);
         // Long recovery descriptions remain in the tooltip/details action. Keep
@@ -151,19 +170,18 @@ public partial class MainWindow
         StatusSaved.MaxWidth = compact ? 100 : double.PositiveInfinity;
     }
 
-    private void SetInspectorVisibility(bool visible)
+    private async Task SetInspectorVisibilityAsync(bool visible)
     {
         if (_focusMode) ToggleFocusMode();
         _shell.Settings.InspectorVisible = visible;
         _inspectorForcedCompact = visible;
-        _compactInspector = false;
-        _inspectorMotion!.SetVisible(visible);
-        Body.ColumnDefinitions[4].Width = visible ? new GridLength(_shell.Settings.InspectorWidth) : new GridLength(0);
-        UpdatePanelRestoreButtons();
-        _shell.SaveSettings();
+        _preferredPane = visible ? ResponsivePane.Inspector : ResponsivePane.None;
+        UpdateResponsiveLayout();
+        if (visible && !RightPanel.IsVisible) _shell.StatusMessage = "Not enough room for Inspector. Enlarge the window or hide another pane.";
+        await _shell.SaveSettingsAsync();
     }
 
-    private void ResetLayout()
+    private async Task ResetLayoutAsync()
     {
         if (_focusMode) ToggleFocusMode();
         var settings = _shell.Settings;
@@ -173,20 +191,25 @@ public partial class MainWindow
         settings.SourceShare = .5;
         _inspectorForcedCompact = false;
         _libraryForcedOpen = false;
+        _preferredPane = ResponsivePane.None;
         ContentGrid.ColumnDefinitions[0].Width = ContentGrid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
         ApplySettings();
         ApplyViewMode();
-        _shell.SaveSettings();
-        _shell.StatusMessage = "Layout reset. Fonts, shortcuts, connections and documents were kept.";
+        if (await _shell.SaveSettingsAsync())
+            _shell.StatusMessage = "Layout reset. Fonts, shortcuts, connections and documents were kept.";
     }
 
-    private void OnLayoutResizeCompleted(object? sender, RoutedEventArgs e)
+    private async void OnLayoutResizeCompleted(object? sender, RoutedEventArgs e)
     {
         if (_focusMode) return;
-        if (Sidebar.IsVisible) _shell.Settings.SidebarWidth = Sidebar.Bounds.Width;
-        if (RightPanel.IsVisible) _shell.Settings.InspectorWidth = RightPanel.Bounds.Width;
-        if (_shell.ViewMode == Tern.App.Settings.ViewMode.Split && EditorHost.Bounds.Width + PreviewHost.Bounds.Width > 0)
+        if (ReferenceEquals(sender, ContentSplitter) && _shell.ViewMode == Tern.App.Settings.ViewMode.Split
+            && PreviewHost.IsVisible && EditorHost.Bounds.Width + PreviewHost.Bounds.Width > 0)
             _shell.Settings.SourceShare = EditorHost.Bounds.Width / (EditorHost.Bounds.Width + PreviewHost.Bounds.Width);
-        _shell.SaveSettings();
+        else if (sender is GridSplitter splitter && Grid.GetColumn(splitter) == 1 && Sidebar.IsVisible)
+            _shell.Settings.SidebarWidth = Sidebar.Bounds.Width;
+        else if (sender is GridSplitter rightSplitter && Grid.GetColumn(rightSplitter) == 3 && RightPanel.IsVisible)
+            _shell.Settings.InspectorWidth = RightPanel.Bounds.Width;
+        UpdateResponsiveLayout();
+        await _shell.SaveSettingsAsync();
     }
 }

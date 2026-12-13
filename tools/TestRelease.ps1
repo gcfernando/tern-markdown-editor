@@ -54,6 +54,7 @@ $process = [Diagnostics.Process]::new()
 $process.StartInfo = $start
 $finished = $false
 $started = $false
+$transientStartupReads = [Collections.Generic.List[string]]::new()
 try {
     if (-not $process.Start()) { throw 'Could not start the extracted Tern.exe.' }
     $started = $true
@@ -64,8 +65,16 @@ try {
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($process.HasExited) { throw "Extracted application exited early: $($process.ExitCode)" }
         if (Test-Path -LiteralPath $trace) {
-            $startup = [IO.File]::ReadAllText($trace) | ConvertFrom-Json
-            if ('startup-complete-dispatch' -in @($startup.phases.phase)) { $finished = $true; break }
+            $startup = $null
+            try {
+                $startup = [IO.File]::ReadAllText($trace) | ConvertFrom-Json
+            } catch [IO.FileNotFoundException] {
+                $transientStartupReads.Add($_.Exception.Message)
+            } catch [IO.IOException] {
+                if (($_.Exception.HResult -band 0xffff) -notin 32,33) { throw }
+                $transientStartupReads.Add($_.Exception.Message)
+            }
+            if ($null -ne $startup -and 'startup-complete-dispatch' -in @($startup.phases.phase)) { $finished = $true; break }
         }
         Start-Sleep -Milliseconds 200
     }
@@ -81,11 +90,15 @@ try {
     [IO.File]::WriteAllText((Join-Path $evidence 'stderr.log'), $stderr.GetAwaiter().GetResult())
     $result = [ordered]@{ schemaVersion=1; executable=$application; executableSha256=(Get-FileHash -LiteralPath $application -Algorithm SHA256).Hash.ToLowerInvariant(); archiveSha256=$hash; version=$manifest.version; selfContained=$manifest.selfContained;
         sourceCommit=$manifest.sourceCommit; status='passed'; startupCompleted=$true; nativeWindowTitle=$caption; fixturePath=$note;
-        fixtureUnchanged=$true; normalExit=$true; scope='Extracted native startup, isolated state, unchanged local Markdown fixture and normal close. No manual printing, accessibility, or network-isolation acceptance claim.' }
+        fixtureUnchanged=$true; normalExit=$true; transientStartupReads=$transientStartupReads;
+        scope='Extracted native startup, isolated state, unchanged local Markdown fixture and normal close. No manual printing, accessibility, or network-isolation acceptance claim.' }
     [IO.File]::WriteAllText((Join-Path $evidence 'result.json'), ($result | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
     Write-Output 'PASS: extracted self-contained Tern startup and normal close.'
 } finally {
-    if ($started -and -not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+    if ($started -and -not $process.HasExited) {
+        Stop-Process -Id $process.Id -ErrorAction Stop
+        if (-not $process.WaitForExit(10000)) { throw "Task-owned process $($process.Id) did not exit after termination." }
+    }
     if ($started) {
         [IO.File]::WriteAllText((Join-Path $evidence 'stdout.log'), $stdout.GetAwaiter().GetResult())
         [IO.File]::WriteAllText((Join-Path $evidence 'stderr.log'), $stderr.GetAwaiter().GetResult())

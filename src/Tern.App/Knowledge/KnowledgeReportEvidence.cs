@@ -1,3 +1,4 @@
+using Tern.App.AI;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,6 +12,8 @@ namespace Tern.App.Knowledge;
 
 public static partial class KnowledgeReportBuilder
 {
+    private static readonly string[] FindingKinds = ["Fact", "Calculation", "Target", "Interpretation", "Recommendation"];
+
     private static readonly JsonSerializerOptions ReportJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>
@@ -22,20 +25,20 @@ public static partial class KnowledgeReportBuilder
     {
         ArgumentNullException.ThrowIfNull(report);
         if (report.Findings is null || report.Findings.Count == 0 || report.Findings.Any(f => f is null || string.IsNullOrWhiteSpace(f.Detail)))
-            throw new InvalidOperationException("AI did not provide detailed findings. Prepare the report again before sharing it.");
+            throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aiDidNotProvideDetailedFindingsPrepareTheReportAgain"));
         if (report.Evidence is null || report.Evidence.Count == 0 || report.Evidence.Any(e => e is null || !e.QuoteVerified || string.IsNullOrWhiteSpace(e.Quote)
             || e.Id < 1 || e.SourceId < 1 || e.Line is not > 0 || string.IsNullOrWhiteSpace(e.RelativePath)
             || string.IsNullOrWhiteSpace(e.SourceDigest) || e.SourceDigest.Length != 64 || e.SourceDigest.Any(c => !Uri.IsHexDigit(c)))
             || report.Evidence.Select(e => e.Id).Distinct().Count() != report.Evidence.Count)
-            throw new InvalidOperationException("AI did not provide verified supporting passages. Prepare the report again before sharing it.");
+            throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aiDidNotProvideVerifiedSupportingPassagesPrepareTheReport"));
         var verified = report.Evidence.Select(e => e.Id).ToHashSet();
         foreach (var finding in report.Findings)
         {
             if (finding.Kind is not ("Fact" or "Calculation" or "Target" or "Interpretation" or "Recommendation"))
-                throw new InvalidOperationException("Choose whether each detailed finding is a fact, calculation, target, interpretation or recommendation, then check the report again.");
+                throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.chooseWhetherEachDetailedFindingIsAFactCalculationTarget"));
             var references = finding.EvidenceIds ?? [];
             if (references.Any(id => !verified.Contains(id)))
-                throw new InvalidOperationException("A detailed finding refers to evidence that was not verified. Prepare the report again before sharing it.");
+                throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aDetailedFindingRefersToEvidenceThatWasNotVerified"));
             if (references.Count == 0)
             {
                 // An ungrounded interpretation is a visibly unresolved question, never an
@@ -46,10 +49,10 @@ public static partial class KnowledgeReportBuilder
                     && report.Missing?.Any(m => m is not null && string.Equals(m.Item, finding.Title, StringComparison.OrdinalIgnoreCase)
                         && !string.IsNullOrWhiteSpace(m.WhyItMatters) && !string.IsNullOrWhiteSpace(m.WhoCanConfirm)) == true;
                 if (!missingBasis)
-                    throw new InvalidOperationException("A detailed finding has no verified supporting passage. Prepare the report again, or explicitly record the missing evidence for an interpretation.");
+                    throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aDetailedFindingHasNoVerifiedSupportingPassagePrepareThe"));
             }
             if (finding.Kind == "Calculation" && string.IsNullOrWhiteSpace(finding.Derivation))
-                throw new InvalidOperationException("A calculation is missing its inputs or method. Add them and check the report again.");
+                throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aCalculationIsMissingItsInputsOrMethodAddThem"));
         }
     }
 
@@ -74,7 +77,7 @@ public static partial class KnowledgeReportBuilder
             }
             if (evidence.Quote.Length == 0 || !supplied.TryGetValue(evidence.SourceId, out var note)
                 || !string.Equals(evidence.SourceDigest, digests[evidence.SourceId], StringComparison.Ordinal))
-                throw new InvalidOperationException("The report's source notes changed. Read them again before sharing this report.");
+                throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.theReportSSourceNotesChangedReadThemAgainBefore"));
             var match = LocateQuote(note.Text, evidence.Quote, evidence.Line);
             if (match.Start < 0 || note.Text.Substring(match.Start, match.Length) != evidence.Quote) throw ReportFailure();
             var analysis = MarkdownAnalyzer.Analyze(note.Text, MarkdownProfile.Extended);
@@ -97,10 +100,10 @@ public static partial class KnowledgeReportBuilder
         {
             if (!item.TryGetProperty("sourceId", out var number) || !KnowledgeConversation.SourceNumber(number, out var sourceId)
                 || !supplied.TryGetValue(sourceId, out var note))
-                throw new InvalidOperationException("The report refers to a note that was not supplied. Please try again.");
+                throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.theReportRefersToANoteThatWasNotSupplied"));
             var id = item.TryGetProperty("id", out var evidenceNumber) && KnowledgeConversation.SourceNumber(evidenceNumber, out var explicitId) ? explicitId : next + 1;
             next = Math.Max(next, id);
-            if (id < 1 || !ids.Add(id)) throw new InvalidOperationException("The report contains repeated or invalid evidence references. Please try again.");
+            if (id < 1 || !ids.Add(id)) throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.theReportContainsRepeatedOrInvalidEvidenceReferencesPleaseTry"));
             var fact = Text(item, "fact");
             var quote = Raw(item, "quote");
             var hasStart = item.TryGetProperty("quoteStart", out var startValue);
@@ -136,7 +139,7 @@ public static partial class KnowledgeReportBuilder
                 throw ReportFailure();
             if (match.Start < 0)
             {
-                var error = new InvalidOperationException("A quotation in the report does not match the supplied note. Please try again.");
+                var error = new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aQuotationInTheReportDoesNotMatchTheSupplied"));
                 // Preserve the strict exception and comparison. Only an actual
                 // missing literal (not a wrong locator) permits one source-based repair.
                 var original = note.Text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
@@ -157,7 +160,7 @@ public static partial class KnowledgeReportBuilder
 
     internal static string ResolveEvidenceAnchors(string original, string start, string end)
     {
-        const string missing = "The report's quotation anchors do not identify one exact source passage. Please try again.";
+        var missing = AIConfig.Message("err.knowledgeReportEvidenceMissing");
         if (string.IsNullOrWhiteSpace(start) || string.IsNullOrWhiteSpace(end) || BrokenUnicode(start) || BrokenUnicode(end))
             throw new InvalidOperationException(missing);
         var first = original.IndexOf(start, StringComparison.Ordinal);
@@ -192,7 +195,7 @@ public static partial class KnowledgeReportBuilder
         return Items(root, "findings", item =>
         {
             var detail = Text(item, "detail");
-            if (detail.Length == 0) throw new InvalidOperationException("A detailed finding was empty. Please try the report again.");
+            if (detail.Length == 0) throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aDetailedFindingWasEmptyPleaseTryTheReportAgain"));
             var references = new List<int>();
             if (item.TryGetProperty("evidenceIds", out var ids) && ids.ValueKind != JsonValueKind.Null)
             {
@@ -200,12 +203,12 @@ public static partial class KnowledgeReportBuilder
                 foreach (var value in ids.EnumerateArray())
                 {
                     if (!KnowledgeConversation.SourceNumber(value, out var id) || !evidenceIds.Contains(id))
-                        throw new InvalidOperationException("A finding refers to evidence that was not supplied. Please try again.");
+                        throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aFindingRefersToEvidenceThatWasNotSuppliedPlease"));
                     if (!references.Contains(id)) references.Add(id);
                 }
             }
             var kind = Text(item, "kind");
-            kind = new[] { "Fact", "Calculation", "Target", "Interpretation", "Recommendation" }
+            kind = FindingKinds
                 .FirstOrDefault(value => value.Equals(kind, StringComparison.OrdinalIgnoreCase)) ?? "Finding";
             return new ReportFinding(Text(item, "title"), kind, detail)
             {
@@ -232,7 +235,7 @@ public static partial class KnowledgeReportBuilder
             if (offset < 0) return (-1, 0);
         }
         else if (normalized.IndexOf(sought, offset + 1, StringComparison.Ordinal) >= 0)
-            throw new InvalidOperationException("A quotation appears more than once in its note. Include its exact source line and try again.");
+            throw new InvalidOperationException(AIConfig.Message("err.knowledgeReportEvidence.aQuotationAppearsMoreThanOnceInItsNoteInclude"));
         int OriginalOffset(int at)
         {
             var canonical = 0;

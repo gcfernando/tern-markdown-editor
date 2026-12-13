@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using AIConfig = Tern.App.AI.AIConfig;
 
 namespace Tern.Desktop.Services;
 
@@ -18,8 +19,8 @@ public sealed partial class WindowsAICredentialStore : IAICredentialStore
     private const int NotFound = 1168;
     private static string Target(string id)
     {
-        if (!Guid.TryParseExact(id, "N", out _)) throw new ArgumentException("Invalid connection identity.", nameof(id));
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Saved AI credentials require Windows Credential Manager.");
+        if (!Guid.TryParseExact(id, "N", out _)) throw new ArgumentException(AIConfig.Message("err.aICredentialStore.invalidConnectionIdentity"), nameof(id));
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException(AIConfig.Message("err.credentialPlatform"));
         return "Tern.AI/" + id;
     }
 
@@ -27,7 +28,7 @@ public sealed partial class WindowsAICredentialStore : IAICredentialStore
     {
         var target = Target(profileId);
         var bytes = Encoding.Unicode.GetBytes(secret);
-        if (bytes.Length > 2560) throw new ArgumentException("The credential exceeds the Windows storage limit.", nameof(secret));
+        if (bytes.Length > AIConfig.Limit("credentialStoreBytes")) throw new ArgumentException(AIConfig.Message("err.credentialTooLarge"), nameof(secret));
         var targetPointer = Marshal.StringToCoTaskMemUni(target);
         var userPointer = Marshal.StringToCoTaskMemUni("Tern AI connection");
         var blob = Marshal.AllocCoTaskMem(bytes.Length);
@@ -38,7 +39,7 @@ public sealed partial class WindowsAICredentialStore : IAICredentialStore
             var credential = new Credential { Type = Generic, TargetName = targetPointer, BlobSize = (uint)bytes.Length,
                 Blob = blob, Persist = 2, UserName = userPointer };
             Marshal.StructureToPtr(credential, structure, false);
-            if (!CredWrite(structure, 0)) throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not securely save the AI credential.");
+            if (!CredWrite(structure, 0)) throw new Win32Exception(Marshal.GetLastPInvokeError(), AIConfig.Message("err.credentialSave"));
         }
         finally
         {
@@ -56,12 +57,12 @@ public sealed partial class WindowsAICredentialStore : IAICredentialStore
         {
             var error = Marshal.GetLastPInvokeError();
             if (error == NotFound) return null;
-            throw new Win32Exception(error, "Could not read the saved AI credential.");
+            throw new Win32Exception(error, AIConfig.Message("err.credentialRead"));
         }
         try
         {
             var credential = Marshal.PtrToStructure<Credential>(pointer);
-            if (credential.BlobSize > 2560 || credential.BlobSize % 2 != 0) throw new InvalidOperationException("The saved AI credential is invalid.");
+            if (credential.BlobSize > AIConfig.Limit("credentialStoreBytes") || credential.BlobSize % 2 != 0) throw new InvalidOperationException(AIConfig.Message("err.savedCredentialInvalid"));
             return Marshal.PtrToStringUni(credential.Blob, (int)credential.BlobSize / 2);
         }
         finally { CredFree(pointer); }
@@ -69,7 +70,7 @@ public sealed partial class WindowsAICredentialStore : IAICredentialStore
     public void Remove(string profileId)
     {
         if (!CredDelete(Target(profileId), Generic, 0) && Marshal.GetLastPInvokeError() != NotFound)
-            throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not remove the saved AI credential.");
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), AIConfig.Message("err.credentialRemove"));
     }
 
     [StructLayout(LayoutKind.Sequential)]

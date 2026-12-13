@@ -5,12 +5,13 @@ using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Tern.Desktop.Themes;
+using Tern.Desktop.Services;
 using Tern.Domain.Merging;
 using Tern.Recovery;
 
 namespace Tern.Desktop.Views;
 
-/// <summary>Shows today's disk text alongside the recovered checkpoint; restoration always creates a separate copy.</summary>
+/// <summary>Shows today's disk text alongside the recovered checkpoint before the user chooses what to restore.</summary>
 internal sealed class RecoveryReviewWindow : Window
 {
     public const int RestoreChoice = 0;
@@ -18,16 +19,18 @@ internal sealed class RecoveryReviewWindow : Window
     public const int DiscardChoice = 2;
     public const int AskLaterChoice = 3;
     public const int ReplaceOriginalChoice = 4;
-    public const int ShowHistoryChoice = 5;
 
-    public RecoveryReviewWindow(RecoveryRecord record, string diskText, bool compare = true, bool originalOpen = false, bool hasHistory = false)
+    public RecoveryReviewWindow(RecoveryRecord record, string diskText, bool compare = true, bool originalOpen = false)
     {
-        DialogParts.Setup(this, "Review recovered work — " + record.DisplayName, 1000, 680, DialogGuidance.Recovery);
+        DialogParts.Setup(this, "Review recovered work — " + record.DisplayName, 1000, 680, DialogGuidance.Recovery, sizeFamily: DialogSizeFamily.RecoveryReview);
         MinWidth = 700;
-        MinHeight = 480;
+        MinHeight = GuideParts.Scaled(480);
 
         var header = GuideParts.Body(
-            $"Checkpoint: {record.SavedAtUtc.ToLocalTime():g}\n{record.OriginalPath ?? "Untitled document"}\nRestoring opens a separate unsaved copy. Today's disk file stays unchanged.");
+            $"Checkpoint: {record.SavedAtUtc.ToLocalTime():g}\n{record.OriginalPath ?? "Untitled document"}\n"
+            + (originalOpen
+                ? "Restore as a copy opens a separate unsaved document. Replace open original changes its unsaved text. Neither choice saves over today's disk file."
+                : "Restoring opens a separate unsaved copy. Today's disk file stays unchanged."));
         var diff = new DiffView("Current disk file", "Recovered local edits");
         diff.Show(diskText, record.Text, compare ? null : diskText);
 
@@ -40,7 +43,6 @@ internal sealed class RecoveryReviewWindow : Window
         var askLater = Choice("Ask later", AskLaterChoice);
         askLater.IsCancel = true;
         var actions = new List<Button> { discard };
-        if (hasHistory) actions.Add(Choice("Show history…", ShowHistoryChoice));
         if (originalOpen) actions.Add(Choice("Replace open original…", ReplaceOriginalChoice));
         actions.Add(saveCopy);
 

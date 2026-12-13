@@ -7,10 +7,12 @@ namespace Tern.Export;
 /// <summary>Flows the complete report without discarding long rows, findings or source passages.</summary>
 internal sealed class ManagementReportLayout(PdfDocument pdf, DecisionReport report, CancellationToken token) : IDisposable
 {
+    private static readonly string[] ResourceLabels = ["staff", "effort", "labour", "labor", "resource", "hours"];
+
     private const double Left = 51, Right = 544.276, Top = 32, BodyTop = 82, Bottom = 783.89, Width = Right - Left;
     private static readonly XColor Navy = XColor.FromArgb(23, 50, 77), Ink = XColor.FromArgb(36, 54, 71), Muted = XColor.FromArgb(80, 99, 116),
         Teal = XColor.FromArgb(18, 109, 111), Pale = XColor.FromArgb(239, 249, 247), Line = XColor.FromArgb(211, 222, 228), Soft = XColor.FromArgb(246, 249, 251);
-    private readonly PdfTypography _type = new(token);
+    private readonly PdfTypography _type = new(cancellationToken: token);
     private readonly List<(string Label, string Text)> _summaryOverflow = [];
     private XGraphics? _graphics;
     private double _y;
@@ -210,7 +212,7 @@ internal sealed class ManagementReportLayout(PdfDocument pdf, DecisionReport rep
         ResourceStrip();
         SummaryText("Conditions", string.Join(" • ", report.SummaryConditions), 3);
         SummaryText("Key risks", string.Join(" • ", report.SummaryRisks), 2);
-        SummaryText("Next action", report.SummaryNextAction.Length > 0 ? report.SummaryNextAction : report.Actions.FirstOrDefault()?.Action ?? "", 2);
+        SummaryText("Next action", report.SummaryNextAction.Length > 0 ? report.SummaryNextAction : report.Actions.Count == 0 ? "" : report.Actions[0].Action, 2);
         SummaryText(report.HasDecision ? "Reasons for the recommendation" : "What the notes show", string.Join(" • ", report.Reasons), 3);
         DrawSingle(_summaryOverflow.Count > 0
             ? "Some executive context continues in the detail pages. Review it before deciding."
@@ -289,7 +291,7 @@ internal sealed class ManagementReportLayout(PdfDocument pdf, DecisionReport rep
         _y += height + 9;
     }
 
-    private IReadOnlyList<int> CoverMetricIndices()
+    private int[] CoverMetricIndices()
     {
         var all = Enumerable.Range(0, report.Metrics.Count).ToArray();
         if (all.Length <= 3) return all;
@@ -331,7 +333,7 @@ internal sealed class ManagementReportLayout(PdfDocument pdf, DecisionReport rep
         string.Concat(value.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : ' '))
             .Split(' ', StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
 
-    private static bool IsResourceLabel(string value) => new[] { "staff", "effort", "labour", "labor", "resource", "hours" }
+    private static bool IsResourceLabel(string value) => ResourceLabels
         .Any(word => value.Contains(word, StringComparison.OrdinalIgnoreCase));
 
     private void ResourceStrip()

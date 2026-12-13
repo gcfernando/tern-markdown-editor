@@ -1,3 +1,4 @@
+using Tern.App.Commands;
 using Tern.App.Shell;
 using Tern.Domain.Text;
 using Tern.Recovery;
@@ -8,6 +9,37 @@ namespace Tern.App.Tests;
 public sealed class ErrorBoundaryAndHistoryTests
 {
     private static string HistoryRoot(ShellFixture f) => Path.Combine(f.Root.File("appdata"), "state", "history");
+
+    [Theory]
+    [InlineData("Ctrl+Alt+F9", "Undo (Ctrl+Alt+F9)")]
+    [InlineData(null, "Edit → Undo")]
+    public void Replacing_contents_describes_the_effective_undo_route(string? shortcut, string expected)
+    {
+        using var f = new ShellFixture();
+        if (shortcut is null) f.Shell.Registry.ClearBinding(CommandIds.Undo);
+        else Assert.True(f.Shell.Registry.SetBinding(CommandIds.Undo, shortcut).Succeeded);
+        var tab = f.Shell.NewDocument("current");
+
+        Assert.True(f.Shell.ReplaceContents(tab, "previous", "the saved version"));
+
+        Assert.Equal("previous", tab.CurrentText);
+        Assert.Contains(expected, f.Shell.StatusMessage);
+        Assert.DoesNotContain("Ctrl+Z", f.Shell.StatusMessage);
+    }
+
+    [Fact]
+    public void Replacing_contents_with_identical_text_does_not_suggest_undoing_an_unchanged_document()
+    {
+        using var f = new ShellFixture();
+        var tab = f.Shell.NewDocument("current");
+        var revision = tab.Session.Revision;
+
+        Assert.True(f.Shell.ReplaceContents(tab, "current", "the saved version"));
+
+        Assert.Equal(revision, tab.Session.Revision);
+        Assert.Contains("already", f.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Undo", f.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
 
     [Theory]
     [InlineData(13)]
@@ -68,6 +100,13 @@ public sealed class ErrorBoundaryAndHistoryTests
         f.Shell.Banner.Actions[1].Invoke();
         Assert.True(requested!.Copy);
         Assert.Contains("InvalidOperationException", requested.Report);
+        Assert.Contains("Error code: 0x", requested.Report, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret detail", requested.Report, StringComparison.Ordinal);
+        var combined = new AggregateException(new IOException("private path"), new ArgumentException("private value"));
+        var details = ShellViewModel.BuildErrorReport("Save", combined);
+        Assert.Contains(typeof(IOException).FullName!, details, StringComparison.Ordinal);
+        Assert.Contains(typeof(ArgumentException).FullName!, details, StringComparison.Ordinal);
+        Assert.DoesNotContain("private", details, StringComparison.Ordinal);
     }
 
     [Fact]

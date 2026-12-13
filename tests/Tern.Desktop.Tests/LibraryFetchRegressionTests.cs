@@ -27,12 +27,18 @@ public sealed class LibraryFetchRegressionTests
         await f.Window.ShowNavAsync("Recent"); Pump(f);
         var list = f.Window.FindControl<ListBox>("SideList")!;
         list.SelectedItem = Assert.Single(list.Items.OfType<SideRow>(), row => row.IsOnline);
+        var failureShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failureCleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Shell.BannerChanged += (_, _) =>
+        {
+            if (f.Shell.Banner?.Severity == StatusSeverity.Error) failureShown.TrySetResult();
+            else if (f.Shell.Banner is null && failureShown.Task.IsCompleted) failureCleared.TrySetResult();
+        };
         handler.Response.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
-        for (var attempt = 0; attempt < 100 && f.Shell.Banner is null; attempt++)
-        { await Task.Delay(10, TestContext.Current.CancellationToken); Pump(f); }
+        await failureShown.Task.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
         Assert.Equal(StatusSeverity.Error, f.Shell.Banner!.Severity);
         Assert.Empty(f.Shell.Tabs);
-        var failed = Assert.Single(f.Shell.Activities.Items, item => item.Phase.StartsWith("Online file could not be opened:"));
+        var failed = Assert.Single(f.Shell.Activities.Items, item => item.Phase.StartsWith("Online file could not be opened:", StringComparison.Ordinal));
         Assert.Equal(["Retry", "Open from URL"], failed.Actions.Select(action => action.Label));
         var recovery = new PendingHandler();
         f.Window.OnlineLoaderFactory = () => new MarkdownUrlLoader(recovery,
@@ -41,8 +47,7 @@ public sealed class LibraryFetchRegressionTests
         Assert.Equal(1, recovery.Calls);
         recovery.Response.SetResult(new HttpResponseMessage(HttpStatusCode.OK)
         { Content = new StringContent("# Recovered", Encoding.UTF8, "text/markdown") });
-        for (var attempt = 0; attempt < 100 && f.Shell.Tabs.Count == 0; attempt++)
-        { await Task.Delay(10, TestContext.Current.CancellationToken); Pump(f); }
+        await failureCleared.Task.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
         Assert.Equal("# Recovered", Assert.Single(f.Shell.Tabs).CurrentText);
         Assert.Null(f.Shell.Banner);
         Assert.Empty(f.Window.OwnedWindows);
@@ -113,6 +118,8 @@ public sealed class LibraryFetchRegressionTests
         Assert.Equal(1, handler.Calls);
         Assert.Empty(f.Shell.Tabs);
         f.Window.Close(); Pump(f);
+        for (var attempt = 0; attempt < 300 && f.Window.IsVisible; attempt++)
+        { await Task.Delay(10, TestContext.Current.CancellationToken); Pump(f); }
         Assert.False(f.Window.IsVisible);
         Assert.True(handler.RequestToken.IsCancellationRequested);
         handler.Response.TrySetResult(new HttpResponseMessage(HttpStatusCode.OK)

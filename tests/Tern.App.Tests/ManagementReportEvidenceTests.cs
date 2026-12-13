@@ -6,6 +6,9 @@ namespace Tern.App.Tests;
 
 public sealed class ManagementReportEvidenceTests
 {
+    private static readonly string[] FindingKeywords = ["Staff time"];
+    private static readonly int[] EvidenceIds = [1];
+
     private static readonly KnowledgeSource Source = new(1, @"C:\w", @"C:\w\Plan.md", "Plan.md", "Plan", "Wrong search heading", 200, "old excerpt", "old digest", [])
         { DocumentedDate = "1999-01-01" };
     private static readonly DateTimeOffset Date = DateTimeOffset.UnixEpoch;
@@ -13,7 +16,7 @@ public sealed class ManagementReportEvidenceTests
     {
         title = "Pilot", headline = "What is known?", recommendation = "The pilot is proposed.",
         evidence = new[] { new { id = 1, fact = "Budget and staffing", sourceId, quote, line } },
-        findings = new[] { new { title = "Effort", kind = "Fact", detail = "Staff time is separate.", keywords = new[] { "Staff time" }, evidenceIds = new[] { 1 } } },
+        findings = new[] { new { title = "Effort", kind = "Fact", detail = "Staff time is separate.", keywords = FindingKeywords, evidenceIds = EvidenceIds } },
     });
 
     [Fact]
@@ -154,7 +157,7 @@ public sealed class ManagementReportEvidenceTests
         var reply = JsonSerializer.Serialize(new
         {
             headline = "Source review", recommendation = "Read the source detail.",
-            findings = new[] { new { title = "Detail", kind = "Fact", detail, evidenceIds = new[] { 1 } } },
+            findings = new[] { new { title = "Detail", kind = "Fact", detail, evidenceIds = EvidenceIds } },
             evidence = new[] { new { id = 1, sourceId = Source.Id, fact = "Detail", quote = detail } },
         });
         var report = KnowledgeReportBuilder.Read(reply, "Q", [(Source, detail)], "", Date).Report;

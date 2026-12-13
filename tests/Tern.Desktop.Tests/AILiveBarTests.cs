@@ -10,47 +10,44 @@ namespace Tern.Desktop.Tests;
 public sealed class AILiveBarTests
 {
     [AvaloniaFact]
-    public void Saving_renaming_editing_and_deleting_connections_updates_the_bar_immediately()
+    public void Saving_renaming_and_deleting_connections_updates_the_workspace_immediately()
     {
         using var f = new DesktopFixture();
-        Assert.Equal("AI · set up", f.Window.AIEntryButton.Content);
-        Assert.DoesNotContain(f.Window.AIBar, f.Window.MainToolbarGrid.Children);
+        Assert.Null(f.Window.AIWorkspace.SelectedConnection);
         var store = new AIProfileStore(f.Shell.Paths.SettingsDirectory);
         var manager = new AIConnectionManager(store, new Vault());
         var first = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Local writing", "ollama-chat", "http://localhost:11434/api/chat", "model-one");
         var current = manager.Save(first, "", []);
-        Assert.Contains("Local writing", f.Window.AIEntryButton.Content?.ToString());
-        Assert.Equal(first.Id, Assert.IsType<WorkspaceConnection>(f.Window.AIConnectionPicker.SelectedItem).Id);
+        Assert.Null(f.Window.AIWorkspace.SelectedConnection);
+        f.Window.AIWorkspace.Select(first.Id);
+        Assert.Equal(first.Id, f.Window.AIWorkspace.SelectedConnection?.Id);
         var changed = first with { Name = "Renamed writing", Model = "model-two" };
         current = manager.Save(changed, null, current);
-        Assert.Equal("Renamed writing", Assert.IsType<WorkspaceConnection>(f.Window.AIConnectionPicker.SelectedItem).Name);
-        Assert.Contains("model-two", f.Window.AIConnectionSummary.Text, StringComparison.Ordinal);
+        Assert.Equal("Renamed writing", f.Window.AIWorkspace.SelectedConnection?.Name);
         var second = first with { Id = Guid.NewGuid().ToString("N"), Name = "Second connection" };
         current = manager.Save(second, "", current);
-        Assert.Equal(2, f.Window.AIConnectionPicker.ItemCount);
+        Assert.Equal(2, f.Window.AIWorkspace.Connections.Count);
         current = manager.Remove(first.Id, current);
-        Assert.Equal("AI · set up", f.Window.AIEntryButton.Content);
-        Assert.Null(f.Window.AIConnectionPicker.SelectedItem);
-        f.Window.AIConnectionPicker.SelectedItem = Assert.Single(f.Window.AIWorkspace.Connections);
-        Assert.Equal(second.Id, Assert.IsType<WorkspaceConnection>(f.Window.AIConnectionPicker.SelectedItem).Id);
+        f.Window.AIWorkspace.Select(Assert.Single(f.Window.AIWorkspace.Connections).Id);
+        Assert.Equal(second.Id, f.Window.AIWorkspace.SelectedConnection?.Id);
         manager.Remove(second.Id, current);
-        Assert.Equal("AI · set up", f.Window.AIEntryButton.Content);
-        Assert.Equal(0, f.Window.MainToolbarGrid.RowSpacing);
+        Assert.Null(f.Window.AIWorkspace.SelectedConnection);
     }
 
     [AvaloniaFact]
-    public async Task External_profile_file_changes_also_show_refresh_and_hide_the_bar()
+    public async Task External_profile_file_changes_refresh_the_workspace()
     {
         using var f = new DesktopFixture();
         var store = new AIProfileStore(f.Shell.Paths.SettingsDirectory);
         var profile = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "External connection", "ollama-chat", "http://localhost:11434/api/chat", "one");
         store.Save([profile]);
-        await Until(() => f.Window.AIConnectionPicker.ItemCount == 1);
+        await Until(() => f.Window.AIWorkspace.Connections.Count == 1);
+        Assert.Null(f.Window.AIWorkspace.SelectedConnection);
+        f.Window.AIWorkspace.Select(profile.Id);
         store.Save([profile with { Name = "Updated externally", Model = "two" }]);
-        await Until(() => (f.Window.AIConnectionPicker.SelectedItem as WorkspaceConnection)?.Name == "Updated externally");
-        Assert.Contains("two", f.Window.AIConnectionSummary.Text, StringComparison.Ordinal);
+        await Until(() => f.Window.AIWorkspace.SelectedConnection?.Name == "Updated externally");
         File.Delete(store.FilePath);
-        await Until(() => f.Window.AIConnectionPicker.ItemCount == 0);
+        await Until(() => f.Window.AIWorkspace.Connections.Count == 0);
     }
 
     [AvaloniaFact]

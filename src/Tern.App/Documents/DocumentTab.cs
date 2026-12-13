@@ -4,6 +4,7 @@ using Tern.Domain.Merging;
 using Tern.Domain.Text;
 using Tern.Filesystem;
 using Tern.Markdown;
+using Tern.Workspaces;
 
 namespace Tern.App.Documents;
 
@@ -38,17 +39,43 @@ public sealed record TabSaveOptions(bool EnsureFinalNewline = false, bool TrimTr
 /// </summary>
 public sealed partial class DocumentTab : ObservableObject, IDisposable
 {
+    public const int AutomaticAnalysisCharacterLimit = 4_000_000;
+
     private readonly DocumentFileService _files;
     private readonly SynchronizationContext? _context = SynchronizationContext.Current;
+    private readonly Lock _analysisGate = new();
     private CancellationTokenSource? _analysisCts;
+    private TaskCompletionSource<MarkdownAnalysis?>? _sharedAnalysisCompletion;
+    private DocumentAnalysisSnapshot? _sharedAnalysis;
     private string _mergeBase;
     private string? _lastSavedText;
     private (DiskBaseline Baseline, string Text, long Revision)? _pendingMerge;
     private long _analysisGeneration;
+    private long _scheduledTextRevision = -1;
+    private long _publishedTextRevision = -1;
+    private MarkdownProfile _scheduledProfile;
     private bool _disposed;
-    private readonly string _startingText;
+    private string? _startingText;
     private int? _startingWords;
+    private string? _knownFilePath;
+    private bool _knownIsUntitled;
+    private bool _knownIsReadOnly;
+    private bool _knownCanRename;
+    private string? _restoredDiskSha256;
     public int WordsWrittenThisSession => (Analysis?.WordCount ?? _startingWords ?? 0) - (_startingWords ?? 0);
+
+    internal bool IsRestoredTab { get; set; }
+    internal string? RestoredWorkspaceRoot { get; set; }
+    /// <summary>Keeps a restored document resident while another view displays its buffer.</summary>
+    public bool PreventAutomaticUnload { get; set; }
+    internal string? SessionDiskSha256 => Session.Baseline?.Sha256 ?? _restoredDiskSha256;
+    public bool IsContentPending => Session.IsContentPending;
+
+    [ObservableProperty]
+    private bool _isLoadingContent;
+
+    [ObservableProperty]
+    private string? _contentLoadError;
 
     public string? RecoveredFromPath { get; set; }
     public bool IsRecovered { get; set; }
@@ -59,7 +86,7 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
         get => _isExternalDraft;
         set
         {
-            if (SetProperty(ref _isExternalDraft, value)) OnPropertyChanged(nameof(CanRename));
+            if (SetProperty(ref _isExternalDraft, value)) NotifyCanRenameChanged();
         }
     }
     public string? SourceUrl { get; set; }
@@ -92,6 +119,15 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
     private MarkdownAnalysis? _analysis;
 
     [ObservableProperty]
+    private bool _isAnalysisDeferred;
+
+    [ObservableProperty]
+    private bool _isAnalysisPending;
+
+    [ObservableProperty]
+    private string? _analysisError;
+
+    [ObservableProperty]
     private MarkdownProfile _profile;
 
     [ObservableProperty]
@@ -119,16 +155,21 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
     public DocumentTab(DocumentSession session, DocumentFileService files, MarkdownProfile profile, string? readOnlyReason = null)
     {
         Session = session;
-        _startingText = session.GetSnapshot().Text;
+        _startingText = session.IsContentPending ? null : session.GetSnapshot().Text;
         _files = files;
         _profile = profile;
         _readOnlyReason = readOnlyReason;
-        _mergeBase = session.GetSnapshot().Text;
+        _mergeBase = _startingText ?? string.Empty;
         _lastSavedText = session.Baseline is not null ? _mergeBase : null;
         _displayName = session.DisplayName;
+        _knownFilePath = FilePath;
+        _knownIsUntitled = IsUntitled;
+        _knownIsReadOnly = IsReadOnly;
+        _knownCanRename = CanRename;
         session.StateChanged += OnSessionChanged;
+        if (_context is not null) session.ContentVerificationRequested += OnContentVerificationRequested;
         SyncFromSession();
-        ScheduleAnalysis(TimeSpan.Zero);
+        if (!IsContentPending) ScheduleAnalysis(TimeSpan.Zero);
     }
 
     public DocumentSession Session { get; }
@@ -145,6 +186,15 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
 
     public long AnalysisRevision { get; private set; } = -1;
 
+    /// <summary>Captures analysis for the current text and profile on the document's owning context.</summary>
+    public DocumentAnalysisSnapshot? CaptureAnalysisSnapshot(MarkdownProfile profile)
+    {
+        var snapshot = _sharedAnalysis;
+        return !_disposed && snapshot is not null
+            && snapshot.Matches(Session.Id, Session.TextRevision, Session.Buffer.Length, profile)
+                ? snapshot : null;
+    }
+
     public static async Task<DocumentTab> OpenAsync(string path, DocumentFileService files, MarkdownProfile profile, TextEncodingKind? forcedEncoding = null, CancellationToken cancellationToken = default, CreatedFileReceipt? createdFile = null)
     {
         var loaded = await files.LoadAsync(path, forcedEncoding, cancellationToken, createdFile).ConfigureAwait(true);
@@ -153,6 +203,54 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
             : null;
         var session = new DocumentSession(loaded.Path, loaded.Text, loaded.Format, loaded.Baseline, readOnly is not null);
         return new DocumentTab(session, files, profile, readOnly);
+    }
+
+    internal static DocumentTab CreatePending(string path, string? diskSha256, DocumentFileService files, MarkdownProfile profile)
+    {
+        var session = new DocumentSession(Path.GetFullPath(path), string.Empty, TextFileFormat.NewFileDefault, null,
+            isContentPending: true);
+        return new DocumentTab(session, files, profile)
+        {
+            IsRestoredTab = true,
+            _restoredDiskSha256 = diskSha256,
+        };
+    }
+
+    internal void MaterializePending(LoadedFile loaded)
+    {
+        if (!IsContentPending) throw new InvalidOperationException("The restored document is already loaded.");
+        _startingText = loaded.Text;
+        _startingWords = null;
+        RecordDiskText(loaded.Text);
+        ReadOnlyReason = loaded.ShouldOpenReadOnly ? ReadOnlyExplanation(loaded.DecodeFailure) : null;
+        ContentLoadError = null;
+        Session.MaterializePendingContent(loaded.Text, loaded.Format, loaded.Baseline, loaded.ShouldOpenReadOnly);
+        OnPropertyChanged(nameof(IsContentPending));
+    }
+
+    internal void DeferUneditedContent()
+    {
+        if (!IsRestoredTab || PreventAutomaticUnload || IsContentPending || IsDirty || Session.Revision != 0
+            || Session.Baseline is null || Conflict is not null)
+            throw new InvalidOperationException("This restored document cannot be released safely.");
+        _restoredDiskSha256 = Session.Baseline.Sha256;
+        _analysisGeneration++;
+        CancelAnalysis();
+        _sharedAnalysis = null;
+        _scheduledTextRevision = -1;
+        _publishedTextRevision = -1;
+        AnalysisRevision = -1;
+        Analysis = null;
+        IsAnalysisPending = false;
+        IsAnalysisDeferred = false;
+        AnalysisError = null;
+        _startingText = null;
+        _startingWords = null;
+        _mergeBase = string.Empty;
+        _lastSavedText = null;
+        ReadOnlyReason = null;
+        Session.DeferUneditedContent();
+        OnPropertyChanged(nameof(IsContentPending));
     }
 
     private static string ReadOnlyExplanation(DecodeFailure failure) => failure switch
@@ -199,11 +297,20 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
     public void SetProfile(MarkdownProfile profile)
     {
         Profile = profile;
-        ScheduleAnalysis(TimeSpan.Zero);
+        if (!IsContentPending) ScheduleAnalysis(TimeSpan.Zero);
+    }
+
+    /// <summary>Runs a complete analysis of the current revision, including a large note that was deferred.</summary>
+    public void RequestFullAnalysis()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (IsContentPending) throw new InvalidOperationException("Load the document before analyzing it.");
+        ScheduleAnalysis(TimeSpan.Zero, force: true);
     }
 
     public async Task<SaveOutcome> SaveAsync(TabSaveOptions? options = null, CancellationToken cancellationToken = default)
     {
+        if (IsContentPending) return new SaveFailed("The restored document has not loaded. Nothing was saved.");
         if (Session.FilePath is null)
         {
             throw new InvalidOperationException("An untitled document must be saved with a path.");
@@ -215,6 +322,7 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
     /// <summary>Writes the document to a new path and makes that path the document's file.</summary>
     public async Task<SaveOutcome> SaveAsAsync(string path, bool overwriteExisting, TabSaveOptions? options = null, CancellationToken cancellationToken = default)
     {
+        if (IsContentPending) return new SaveFailed("The restored document has not loaded. Nothing was saved.");
         var sameFile = Session.FilePath is not null && string.Equals(Path.GetFullPath(path), Path.GetFullPath(Session.FilePath), StringComparison.OrdinalIgnoreCase);
         var expected = sameFile ? Session.Baseline : overwriteExisting ? await _files.ReadBaselineAsync(path, cancellationToken).ConfigureAwait(true) : null;
         return await SaveAsCheckedAsync(path, expected, options, cancellationToken).ConfigureAwait(true);
@@ -226,26 +334,32 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
     /// <summary>Writes a copy without changing this document's identity, baseline or dirty state.</summary>
     public async Task<SaveOutcome> SaveCopyAsync(string path, bool overwriteExisting, CancellationToken cancellationToken = default)
     {
+        if (IsContentPending) return new SaveFailed("The restored document has not loaded. Nothing was copied.");
         var expected = overwriteExisting ? await _files.ReadBaselineAsync(path, cancellationToken).ConfigureAwait(true) : null;
-        return await SaveCopyCheckedAsync(path, expected, cancellationToken).ConfigureAwait(true);
+        return await SaveCopyCheckedAsync(path, expected, cancellationToken: cancellationToken).ConfigureAwait(true);
     }
 
-    internal async Task<SaveOutcome> SaveCopyCheckedAsync(string path, DiskBaseline? expected, CancellationToken cancellationToken = default,
-        OutsideAttachmentChoice outsideAttachments = OutsideAttachmentChoice.Cancel, IReadOnlySet<string>? approvedOutsideAttachments = null)
+    internal async Task<SaveOutcome> SaveCopyCheckedAsync(string path, DiskBaseline? expected,
+        OutsideAttachmentChoice outsideAttachments = OutsideAttachmentChoice.Cancel, IReadOnlySet<string>? approvedOutsideAttachments = null, CancellationToken cancellationToken = default)
     {
         if (_disposed) return new SaveFailed("The document is closed.");
+        if (IsContentPending) return new SaveFailed("The restored document has not loaded. Nothing was copied.");
         if (Session.FilePath is { } source
             && await FileIdentity.FindSameFileAsync([source], path, cancellationToken).ConfigureAwait(true) is not null)
             return new SaveFailed("Choose a separate copy filename. A copy cannot overwrite its source.");
         if (_disposed) return new SaveFailed("The document is closed.");
         var text = CurrentText;
+        var format = Session.Format;
+        var resourcesContext = CaptureResourceCopyContext(Profile);
         LastResourceSaveWarning = null;
         ResourceCopyResult resources;
-        try { resources = await CopyResourcesAsync(path, text, cancellationToken, outsideAttachments, approvedOutsideAttachments).ConfigureAwait(true); }
+        try { resources = await CopyResourcesAsync(path, text, resourcesContext, cancellationToken, outsideAttachments, approvedOutsideAttachments).ConfigureAwait(true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new SaveFailed("Attachments could not be copied: " + ex.Message, ex); }
         try
         {
-            var outcome = await _files.SaveAsync(path, resources.Text, SavedFormat(resources.Text), expected, overwriteExisting: false, cancellationToken).ConfigureAwait(true);
+            var savedFormat = await Task.Run(() => SavedFormat(resources.Text, format), cancellationToken).ConfigureAwait(true);
+            cancellationToken.ThrowIfCancellationRequested();
+            var outcome = await _files.SaveAsync(path, resources.Text, savedFormat, expected, overwriteExisting: false, cancellationToken).ConfigureAwait(true);
             if (outcome is not SaveSucceeded) RemoveCreatedResources(resources.Created);
             else LastResourceSaveWarning = ResourceSaveWarning(resources, outsideAttachments);
             return outcome;
@@ -256,6 +370,7 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
     private async Task<SaveOutcome> SaveToAsync(string path, DiskBaseline? expected, bool overwriteExisting, TabSaveOptions? options, CancellationToken ct, bool allowReadOnlyCopy = false)
     {
         if (_disposed) return new SaveFailed("The document is closed.");
+        if (IsContentPending) return new SaveFailed("The restored document has not loaded. Nothing was saved.");
         var readOnlyCopy = Session.IsReadOnly && allowReadOnlyCopy;
         if (Session.IsReadOnly && !readOnlyCopy)
         {
@@ -271,21 +386,28 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
         var snapshot = Session.GetSnapshot();
         var profile = Profile;
         var format = Session.Format;
+        var resourcesContext = CaptureResourceCopyContext(profile);
         var newline = format.NewLineText;
         var savedText = !readOnlyCopy && options is not null
-            ? await Task.Run(() => PrepareForSave(snapshot.Text, options, profile, newline), ct).ConfigureAwait(true)
+            ? await Task.Run(() => PrepareForSave(snapshot.Text, options, profile, newline, ct), ct).ConfigureAwait(true)
             : snapshot.Text;
         LastResourceSaveWarning = null;
         ResourceCopyResult resources;
         var outsideChoice = options?.OutsideAttachments ?? OutsideAttachmentChoice.Cancel;
-        try { resources = await CopyResourcesAsync(path, savedText, ct, outsideChoice, options?.ApprovedOutsideAttachments).ConfigureAwait(true); }
+        try { resources = await CopyResourcesAsync(path, savedText, resourcesContext, ct, outsideChoice, options?.ApprovedOutsideAttachments).ConfigureAwait(true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { LastSaveError = ex.Message; return new SaveFailed("Attachments could not be saved: " + ex.Message, ex); }
         savedText = resources.Text;
-        var savedFormat = readOnlyCopy ? SavedFormat(savedText, format) with { Encoding = TextEncodingKind.Utf8, HasBom = false } : SavedFormat(savedText, format);
         var savedSnapshot = new DocumentSnapshot(snapshot.Revision, savedText);
+        TextFileFormat savedFormat;
         SaveOutcome outcome;
-        try { outcome = await _files.SaveAsync(path, savedText, savedFormat, expected, overwriteExisting, ct).ConfigureAwait(true); }
+        try
+        {
+            savedFormat = await Task.Run(() => SavedFormat(savedText, format), ct).ConfigureAwait(true);
+            ct.ThrowIfCancellationRequested();
+            if (readOnlyCopy) savedFormat = savedFormat with { Encoding = TextEncodingKind.Utf8, HasBom = false };
+            outcome = await _files.SaveAsync(path, savedText, savedFormat, expected, overwriteExisting, ct).ConfigureAwait(true);
+        }
         catch { RemoveCreatedResources(resources.Created); throw; }
         if (outcome is not SaveSucceeded) RemoveCreatedResources(resources.Created);
         switch (outcome)
@@ -321,19 +443,18 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
         return outcome;
     }
 
-    private TextFileFormat SavedFormat(string text) => SavedFormat(text, Session.Format);
-
     private static TextFileFormat SavedFormat(string text, TextFileFormat format) =>
         LineEndingAnalyzer.Describe(format.Encoding, format.HasBom, text)
             with { DominantLineEnding = format.DominantLineEnding };
 
-    private static string PrepareForSave(string text, TabSaveOptions options, MarkdownProfile profile, string newline)
+    private static string PrepareForSave(string text, TabSaveOptions options, MarkdownProfile profile, string newline, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var edits = new List<TextEdit>();
         if (options.TrimTrailingWhitespace)
         {
             // Protect front matter even if the preview profile does not render it.
-            var analysis = MarkdownAnalyzer.Analyze(text, profile == MarkdownProfile.CommonMark ? MarkdownProfile.Gfm : profile);
+            var analysis = MarkdownAnalyzer.Analyze(text, profile == MarkdownProfile.CommonMark ? MarkdownProfile.Gfm : profile, cancellationToken);
             var protectedRanges = analysis.CodeBlocks.Select(block => block.Range).ToList();
             if (analysis.FrontMatter is { } frontMatter) protectedRanges.Add(frontMatter.Range);
             protectedRanges.Sort((left, right) => left.Start.CompareTo(right.Start));
@@ -345,6 +466,7 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
             edits.Add(TextEdit.Insert(text.Length, newline));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         // Trailing-space removal at the very end and the newline insertion can touch the same offset.
         return TextEdit.ApplyAll(text, WhitespaceEdits.Normalize(edits, text.Length));
     }
@@ -577,14 +699,32 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
         _disposed = true;
         _analysisGeneration++;
         Session.StateChanged -= OnSessionChanged;
-        _analysisCts?.Cancel();
-        _analysisCts?.Dispose();
+        Session.ContentVerificationRequested -= OnContentVerificationRequested;
+        _startingText = null;
+        CancelAnalysis();
+        _sharedAnalysis = null;
     }
 
     private void OnSessionChanged(object? sender, EventArgs e)
     {
         SyncFromSession();
-        ScheduleAnalysis(TimeSpan.FromMilliseconds(180));
+        if (IsContentPending) return;
+        if (Session.TextRevision != _scheduledTextRevision || Profile != _scheduledProfile)
+        {
+            ScheduleAnalysis(TimeSpan.FromMilliseconds(180));
+        }
+        else if (Analysis is not null && _publishedTextRevision == Session.TextRevision
+            && Analysis.Profile == Profile && AnalysisRevision != Session.Revision)
+        {
+            AnalysisRevision = Session.Revision;
+            AnalysisChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void OnContentVerificationRequested(object? sender, EventArgs e)
+    {
+        if (!_disposed && (Session.TextRevision != _scheduledTextRevision || Profile != _scheduledProfile))
+            ScheduleAnalysis(TimeSpan.FromMilliseconds(180));
     }
 
     private void SyncFromSession()
@@ -593,27 +733,81 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
         DisplayName = IsRecovered && !Session.HasFile ? "Recovered — " + (RecoveryName ?? "Untitled") : Session.DisplayName;
         EncodingText = Session.Format.EncodingDisplayName;
         LineEndingText = Session.Format.LineEndingDisplayName;
-        OnPropertyChanged(nameof(FilePath));
-        OnPropertyChanged(nameof(IsUntitled));
-        OnPropertyChanged(nameof(IsReadOnly));
+        if (!string.Equals(_knownFilePath, FilePath, StringComparison.Ordinal))
+        {
+            _knownFilePath = FilePath;
+            OnPropertyChanged(nameof(FilePath));
+        }
+        if (_knownIsUntitled != IsUntitled)
+        {
+            _knownIsUntitled = IsUntitled;
+            OnPropertyChanged(nameof(IsUntitled));
+        }
+        if (_knownIsReadOnly != IsReadOnly)
+        {
+            _knownIsReadOnly = IsReadOnly;
+            OnPropertyChanged(nameof(IsReadOnly));
+        }
+        NotifyCanRenameChanged();
+    }
+
+    private void NotifyCanRenameChanged()
+    {
+        if (_knownCanRename == CanRename) return;
+        _knownCanRename = CanRename;
         OnPropertyChanged(nameof(CanRename));
     }
 
-    private void ScheduleAnalysis(TimeSpan delay)
+    private void ScheduleAnalysis(TimeSpan delay, bool force = false)
     {
-        if (_disposed) return;
+        if (_disposed || IsContentPending) return;
         var generation = ++_analysisGeneration;
-        _analysisCts?.Cancel();
-        _analysisCts?.Dispose();
-        var cts = _analysisCts = new CancellationTokenSource();
-        var token = cts.Token;
-        var snapshot = Session.GetSnapshot();
+        _scheduledTextRevision = Session.TextRevision;
+        _scheduledProfile = Profile;
+        CancelAnalysis();
+        _sharedAnalysis = null;
         var profile = Profile;
-        if (snapshot.Text.Length == 0 && _startingText.Length == 0)
+        var deferred = !force && Session.Buffer.Length > AutomaticAnalysisCharacterLimit;
+        AnalysisError = null;
+        if (deferred)
         {
-            Publish(new MarkdownAnalysis { Profile = profile, Lines = new LineIndex(string.Empty) }, snapshot.Revision, generation, 0);
+            _publishedTextRevision = -1;
+            AnalysisRevision = -1;
+            Analysis = null;
+            IsAnalysisPending = false;
+            IsAnalysisDeferred = true;
+            if (!Session.NeedsContentVerification) return;
+        }
+        else
+        {
+            IsAnalysisDeferred = false;
+            IsAnalysisPending = true;
+        }
+        TaskCompletionSource<MarkdownAnalysis?>? completion = null;
+        if (!deferred)
+        {
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _sharedAnalysis = new DocumentAnalysisSnapshot(Session.Id, Session.TextRevision,
+                Session.Buffer.Length, profile, completion.Task);
+        }
+        if (Session.Buffer.Length == 0 && (_startingWords is not null || _startingText is { Length: 0 }))
+        {
+            var empty = new MarkdownAnalysis { Profile = profile, Lines = new LineIndex(string.Empty) };
+            completion?.TrySetResult(empty);
+            Publish(empty, Session.TextRevision, generation, _startingWords ?? 0);
             return;
         }
+
+        // Without an owner context, capture on the caller rather than reading a live buffer on a worker.
+        var immediate = _context is null ? CaptureAnalysisInput() : null;
+        var cts = new CancellationTokenSource();
+        lock (_analysisGate)
+        {
+            _analysisCts = cts;
+            _sharedAnalysisCompletion = completion;
+        }
+        var sharedRevision = Session.TextRevision;
+        var token = cts.Token;
         var previous = _analysisWork;
         _analysisWork = Task.Run(async () =>
         {
@@ -627,33 +821,116 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
                 // One failed analysis must not stop every later analysis of this document.
                 await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 token.ThrowIfCancellationRequested();
-                var result = MarkdownAnalyzer.Analyze(snapshot.Text, profile);
-                var startingWords = _startingWords ?? (snapshot.Text == _startingText
-                    ? result.WordCount : MarkdownAnalyzer.Analyze(_startingText, profile).WordCount);
+                var input = immediate ?? await CaptureAnalysisInputAsync(generation, token).ConfigureAwait(false);
+                if (input is null || input.TextRevision != sharedRevision || input.Profile != profile) return;
+                var sourceBytes = ((long)input.Length + (input.StartingWords is null ? input.StartingText?.Length ?? 0 : 0)) * sizeof(char);
+                using var reservation = await WorkspaceAnalysisBudget.AcquireAsync(
+                    WorkspaceAnalysisBudget.EstimatedBytes(sourceBytes), token).ConfigureAwait(false);
+                var text = input.Text();
                 token.ThrowIfCancellationRequested();
-                Publish(result, snapshot.Revision, generation, startingWords);
+                if (input.VerifyContent)
+                {
+                    var hash = ContentHasher.Hash(text);
+                    PublishContentVerification(input.TextRevision, hash);
+                    token.ThrowIfCancellationRequested();
+                }
+                if (deferred) return;
+                var result = MarkdownAnalyzer.Analyze(text, input.Profile, token);
+                var startingWords = input.StartingWords ?? (text == input.StartingText
+                    ? result.WordCount : MarkdownAnalyzer.Analyze(input.StartingText!, input.Profile, token).WordCount);
+                token.ThrowIfCancellationRequested();
+                completion?.TrySetResult(result);
+                Publish(result, input.TextRevision, generation, startingWords);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
             }
-            catch (ArgumentException) { /* Parser rejected excessively nested input. */ }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceError("Markdown analysis failed: " + ex.GetType().Name);
+                PublishAnalysisError(generation, ex);
+            }
+            finally
+            {
+                completion?.TrySetResult(null);
+                lock (_analysisGate)
+                {
+                    if (ReferenceEquals(_analysisCts, cts)) _analysisCts = null;
+                    if (ReferenceEquals(_sharedAnalysisCompletion, completion)) _sharedAnalysisCompletion = null;
+                    cts.Dispose();
+                }
+            }
         });
     }
 
     private Task _analysisWork = Task.CompletedTask;
 
-    private void Publish(MarkdownAnalysis result, long revision, long generation, int startingWords)
+    private sealed record AnalysisInput(long TextRevision, MarkdownProfile Profile, int Length, int? StartingWords, string? StartingText,
+        bool VerifyContent, Func<string> Text);
+
+    private AnalysisInput CaptureAnalysisInput() =>
+        new(Session.TextRevision, Profile, Session.Buffer.Length, _startingWords, _startingText, Session.NeedsContentVerification, Session.Buffer.CaptureTextSnapshot());
+
+    private void PublishContentVerification(long textRevision, string contentHash)
     {
         void Apply()
         {
-            if (_disposed || generation != _analysisGeneration || !Session.IsCurrent(revision))
+            if (!_disposed) Session.CompleteContentVerification(textRevision, contentHash);
+        }
+
+        if (_context is null) Apply();
+        else _context.Post(_ => Apply(), null);
+    }
+
+    private async Task<AnalysisInput?> CaptureAnalysisInputAsync(long generation, CancellationToken token)
+    {
+        var completion = new TaskCompletionSource<AnalysisInput?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = token.Register(() => completion.TrySetCanceled(token));
+        _context!.Post(_ =>
+        {
+            if (_disposed || generation != _analysisGeneration || token.IsCancellationRequested)
+            {
+                completion.TrySetResult(null);
+                return;
+            }
+
+            try { completion.TrySetResult(CaptureAnalysisInput()); }
+            catch (Exception ex) { completion.TrySetException(ex); }
+        }, null);
+        return await completion.Task.ConfigureAwait(false);
+    }
+
+    private void CancelAnalysis()
+    {
+        lock (_analysisGate)
+        {
+            _analysisCts?.Cancel();
+            _analysisCts = null;
+            _sharedAnalysisCompletion?.TrySetResult(null);
+            _sharedAnalysisCompletion = null;
+        }
+    }
+
+    private void Publish(MarkdownAnalysis result, long textRevision, long generation, int startingWords)
+    {
+        void Apply()
+        {
+            if (_disposed || generation != _analysisGeneration || Session.TextRevision != textRevision
+                || Profile != result.Profile)
             {
                 return;
             }
 
-            AnalysisRevision = revision;
-            _startingWords ??= startingWords;
+            _publishedTextRevision = textRevision;
+            AnalysisRevision = Session.Revision;
+            if (_startingWords is null)
+            {
+                _startingWords = startingWords;
+                _startingText = null;
+            }
             Analysis = result;
+            AnalysisError = null;
+            IsAnalysisPending = false;
             OnPropertyChanged(nameof(WordsWrittenThisSession));
             AnalysisChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -666,6 +943,22 @@ public sealed partial class DocumentTab : ObservableObject, IDisposable
         {
             _context.Post(_ => Apply(), null);
         }
+    }
+
+    private void PublishAnalysisError(long generation, Exception error)
+    {
+        void Apply()
+        {
+            if (_disposed || generation != _analysisGeneration) return;
+            _publishedTextRevision = -1;
+            AnalysisRevision = -1;
+            Analysis = null;
+            IsAnalysisPending = false;
+            AnalysisError = $"Analysis could not finish ({error.GetType().Name}). Your source is unchanged.";
+        }
+
+        if (_context is null) Apply();
+        else _context.Post(_ => Apply(), null);
     }
 }
 

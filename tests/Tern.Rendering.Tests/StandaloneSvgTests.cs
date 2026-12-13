@@ -38,6 +38,16 @@ public sealed class StandaloneSvgTests
         Assert.Equal("#00ff00", text.Attribute("fill")!.Value);
     }
 
+    [Fact]
+    public void Canceling_svg_validation_is_not_reported_as_invalid_image_content()
+    {
+        var data = Encoding.UTF8.GetBytes("<svg><rect width='10' height='10'/></svg>");
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.Throws<OperationCanceledException>(() => SafeSvgPolicy.IsSafe(data, out _, cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() => SafeSvgPolicy.TryNormalize(data, out _, out _, cancellation.Token));
+    }
+
     [Theory]
     [InlineData("@import url(https://example.com/theme.css);")]
     [InlineData("text:hover{fill:red}")]

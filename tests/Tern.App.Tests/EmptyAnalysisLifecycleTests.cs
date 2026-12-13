@@ -43,6 +43,10 @@ public sealed class EmptyAnalysisLifecycleTests
         tab.ApplyEdits([TextEdit.Insert(0, "# Previous heading\n\n[old](old.md)\n")]);
         var clock = Stopwatch.StartNew();
         while (context.Count == 0 && clock.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(10);
+        Assert.True(context.Count > 0, "The old snapshot capture must be queued.");
+        context.DrainLatestFirst();
+        clock.Restart();
+        while (context.Count == 0 && clock.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(10);
         Assert.True(context.Count > 0, "The old nonempty result must be queued before clearing.");
         tab.ApplyEdits([TextEdit.Delete(0, tab.CurrentText.Length)]);
         context.DrainLatestFirst();

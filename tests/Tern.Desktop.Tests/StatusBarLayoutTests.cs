@@ -9,6 +9,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class StatusBarLayoutTests
 {
+    private static readonly string[] StatusControlNames = ["StatusPath", "StatusWords", "StatusProfile"];
+
     [AvaloniaTheory]
     [InlineData(1)]
     [InlineData(1.5)]
@@ -30,7 +32,7 @@ public sealed class StatusBarLayoutTests
             var control = fixture.Window.FindControl<Control>(name)!;
             if (!control.IsEffectivelyVisible)
             {
-                Assert.Contains(name, new[] { "StatusPath", "StatusWords", "StatusProfile" });
+                Assert.Contains(name, StatusControlNames);
                 Assert.Contains(fixture.Window.GetVisualDescendants().OfType<Button>(), button => Avalonia.Automation.AutomationProperties.GetName(button) == "Document save and recovery details" && button.IsEffectivelyVisible);
                 continue;
             }

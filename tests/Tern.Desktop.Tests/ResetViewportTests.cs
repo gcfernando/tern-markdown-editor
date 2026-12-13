@@ -31,7 +31,8 @@ public sealed class ResetViewportTests
                 s => s.Content is StackPanel);
             Assert.True(scroll.Bounds.Height >= 100, $"Choice viewport is only {scroll.Bounds.Height:F1} DIP at {scale:P0}");
             var choices = scroll.GetVisualDescendants().OfType<CheckBox>().ToArray();
-            Assert.Equal(5, choices.Length);
+            Assert.Equal(6, choices.Length);
+            Assert.Contains(choices, choice => AutomationProperties.GetName(choice) == "Remembered window sizes");
             Assert.Contains(choices, choice => AutomationProperties.GetName(choice) == "Cached online documents and assets");
             var first = choices[0].TranslatePoint(default, scroll)!.Value;
             Assert.InRange(first.Y, 0, scroll.Bounds.Height - 1);

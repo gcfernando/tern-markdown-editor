@@ -2,11 +2,15 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
+using System.ComponentModel;
+using Tern.App.Documents;
 using Tern.App.Editing;
 using Tern.App.Shell;
 using Tern.Desktop.Services;
+using Tern.Domain.Documents;
 using Tern.Domain.Text;
 using Tern.Markdown;
+using Tern.Workspaces;
 
 namespace Tern.Desktop.Views;
 
@@ -20,8 +24,11 @@ public partial class MainWindow
     {
         var tab = _renderedPreviewTab;
         var revision = _renderedPreviewRevision;
-        bool Current() => !_windowClosed && tab is not null && _shell.Tabs.Contains(tab) && ReferenceEquals(tab, _shown)
-            && tab.Session.IsCurrent(revision) && ReferenceEquals(request.Document, Preview.Document);
+        var profile = _renderedPreviewProfile;
+        var sourcePath = tab?.FilePath;
+        bool SameSource() => !_windowClosed && tab is not null && _shell.Tabs.Contains(tab) && ReferenceEquals(tab, _shown)
+            && tab.Session.IsCurrent(revision) && tab.Profile == profile && tab.FilePath == sourcePath;
+        bool Current() => SameSource() && ReferenceEquals(request.Document, Preview.Document);
         if (_repairingImage || !Current()) { _shell.StatusMessage = "The image preview changed. Wait for Reading to update, then try again."; return; }
         if (request.Action == Tern.PreviewView.ImageAction.Retry)
         {
@@ -41,7 +48,10 @@ public partial class MainWindow
         try
         {
             operation.Report("Finding the exact image reference in the current Markdown");
-            var analysis = tab.Analysis ?? Tern.Markdown.MarkdownAnalyzer.Analyze(tab.CurrentText, tab.Profile);
+            var snapshot = tab.Session.GetSnapshot();
+            // A preview rebuilt for the same revision (for example when the shared analysis publishes) must not discard the request.
+            var analysis = await AnalyzeCurrentPreviewAsync(tab, snapshot, profile, SameSource);
+            if (analysis is null || !SameSource()) { if (!_windowClosed) _shell.StatusMessage = "The note changed while preparing the image. Your text was kept."; return; }
             var matches = analysis.Links.Where(link => link.Kind == LinkKind.Image && link.Line == request.Line && link.Label == request.Alt).ToArray();
             if (matches.Length != 1) { GoToLine(request.Line, 0); _shell.StatusMessage = "Choose the exact image destination in Source to repair this reference."; return; }
             var link = matches[0];
@@ -55,7 +65,7 @@ public partial class MainWindow
             operation.WaitForUser("Choose the replacement image; document unchanged");
             var files = await (ImageFilePicker?.Invoke(options) ?? StorageProvider.OpenFilePickerAsync(options));
             if (files.Count == 0 || files[0].TryGetLocalPath() is not { } path) return;
-            if (!Current() || tab.IsReadOnly) { _shell.StatusMessage = "The note changed while locating the image. Your text was kept."; return; }
+            if (!SameSource() || tab.IsReadOnly) { _shell.StatusMessage = "The note changed while locating the image. Your text was kept."; return; }
             await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
             operation.Report("Reading and validating the replacement image");
             if (input.Length > ImageAttachmentImporter.MaxBytes) throw new IOException("Images must be at most 16 MiB.");
@@ -64,7 +74,7 @@ public partial class MainWindow
             while ((count = await input.ReadAsync(chunk)) > 0)
             { if (bytes.Length + count > ImageAttachmentImporter.MaxBytes) throw new IOException("Images must be at most 16 MiB."); bytes.Write(chunk, 0, count); operation.Report("Reading the replacement image", bytes.Length, input.Length, "bytes"); }
             ImageAttachmentImporter.ValidateImage(bytes.ToArray(), Path.GetFileName(path));
-            if (!Current() || tab.IsReadOnly) { _shell.StatusMessage = "The note changed while reading the image. Your text was kept."; return; }
+            if (!SameSource() || tab.IsReadOnly) { _shell.StatusMessage = "The note changed while reading the image. Your text was kept."; return; }
             var selected = Tern.Filesystem.FileIdentity.ResolvePhysicalPath(path);
             if (InsertLinkWindow.RelativeDestination(tab.FilePath!, selected) is not { } destination)
             { _shell.SetStatus("This image is on a different drive, so the link would not work. Copy it to the same drive as this note. Your text was kept.", Tern.App.Shell.StatusSeverity.Warning); return; }
@@ -81,6 +91,58 @@ public partial class MainWindow
         finally { operation.Cancel(); _repairingImage = false; }
     }
 
+    private async Task<MarkdownAnalysis?> AnalyzeCurrentPreviewAsync(
+        DocumentTab tab, DocumentSnapshot snapshot, MarkdownProfile profile, Func<bool> current)
+    {
+        if (!current()) return null;
+        if (tab.AnalysisRevision == snapshot.Revision && tab.Analysis is { } cached && cached.Profile == profile)
+            return cached;
+        if (tab.CaptureAnalysisSnapshot(profile)?.TryGetCompleted(profile, snapshot.Text.Length) is { } reused)
+            return current() ? reused : null;
+
+        using var cancellation = new CancellationTokenSource();
+        void CancelIfStale()
+        {
+            if (!current()) cancellation.Cancel();
+        }
+        EventHandler stateChanged = (_, _) => CancelIfStale();
+        PropertyChangedEventHandler propertyChanged = (_, _) => CancelIfStale();
+        EventHandler closed = (_, _) => cancellation.Cancel();
+        tab.Session.StateChanged += stateChanged;
+        tab.PropertyChanged += propertyChanged;
+        _shell.PropertyChanged += propertyChanged;
+        Closed += closed;
+        try
+        {
+            if (tab.Session.IsCurrent(snapshot.Revision) && tab.CaptureAnalysisSnapshot(profile) is { } shared)
+            {
+                try
+                {
+                    if (await shared.GetAsync(profile, snapshot.Text.Length, cancellation.Token) is { } inFlight)
+                        return current() ? inFlight : null;
+                }
+                catch (Exception ex) when (!cancellation.IsCancellationRequested
+                    && ex is OperationCanceledException or ArgumentException or InvalidOperationException) { }
+            }
+            using var reservation = await WorkspaceAnalysisBudget.AcquireAsync(
+                WorkspaceAnalysisBudget.EstimatedBytes((long)snapshot.Text.Length * sizeof(char)), cancellation.Token);
+            if (!current()) return null;
+            var analysis = await Task.Run(() => MarkdownAnalyzer.Analyze(snapshot.Text, profile, cancellation.Token), cancellation.Token);
+            return current() ? analysis : null;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            tab.Session.StateChanged -= stateChanged;
+            tab.PropertyChanged -= propertyChanged;
+            _shell.PropertyChanged -= propertyChanged;
+            Closed -= closed;
+        }
+    }
+
     internal Func<FilePickerOpenOptions, Task<IReadOnlyList<IStorageFile>>>? ImageFilePicker { get; set; }
     internal Func<FilePickerSaveOptions, Task<IStorageFile?>>? ImageAttachmentPicker { get; set; }
     internal Func<string, Task<ImageImportChoice>>? ImageImportChoicePicker { get; set; }
@@ -91,13 +153,14 @@ public partial class MainWindow
         if (!await EnsureImageDocumentAsync()) return;
         var targetTab = _shown!;
         var targetRevision = targetTab.Session.Revision;
+        var targetPath = targetTab.FilePath;
         try
         {
             IStorageItem[]? copiedFiles = null;
             try { if (Clipboard is not null) copiedFiles = await Clipboard.TryGetFilesAsync(); }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or NotSupportedException or System.Runtime.InteropServices.ExternalException)
             { _shell.StatusMessage = "The clipboard could not be read. Choose the image file instead."; }
-            if (!ReferenceEquals(targetTab, _shown) || !targetTab.Session.IsCurrent(targetRevision))
+            if (!ReferenceEquals(targetTab, _shown) || !targetTab.Session.IsCurrent(targetRevision) || targetTab.FilePath != targetPath)
             { _shell.StatusMessage = "The document changed while reading the clipboard. Insert the image again in the intended document."; return; }
             if (copiedFiles is { Length: > 0 })
             {
@@ -106,7 +169,7 @@ public partial class MainWindow
                 {
                     foreach (var copiedPath in paths)
                     {
-                        if (!ReferenceEquals(targetTab, _shown))
+                        if (!ReferenceEquals(targetTab, _shown) || targetTab.FilePath != targetPath || targetTab.IsReadOnly)
                         { _shell.SetStatus("The active document changed. Insert the remaining images again.", Tern.App.Shell.StatusSeverity.Warning); break; }
                         if (!await ImportImageFileAsync(copiedPath!)) break;
                     }
@@ -126,7 +189,7 @@ public partial class MainWindow
                 FileTypeFilter = [new FilePickerFileType("Raster images") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp"] }],
             };
             var files = await (ImageFilePicker?.Invoke(options) ?? StorageProvider.OpenFilePickerAsync(options));
-            if (!ReferenceEquals(targetTab, _shown) || !targetTab.Session.IsCurrent(targetRevision))
+            if (!ReferenceEquals(targetTab, _shown) || !targetTab.Session.IsCurrent(targetRevision) || targetTab.FilePath != targetPath)
             { _shell.StatusMessage = "The document changed while choosing the image. Insert it again in the intended document."; return; }
             if (files.Count > 0 && files[0].TryGetLocalPath() is { } path) await ImportImageFileAsync(path);
             else _shell.StatusMessage = "Image selection cancelled. Your document was kept.";
@@ -146,6 +209,7 @@ public partial class MainWindow
         _shell.StatusMessage = "Reading image…";
         var tab = _shown!;
         var revision = tab.Session.Revision;
+        var sourcePath = tab.FilePath;
         var offset = Editor.CaretOffset;
         try
         {
@@ -160,12 +224,14 @@ public partial class MainWindow
                 bytes.Write(buffer, 0, count);
                 statusOperation.Report("Reading the selected raster image", bytes.Length, input.Length, "bytes");
             }
-            if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision))
+            if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision) || tab.FilePath != sourcePath)
             { _shell.StatusMessage = "The document changed while reading the image. Insert it again."; return false; }
             var imageBytes = bytes.ToArray();
-            ImageAttachmentImporter.ValidateImage(imageBytes, Path.GetFileName(path));
             if (ImageImportChoicePicker is null && ImageAttachmentPicker is null)
                 return await ShowImageInsertionAsync(imageBytes, Path.GetFileName(path), path, statusOperation);
+            await Task.Run(() => ImageAttachmentImporter.ValidateImage(imageBytes, Path.GetFileName(path)));
+            if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision) || tab.FilePath != sourcePath)
+            { _shell.StatusMessage = "The document changed while validating the image. Insert it again."; return false; }
             statusOperation.WaitForUser("Choose whether to link the original image or save a copy");
             var choice = ImageAttachmentImporter.IsBesideDocument(tab, path) ? ImageImportChoice.Link
                 : ImageImportChoicePicker is { } choose ? await choose(path)
@@ -178,7 +244,7 @@ public partial class MainWindow
                 _shell.StatusMessage = "Image insertion cancelled. Your document and source image were kept.";
                 return false;
             }
-            if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision))
+            if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision) || tab.FilePath != sourcePath)
             { _shell.StatusMessage = "The document changed while choosing how to add the image. Insert it again."; return false; }
             if (choice == ImageImportChoice.Link)
             {
@@ -205,6 +271,7 @@ public partial class MainWindow
         _shell.StatusMessage = "Reading clipboard image…";
         var tab = _shown!;
         var revision = tab.Session.Revision;
+        var sourcePath = tab.FilePath;
         try
         {
             if (Clipboard is null) { statusOperation.Fail("The clipboard is unavailable."); _shell.StatusMessage = "The clipboard is unavailable."; return; }
@@ -214,12 +281,12 @@ public partial class MainWindow
                 var paths = files.Select(file => file.TryGetLocalPath()).ToArray();
                 if (paths.Any(path => path is null || !IsRasterImagePath(path)))
                 { _shell.StatusMessage = "Copy a PNG, JPEG, GIF, WebP or BMP file in File Explorer, or copy image pixels, then try again."; return; }
-                if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision))
+                if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision) || tab.FilePath != sourcePath)
                 { _shell.StatusMessage = "The document changed while reading the clipboard. Paste again."; return; }
                 var inserted = 0;
                 foreach (var path in paths)
                 {
-                    if (!ReferenceEquals(tab, _shown)) break;
+                    if (!ReferenceEquals(tab, _shown) || tab.FilePath != sourcePath || tab.IsReadOnly) break;
                     statusOperation.WaitForUser("Review insertion of each selected clipboard image");
                     if (!await ImportImageFileAsync(path!)) break;
                     inserted++;
@@ -233,16 +300,18 @@ public partial class MainWindow
             if (bitmap is null)
             {
                 statusOperation.Complete(outcome: "Clipboard contains no supported image; document unchanged");
-                _shell.StatusMessage = "No image was pasted. Copy a PNG, JPEG, GIF, WebP or BMP file in File Explorer, or copy image pixels, then use Paste Image as Attachment. Paste text with Ctrl+V.";
+                _shell.StatusMessage = "No image was pasted. Copy a PNG, JPEG, GIF, WebP or BMP file in File Explorer, or copy image pixels, then use Paste Image as Attachment. " + PasteTextInstruction();
                 return;
             }
-            if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision))
+            if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision) || tab.FilePath != sourcePath)
             { _shell.StatusMessage = "The document changed while reading the clipboard. Paste again."; return; }
             if ((long)bitmap.PixelSize.Width * bitmap.PixelSize.Height > ImageAttachmentImporter.MaxPixels)
             { statusOperation.Fail("The clipboard image exceeds 16 million pixels."); _shell.StatusMessage = "The clipboard image exceeds 16 million pixels."; return; }
             using var bytes = new BoundedImageStream();
             statusOperation.Report("Encoding the actual clipboard pixels as PNG");
             await Task.Run(() => bitmap.Save(bytes, new Avalonia.Media.Imaging.PngBitmapEncoderOptions()));
+            if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision) || tab.FilePath != sourcePath || tab.IsReadOnly)
+            { _shell.StatusMessage = "The document changed while preparing the clipboard image. Paste again."; return; }
             await InsertImageBytesAsync(bytes.ToArray(), "pasted-image.png", statusOperation);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or NotSupportedException or System.Runtime.InteropServices.ExternalException)
@@ -256,7 +325,10 @@ public partial class MainWindow
         { _shell.StatusMessage = "Save a writable document before inserting an image."; return false; }
         var revision = tab.Session.Revision;
         var offset = Editor.CaretOffset;
+        var source = tab.FilePath;
         var directory = Path.GetDirectoryName(tab.FilePath)!;
+        bool Current() => !_windowClosed && _shell.Tabs.Contains(tab) && ReferenceEquals(tab, _shown)
+            && tab.Session.IsCurrent(revision) && !tab.IsReadOnly && tab.FilePath == source;
         if (ImageAttachmentPicker is null) return await ShowImageInsertionAsync(bytes, suggestedName, null, parentOperation);
         if (ImageAttachmentPicker is null && !StorageProvider.CanSave)
         {
@@ -269,11 +341,17 @@ public partial class MainWindow
         var replacementDeclined = false;
         try
         {
+            var availableName = await Task.Run(() => ImageAttachmentImporter.SuggestUniqueName(directory, suggestedName));
+            if (!Current())
+            { _shell.StatusMessage = "The document changed while preparing the image. Insert it again."; return false; }
+            var startLocation = await StorageProvider.TryGetFolderFromPathAsync(directory);
+            if (!Current())
+            { _shell.StatusMessage = "The document changed while preparing the image. Insert it again."; return false; }
             var options = new FilePickerSaveOptions
             {
                 Title = "Choose image copy folder and filename",
-                SuggestedFileName = ImageAttachmentImporter.SuggestUniqueName(directory, suggestedName),
-                SuggestedStartLocation = await StorageProvider.TryGetFolderFromPathAsync(directory),
+                SuggestedFileName = availableName,
+                SuggestedStartLocation = startLocation,
                 DefaultExtension = Path.GetExtension(suggestedName).TrimStart('.'),
                 ShowOverwritePrompt = false,
             };
@@ -281,7 +359,7 @@ public partial class MainWindow
             var selected = await (ImageAttachmentPicker?.Invoke(options) ?? StorageProvider.SaveFilePickerAsync(options));
             if (selected?.TryGetLocalPath() is not { } target)
             { _shell.StatusMessage = "Image insertion cancelled. Your document was kept."; return false; }
-            if (!ReferenceEquals(tab, _shown)) { _shell.SetStatus("The active document changed. Try inserting the image again.", Tern.App.Shell.StatusSeverity.Warning); return false; }
+            if (!Current()) { _shell.SetStatus("The document changed while choosing the attachment. Insert the image again.", Tern.App.Shell.StatusSeverity.Warning); return false; }
             operation.Report("Validating, copying and linking the image");
             await ImageAttachmentImporter.InsertAsync(tab, bytes, Path.GetDirectoryName(target)!, Path.GetFileName(target), offset, revision, allowExternalDestination: true,
                 confirmReplace: async destination =>
@@ -291,7 +369,7 @@ public partial class MainWindow
                     replacementDeclined = !approved;
                     operation.Report("Continuing the approved image insertion");
                     return approved;
-                }, recycleBin: ImageRecycleBin());
+                }, recycleBin: ImageRecycleBin(), isCurrent: Current);
             _shell.StatusMessage = "Image copied and linked. Save the document to keep the link. Undo removes the link; the attachment stays on disk.";
             ReportLinkedImagePermissionFailure();
             operation.Complete(_shell.LinkedImagePermissionError, _shell.LinkedImagePermissionError is not null,
@@ -311,11 +389,10 @@ public partial class MainWindow
         var operation = parentOperation ?? ownedOperation!;
         try
         {
-            ImageAttachmentImporter.ValidateImage(bytes, name);
             var revision = tab.Session.Revision; var offset = Editor.CaretOffset; var source = tab.FilePath;
             bool Current() => !_windowClosed && _shell.Tabs.Contains(tab) && ReferenceEquals(tab, _shown) && tab.Session.IsCurrent(revision) && !tab.IsReadOnly && tab.FilePath == source;
             operation.WaitForUser("Review the image, alternative text and copy or link destination");
-            var result = await new InsertImageWindow(bytes, name, source, original, async choice =>
+            var dialog = new InsertImageWindow(bytes, name, source, original, async choice =>
             {
                 if (!Current()) return "The document changed while choosing the image. Close this form and insert it again.";
                 using var attempt = _shell.Activities.Begin("Applying reviewed image insertion", tab.DisplayName);
@@ -350,7 +427,10 @@ public partial class MainWindow
                         : "Image insertion failed; review the error and retry or cancel");
                     throw;
                 }
-            }, operationFeedback: new LoadingState(_shell.Activities, operation.Id)).ShowDialog<ImageInsertion?>(this);
+            }, operationFeedback: new LoadingState(_shell.Activities, operation.Id));
+            ImageInsertion? result;
+            try { result = await dialog.ShowDialog<ImageInsertion?>(this); }
+            finally { dialog.Dispose(); }
             if (result is null) return false;
             _shell.StatusMessage = result.Copy ? "Image copied and linked. Undo removes the link; the attachment stays on disk." : "Original image linked. Moving the original will break the link.";
             ReportLinkedImagePermissionFailure();

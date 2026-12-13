@@ -17,15 +17,15 @@ public sealed class DesktopDialogs : IShellDialogs
     public Window? Owner { get; set; }
 
     public async Task<bool> ConfirmDeleteAsync(string path, int unsavedTabCount) =>
-        await Ask("Move file to Recycle Bin?", $"Move “{Path.GetFileName(path)}” to the Windows Recycle Bin and remove its tabs and references?\n\nFile: {path}\n\nHistory is kept for 30 days and restored if the file comes back."
-            + (unsavedTabCount > 0 ? $"\n\n{unsavedTabCount} open tab(s) have unsaved edits. Those edits will be discarded." : ""),
+        await Ask("Move file to Recycle Bin?", $"Move “{Path.GetFileName(path)}” to the Windows Recycle Bin and remove its tabs and references?\n\nFile: {path}\n\n" + RecycleMessages.HistoryNotice
+            + (unsavedTabCount > 0 ? "\n\n" + RecycleMessages.UnsavedEdits(unsavedTabCount) : ""),
             ["Move to Recycle Bin", "Cancel"], 1, 1, destructiveIndex: 0) == 0;
 
     public async Task<bool> ConfirmDeleteFolderAsync(string path, int fileCount, int openDocumentCount, int unsavedTabCount) =>
         await Ask("Move folder to Recycle Bin?",
-            $"Move the folder “{Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar))}” and everything in it ({fileCount} file(s)) to the Windows Recycle Bin?\n\nIts open tabs, recent entries and link-graph entries are removed from Tern. History is kept for 30 days and restored if the files come back."
+            $"Move the folder “{Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar))}” and everything in it ({fileCount} file(s)) to the Windows Recycle Bin?\n\nIts open tabs, recent entries and link-graph entries are removed from Tern.\n\n" + RecycleMessages.HistoryNotice
             + (openDocumentCount > 0 ? $"\n\n{openDocumentCount} open document(s) inside the folder will be closed." : "")
-            + (unsavedTabCount > 0 ? $"\n\n{unsavedTabCount} open tab(s) have unsaved edits. Those edits will be discarded." : ""),
+            + (unsavedTabCount > 0 ? "\n\n" + RecycleMessages.UnsavedEdits(unsavedTabCount) : ""),
             ["Move folder to Recycle Bin", "Cancel"], 1, 1, destructiveIndex: 0) == 0;
 
     public async Task<DuplicateOpenChoice> AskDuplicateOpenAsync(string documentName) =>

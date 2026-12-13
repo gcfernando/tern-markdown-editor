@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Media;
+using Tern.Desktop.Services;
 using Tern.Filesystem;
 using Tern.Workspaces;
 
@@ -18,7 +19,7 @@ public sealed class SaveFragmentsWindow : Window
     public SaveFragmentsWindow(IReadOnlyList<SaveFragment> fragments, Func<SaveFragment, Task<bool>> deleteAsync)
     {
         _items = new(fragments);
-        DialogParts.Setup(this, "Recovered save fragments", 1020, 640, DialogGuidance.SaveFragments);
+        DialogParts.Setup(this, "Recovered save fragments", 1020, 640, DialogGuidance.SaveFragments, sizeFamily: DialogSizeFamily.SaveFragments);
         MinWidth = 700;
         MinHeight = 450;
         var list = new ListBox
@@ -58,7 +59,7 @@ public sealed class SaveFragmentsWindow : Window
             status.Text = string.Empty;
             if (selected is null) { diff.Show(null, string.Empty, "Select a leftover file."); return; }
             var text = await ReadAsync(selected.Path);
-            if (list.SelectedItem == selected && text is not null) diff.Show(null, text, "Choose Compare to see how this file differs from the note.");
+            if (ReferenceEquals(list.SelectedItem, selected) && text is not null) diff.Show(null, text, "Choose Compare to see how this file differs from the note.");
         };
         compare.Click += async (_, _) =>
         {
@@ -92,8 +93,8 @@ public sealed class SaveFragmentsWindow : Window
         Grid.SetColumn(diff, 1);
         panes.Children.Add(diff);
         var header = GuideParts.Vertical(GuideParts.Title("Recovered save fragments"),
-            GuideParts.Body("An interrupted save can leave a hidden copy of a note next to it; these also sync to other devices. Compare, keep as a copy, or move them to the Recycle Bin."));
-        Content = GuideParts.Frame(header, panes, GuideParts.Vertical(status, GuideParts.Actions(open, close, delete, compare)));
+            GuideParts.Body("An interrupted save can leave a hidden copy of a note next to it; these also sync to other devices. Compare, keep as a copy, or move them to the Recycle Bin."), status);
+        Content = GuideParts.Frame(header, panes, GuideParts.Actions(open, close, delete, compare));
         Opened += (_, _) => list.SelectedIndex = 0;
     }
 }

@@ -46,7 +46,7 @@ public sealed class AddDestinationDialogTests
                 content.InvalidateMeasure();
                 Pump(dialog);
                 Assert.True(dialog.ClientSize.Height <= naturalHeight + 2,
-                    $"{dialog.Title} has blank space beyond its content at text scale {scale}.");
+                    $"{dialog.Title} has blank space beyond its content at text scale {scale}: client={dialog.ClientSize}, natural height={naturalHeight:F1}, min={dialog.MinHeight:F1}, max={dialog.MaxHeight:F1}.");
                 Capture(dialog, $"{dialog.GetType().Name}-{(int)(scale * 100)}.png");
                 if (dialog is InsertTableWindow table)
                 {

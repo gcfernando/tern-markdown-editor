@@ -20,6 +20,7 @@ public partial class MainWindow
         var root = _shown is { } tab ? WorkspaceRootFor(tab) : null;
         if (string.Equals(root, _documentWorkspaceRoot, StringComparison.OrdinalIgnoreCase)) return;
         _documentWorkspaceRoot = root;
+        ClearPreviewResources();
         RefreshPanels();
         RebuildPreview();
     }
@@ -80,8 +81,35 @@ public partial class MainWindow
     private void OnExpandAllRootsClick(object? sender, RoutedEventArgs e)
     {
         var expand = (sender as Control)?.Tag as string == "expand";
-        foreach (var row in _treeRoots.SelectMany(r => r.Flatten()).Where(r => r.IsDirectory)) row.IsExpanded = expand;
-        _shell.StatusMessage = expand ? "All Library folders expanded." : "All Library folders collapsed.";
+        if (!expand)
+        {
+            foreach (var row in _treeRoots.SelectMany(r => r.Flatten()).Where(r => r.IsDirectory)) row.IsExpanded = false;
+            _shell.StatusMessage = "All Library folders collapsed.";
+            return;
+        }
+
+        // Opening every folder of a huge Library would build one control per file and freeze the window, so open level by level up to a budget.
+        const int visibleRowBudget = 2000;
+        var budget = visibleRowBudget;
+        var level = _treeRoots.ToList();
+        var complete = true;
+        while (level.Count > 0 && complete)
+        {
+            var next = new List<TreeRow>();
+            foreach (var row in level.Where(r => r.IsDirectory))
+            {
+                if (!row.IsExpanded)
+                {
+                    if (budget - row.Children.Count < 0 && budget < visibleRowBudget) { complete = false; break; }
+                    budget -= row.Children.Count;
+                    row.IsExpanded = true;
+                }
+                next.AddRange(row.Children.Where(c => c.IsDirectory));
+            }
+            level = next;
+        }
+        _shell.StatusMessage = complete ? "All Library folders expanded."
+            : "Opened the top levels of the Library. This Library is very large, so open deeper folders one at a time or use Search.";
     }
 
     private async void OnTreePromoteClick(object? sender, RoutedEventArgs e)
@@ -90,10 +118,57 @@ public partial class MainWindow
         if (sender is Control { DataContext: TreeRow { IsDirectory: true, CanPromote: true } row }) await PromoteFolderFromUiAsync(row.FullPath);
     }
 
+    private WorkspaceSession? OpenWorkspaceSection(object? sender)
+    {
+        if (sender is Control { DataContext: TreeRow { IsSection: true } row })
+            return _shell.OpenWorkspaces.FirstOrDefault(workspace => WorkspacePaths.PathsEqual(workspace.Root, row.FullPath));
+        return null;
+    }
+
+    private void OnWorkspaceSectionRescanClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (OpenWorkspaceSection(sender) is not { } workspace)
+        {
+            _shell.SetStatus("Open this workspace or folder before rescanning it.", StatusSeverity.Info);
+            return;
+        }
+        workspace.RequestRescan();
+        _shell.SetStatus("Rescanning " + workspace.Name + ". Its documents are unchanged.", StatusSeverity.Info);
+    }
+
+    private async void OnWorkspaceSectionPrivacyClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        await RunWorkspaceSectionActionAsync(sender, ChangeWorkspacePrivacyAsync, "change workspace privacy");
+    }
+
+    private async void OnWorkspaceSectionClearHistoryClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        await RunWorkspaceSectionActionAsync(sender, workspace => ClearSavedHistoryAsync(true, workspace), "clear workspace history");
+    }
+
+    private async Task RunWorkspaceSectionActionAsync(object? sender, Func<WorkspaceSession, Task> action, string operation)
+    {
+        if (OpenWorkspaceSection(sender) is not { IsNamedWorkspace: true } workspace)
+        {
+            _shell.SetStatus("Open this named workspace before managing it.", StatusSeverity.Info);
+            return;
+        }
+        try { await action(workspace); }
+        catch (Exception ex) { _shell.ReportUnexpectedError(operation, ex); }
+    }
+
     private async Task PromoteFolderFromUiAsync(string? path)
     {
         path ??= _shell.Workspace is { IsNamedWorkspace: false } browsed ? browsed.Root : null;
         if (path is null) return;
+        if (_dialogs is null)
+        {
+            _shell.SetStatus("Cannot make this folder a workspace because the confirmation dialog is unavailable. The folder was not changed.", StatusSeverity.Error);
+            return;
+        }
         if (!await _dialogs.ConfirmPromoteFolderAsync(path))
         {
             _shell.SetStatus("Folder left as it was.", StatusSeverity.Info);

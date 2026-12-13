@@ -45,7 +45,7 @@ public sealed class ExpandedPreferencesTests
             ShowSpaces = true, ShowTabs = true, ShowEndOfLine = true, ShowColumnRuler = true,
             ColumnRulerPosition = 110, EditorLineHeight = 1.4, AllowScrollBelowDocument = false,
             CutCopyWholeLine = false, PreviewFontFamily = "Consolas", FindMatchCase = true,
-            FindWholeWord = true, FindUseRegex = true, TaskGroupByFile = false,
+            FindWholeWord = true, FindUseRegex = true, TaskGroupByFile = false, OpenLinkedNotesInNewTabs = true,
         });
         var loaded = store.Load();
         Assert.True(loaded.ShowSpaces && loaded.ShowTabs && loaded.ShowEndOfLine && loaded.ShowColumnRuler);
@@ -56,6 +56,7 @@ public sealed class ExpandedPreferencesTests
         Assert.Equal("Consolas", loaded.PreviewFontFamily);
         Assert.True(loaded.FindMatchCase && loaded.FindWholeWord && loaded.FindUseRegex);
         Assert.False(loaded.TaskGroupByFile);
+        Assert.True(loaded.OpenLinkedNotesInNewTabs);
         File.WriteAllText(store.FilePath, "{\"EditorFontSize\":19,\"WordWrap\":false}");
         loaded = store.Load();
         Assert.Null(store.LastLoadProblem);
@@ -65,6 +66,7 @@ public sealed class ExpandedPreferencesTests
         Assert.Equal(80, loaded.ColumnRulerPosition);
         Assert.Equal(1.16, loaded.EditorLineHeight);
         Assert.False(loaded.FindUseRegex);
-        Assert.Equal(59, FeatureCatalog.SettingsFeatures.Count);
+        Assert.False(loaded.OpenLinkedNotesInNewTabs);
+        Assert.Equal(61, FeatureCatalog.SettingsFeatures.Count);
     }
 }

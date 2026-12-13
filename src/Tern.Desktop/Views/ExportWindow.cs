@@ -67,6 +67,7 @@ public sealed class ExportWindow : Window
     private readonly bool _reduceMotion;
     private readonly ExportPreferences? _preferences;
     private readonly Func<bool>? _savePreferences;
+    private readonly Func<Task<bool>>? _savePreferencesAsync;
     private readonly string _preferenceScope;
     private readonly Dictionary<ExportFormat, ExportPreset> _pendingPresets = [];
     private ExportFormat _optionsFormat;
@@ -84,7 +85,7 @@ public sealed class ExportWindow : Window
 
     public ExportWindow(string documentName, string? documentPath, string markdown, MarkdownProfile profile, string? workspaceRoot, ExportFormat initial, IReadOnlyList<string>? protectedSources = null,
         Func<string, byte[]?>? remoteImageBytes = null, IReadOnlyList<string>? linkedImageFiles = null, ActivityFeed? activities = null, bool reduceMotion = false,
-        ExportPreferences? preferences = null, Func<bool>? savePreferences = null)
+        ExportPreferences? preferences = null, Func<bool>? savePreferences = null, Func<Task<bool>>? savePreferencesAsync = null)
     {
         _name = documentName;
         _markdown = markdown;
@@ -96,14 +97,17 @@ public sealed class ExportWindow : Window
         _reduceMotion = reduceMotion;
         _preferences = preferences;
         _savePreferences = savePreferences;
+        _savePreferencesAsync = savePreferencesAsync;
         _preferenceScope = workspaceRoot ?? "";
         SuggestedOutputFolder = preferences?.WorkspaceFolders.FirstOrDefault(pair =>
             Tern.Workspaces.WorkspacePaths.Comparer.Equals(pair.Key, _preferenceScope)).Value;
-        DialogParts.Setup(this, "Export a copy", 740, 760, DialogGuidance.Export, guidance: false);
+        DialogParts.Setup(this, "Export a copy", 740, 760, DialogGuidance.Export, sizeFamily: DialogSizeFamily.Export);
+        CanMaximize = true; CanMinimize = false;
         _theme.SelectedItem = Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? ExportTheme.Dark : ExportTheme.Light;
         Closed += (_, _) => _closed = true;
         Closing += (_, e) =>
         {
+            if (e.Cancel) return;
             if (!_running) return;
             e.Cancel = true;
             CancelExport();
@@ -154,7 +158,7 @@ public sealed class ExportWindow : Window
         var destination = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), [!Grid.ColumnSpacingProperty] = GuideParts.Space(8).ToBinding() };
         destination.Children.Add(_path); destination.Children.Add(_browse); Grid.SetColumn(_browse, 1);
         var optionsCard = GuideParts.Card(GuideParts.Vertical(_pdfOptions, _htmlOptions, _properties));
-        optionsCard[!Border.IsVisibleProperty] = _properties.GetObservable(CheckBox.IsVisibleProperty).ToBinding();
+        optionsCard[!Visual.IsVisibleProperty] = _properties.GetObservable(CheckBox.IsVisibleProperty).ToBinding();
         var body = new StackPanel { [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding(), Children =
         { Field("1. Choose a format", _format), _formatHelp, Field("2. Choose where to save", destination),
           optionsCard } };
@@ -171,10 +175,13 @@ public sealed class ExportWindow : Window
             actions.RowDefinitions = new(compact ? "Auto,Auto" : "Auto");
             Grid.SetColumn(primaryActions, compact ? 0 : 1); Grid.SetRow(primaryActions, compact ? 1 : 0);
         };
-        var completion = GuideParts.Vertical(_progress, _status, _notesDetails, actions, _guidance);
+        body.Children.Add(_progress);
+        body.Children.Add(_status);
+        body.Children.Add(_notesDetails);
+        body.Children.Add(_guidance);
         Content = GuideParts.Frame(GuideParts.Vertical(GuideParts.Title("Export a copy"),
                 GuideParts.Caption("Choose a format and destination, then select Export. Your Markdown stays editable and unchanged.")),
-            new ScrollViewer { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Content = body }, completion);
+            new ScrollViewer { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, Content = body }, actions);
         _path.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty && !_running && !_resetting) InvalidateResult("Choose Export to create the selected copy."); };
         _paper.SelectionChanged += (_, _) => OptionsChanged();
         _theme.SelectionChanged += (_, _) => OptionsChanged();
@@ -229,7 +236,7 @@ public sealed class ExportWindow : Window
         _guidance.Message = string.IsNullOrWhiteSpace(_path.Text) ? "Choose where to save your " + Extension.ToUpperInvariant() + " copy." : "Review your options, then select Export.";
     }
 
-    private static Control Field(string label, Control control)
+    private static StackPanel Field(string label, Control control)
     {
         AutomationProperties.SetName(control, label);
         control.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -311,7 +318,7 @@ public sealed class ExportWindow : Window
         var markdown = _markdown;
         var preview = _preview;
         var format = Format;
-        var pdf = new PdfExportOptions { Preview = preview, RemoteImageBytes = _remoteImageBytes, SvgImageBytes = SvgExportRasterizer.Render,
+        var pdf = new PdfExportOptions { Preview = preview, RemoteImageBytes = _remoteImageBytes, SvgImageBytesWithCancellation = SvgExportRasterizer.Render,
             PageSize = (PdfPageSize)Math.Max(0, _paper.SelectedIndex), Margins = PdfMargins.FromMillimetres((double)(_margin.Value ?? 20)), PageNumbers = _numbers.IsChecked == true,
             IncludeFrontMatter = _properties.IsChecked == true };
         var html = new HtmlExportOptions { Preview = preview, RemoteImageBytes = _remoteImageBytes,
@@ -364,7 +371,11 @@ public sealed class ExportWindow : Window
                 _preferences.Formats[format.ToString()] = CaptureOptions();
                 SuggestedOutputFolder = Path.GetDirectoryName(Path.GetFullPath(outputPath));
                 _preferences.WorkspaceFolders[_preferenceScope] = SuggestedOutputFolder!;
-                if (_savePreferences?.Invoke() == false)
+                _exportCancellation = null;
+                _close.IsEnabled = false;
+                _status.Text = "Copy written; saving export preferences…";
+                var saved = _savePreferencesAsync is not null ? await _savePreferencesAsync() : _savePreferences?.Invoke() != false;
+                if (!saved)
                     preferenceWarning = "The exported copy was written, but export preferences could not be saved. They apply until Tern closes.";
             }
             var notes = result.Warnings.Concat(result.Truncated ? ["Output is incomplete: the rendering budget or page limit was reached."] : Array.Empty<string>())

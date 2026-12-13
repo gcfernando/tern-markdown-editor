@@ -20,31 +20,42 @@ public static class SafeSvgPolicy
     public static bool IsSafe(byte[] data) => IsSafe(data, out _);
 
     /// <summary>Flattens a small inert SVG stylesheet subset into presentation attributes, then validates the result.</summary>
-    public static bool TryNormalize(byte[] data, out byte[] normalized, out string name)
+    public static bool TryNormalize(byte[] data, out byte[] normalized, out string name) =>
+        TryNormalize(data, out normalized, out name, CancellationToken.None);
+
+    /// <summary>Normalizes an inert SVG while observing cancellation during bounded validation.</summary>
+    public static bool TryNormalize(byte[] data, out byte[] normalized, out string name, CancellationToken cancellationToken)
     {
         normalized = [];
         name = "SVG image";
-        if (IsSafe(data, out name)) { normalized = data; return true; }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsSafe(data, out name, cancellationToken)) { normalized = data; return true; }
         try
         {
             if (data.Length == 0 || data.Length > MaxBytes) return false;
-            var root = ReadRoot(data);
+            var root = ReadRoot(data, cancellationToken);
             if (root.Name.LocalName != "svg" || root.Name.NamespaceName is not ("" or Namespace)) return false;
             var all = root.DescendantsAndSelf().ToArray();
-            if (all.Any(element => element.Attributes().Any(attribute => attribute.Value.Length > 65_536
-                || attribute.Name.LocalName.StartsWith("on", StringComparison.OrdinalIgnoreCase)
-                || attribute.Name.LocalName == "style"))) return false;
+            if (all.Any(element =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return element.Attributes().Any(attribute => attribute.Value.Length > 65_536
+                    || attribute.Name.LocalName.StartsWith("on", StringComparison.OrdinalIgnoreCase)
+                    || attribute.Name.LocalName == "style");
+            })) return false;
             var styles = all.Where(element => element.Name.LocalName == "style").ToArray();
             if (styles.Length is 0 or > 8) return false;
             var rules = new List<StyleRule>();
             foreach (var style in styles)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (style.Name.NamespaceName != root.Name.NamespaceName || style.HasElements
                     || style.Attributes().Any(attribute => !attribute.IsNamespaceDeclaration && attribute.Name.LocalName != "type")
                     || style.Value.Length > 65_536) return false;
                 var position = 0;
                 foreach (Match rule in Regex.Matches(style.Value, @"([^{}]+)\{([^{}]*)\}", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!string.IsNullOrWhiteSpace(style.Value[position..rule.Index])) return false;
                     position = rule.Index + rule.Length;
                     var attributes = new List<(string Name, string Value)>();
@@ -75,6 +86,7 @@ public static class SafeSvgPolicy
             var orderedRules = rules.OrderBy(rule => rule.Specificity).ThenBy(rule => rule.Order).ToArray();
             foreach (var element in all.Where(element => element.Name.LocalName != "style"))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var classes = (element.Attribute("class")?.Value ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                 if (classes.Any(value => !Regex.IsMatch(value, @"\A[a-zA-Z_][a-zA-Z0-9_-]{0,63}\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)))) return false;
                 foreach (var rule in orderedRules)
@@ -91,7 +103,7 @@ public static class SafeSvgPolicy
             }
             foreach (var style in styles) style.Remove();
             var candidate = Encoding.UTF8.GetBytes(root.ToString(SaveOptions.DisableFormatting));
-            if (!IsSafe(candidate, out name)) return false;
+            if (!IsSafe(candidate, out name, cancellationToken)) return false;
             normalized = candidate;
             return true;
         }
@@ -104,13 +116,17 @@ public static class SafeSvgPolicy
     { "fill", "stroke", "color", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "fill-rule", "clip-rule", "opacity", "fill-opacity", "stroke-opacity", "font-family", "font-size", "font-weight", "font-style", "text-anchor", "dominant-baseline" };
 
     /// <summary>Validates inert image content and returns its accessible image name.</summary>
-    public static bool IsSafe(byte[] data, out string name)
+    public static bool IsSafe(byte[] data, out string name) => IsSafe(data, out name, CancellationToken.None);
+
+    /// <summary>Validates inert image content while observing cancellation.</summary>
+    public static bool IsSafe(byte[] data, out string name, CancellationToken cancellationToken)
     {
         name = "SVG image";
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var remaining = MaxBytes;
-            if (!Validate(data, 0, ref remaining, out var root)) return false;
+            if (!Validate(data, 0, ref remaining, out var root, cancellationToken)) return false;
             var label = root!.Attribute("aria-label")?.Value
                 ?? root.Elements().FirstOrDefault(element => element.Name.LocalName == "title")?.Value;
             if (!string.IsNullOrWhiteSpace(label)) name = label;
@@ -119,15 +135,17 @@ public static class SafeSvgPolicy
         catch (Exception ex) when (ex is XmlException or FormatException or ArgumentException or InvalidOperationException or RegexMatchTimeoutException) { return false; }
     }
 
-    private static bool Validate(byte[] data, int depth, ref int remaining, out XElement? validatedRoot)
+    private static bool Validate(byte[] data, int depth, ref int remaining, out XElement? validatedRoot, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         validatedRoot = null;
         if (depth > 8 || data.Length == 0 || data.Length > remaining) return false;
         remaining -= data.Length;
-        var root = ReadRoot(data);
+        var root = ReadRoot(data, cancellationToken);
         if (root.Name.LocalName != "svg") return false;
         foreach (var element in root.DescendantsAndSelf())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (element.Name.NamespaceName is not ("" or Namespace) || !Elements.Contains(element.Name.LocalName)) return false;
             if (element.Name.LocalName == "tspan" && element.Parent?.Name.LocalName is not ("text" or "tspan")) return false;
             foreach (var attribute in element.Attributes())
@@ -153,7 +171,7 @@ public static class SafeSvgPolicy
                 {
                     const string prefix = "data:image/svg+xml;base64,";
                     if (element.Name.LocalName != "image" || !attribute.Value.StartsWith(prefix, StringComparison.Ordinal)
-                        || !Validate(Convert.FromBase64String(attribute.Value[prefix.Length..]), depth + 1, ref remaining, out _)) return false;
+                        || !Validate(Convert.FromBase64String(attribute.Value[prefix.Length..]), depth + 1, ref remaining, out _, cancellationToken)) return false;
                 }
                 else if (attribute.Value.Contains("url", StringComparison.OrdinalIgnoreCase))
                 {
@@ -166,7 +184,7 @@ public static class SafeSvgPolicy
         return true;
     }
 
-    private static XElement ReadRoot(byte[] data)
+    private static XElement ReadRoot(byte[] data, CancellationToken cancellationToken)
     {
         var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxBytes };
         using var stream = new MemoryStream(data, writable: false);
@@ -175,12 +193,15 @@ public static class SafeSvgPolicy
             var count = 0;
             while (reader.Read())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (reader.Depth > 32 || reader.NodeType == XmlNodeType.ProcessingInstruction) throw new FormatException("SVG exceeds its XML limits.");
                 if (reader.NodeType == XmlNodeType.Element && (++count > 10_000 || reader.AttributeCount > 64)) throw new FormatException("SVG exceeds its XML limits.");
             }
         }
         stream.Position = 0;
         using var xml = XmlReader.Create(stream, settings);
-        return XDocument.Load(xml).Root ?? throw new FormatException("SVG has no root element.");
+        var root = XDocument.Load(xml).Root ?? throw new FormatException("SVG has no root element.");
+        cancellationToken.ThrowIfCancellationRequested();
+        return root;
     }
 }

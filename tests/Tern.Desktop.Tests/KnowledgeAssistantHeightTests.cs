@@ -17,6 +17,80 @@ namespace Tern.Desktop.Tests;
 
 public sealed partial class AIWritingWorkflowTests
 {
+    private static readonly System.Text.Json.JsonSerializerOptions IndentedReportJson = new() { WriteIndented = true };
+
+    [AvaloniaFact]
+    public void Explore_window_can_maximize_and_restore_without_resizing_its_owner()
+    {
+        using var f = Fixture((_, _) => Task.FromResult(Models()));
+        f.Window.ShowKnowledgeAssistant();
+        var window = Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>());
+        Pump(window);
+        var ownerSize = f.Window.ClientSize;
+
+        Assert.True(window.CanMaximize);
+        window.WindowState = WindowState.Maximized;
+        Pump(window);
+        Assert.Equal(WindowState.Normal, f.Window.WindowState);
+        Assert.Equal(ownerSize, f.Window.ClientSize);
+
+        window.WindowState = WindowState.Normal;
+        Pump(window);
+        Assert.Equal(ownerSize, f.Window.ClientSize);
+    }
+
+    [AvaloniaFact]
+    public async Task Explore_message_details_do_not_push_the_action_footer_out_of_view()
+    {
+        using var f = Fixture((_, _) => Task.FromResult(Models()));
+        f.Window.ShowKnowledgeAssistant();
+        var window = Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>());
+        window.Width = Math.Min(760, window.MaxWidth);
+        window.Height = Math.Min(640, window.MaxHeight);
+        Pump(window);
+
+        var panel = window.Assistant;
+        var status = Find<TextBlock>(panel, "Explore status");
+        status.GetVisualAncestors().OfType<MessageBar>().First()
+            .Show(MessageTone.Error, "A detailed error. " + new string('x', 2400));
+        Pump(window);
+
+        var action = Find<Button>(panel, "Find my notes");
+        AssertInsideKnowledgeWindow(action, window);
+        Assert.True(action.IsEffectivelyVisible);
+        var viewport = Assert.IsType<ScrollViewer>(panel.Child);
+        Assert.True(viewport.Extent.Height <= viewport.Viewport.Height + 1,
+            $"A long status must not require outer scrolling: {viewport.Extent} > {viewport.Viewport}");
+    }
+
+    [AvaloniaFact]
+    public async Task Explore_starter_reflow_preserves_question_and_keyboard_focus()
+    {
+        using var f = Fixture((_, _) => Task.FromResult(Models()));
+        f.Window.ShowKnowledgeAssistant();
+        var window = Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>());
+        window.Width = Math.Min(1120, window.MaxWidth);
+        window.Height = Math.Min(900, window.MaxHeight);
+        Pump(window);
+
+        var panel = window.Assistant;
+        var question = Find<TextBox>(panel, "Your question");
+        question.Text = "Keep this question while the layout changes";
+        var starter = Find<Button>(panel, "Suggestion: A decision");
+        Assert.True(starter.Focus());
+
+        window.Width = Math.Min(760, window.MaxWidth);
+        Pump(window);
+        Assert.Equal(2, Find<Grid>(panel, "Starter suggestions").ColumnDefinitions.Count);
+        Assert.Equal("Keep this question while the layout changes", question.Text);
+        Assert.True(starter.IsKeyboardFocusWithin);
+
+        window.Width = Math.Min(460, window.MaxWidth);
+        Pump(window);
+        Assert.Single(Find<Grid>(panel, "Starter suggestions").ColumnDefinitions);
+        Assert.True(starter.IsKeyboardFocusWithin);
+    }
+
     [AvaloniaTheory]
     [InlineData(ThemeChoice.Paper, false, 1, 1120, 1040)]
     [InlineData(ThemeChoice.Midnight, true, 1, 1120, 1040)]
@@ -39,7 +113,7 @@ public sealed partial class AIWritingWorkflowTests
             f.Window.ShowKnowledgeAssistant();
             var window = Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>());
             Pump(window);
-            var preferredHeight = Math.Min(1040, window.MaxHeight);
+            var preferredHeight = Math.Min(1040 * Math.Max(1, scale), window.MaxHeight);
             Assert.InRange(window.Height, preferredHeight - 1, preferredHeight + 1);
             Assert.True(window.MinHeight <= 240, "Small screens must retain a genuinely resizable window.");
             if (window.Screens.ScreenFromWindow(window) is { } screen)
@@ -51,6 +125,8 @@ public sealed partial class AIWritingWorkflowTests
             var panel = window.Assistant;
             var question = Find<TextBox>(panel, "Your question");
             var ask = Find<StackPanel>(panel, "Ask your notes");
+            var starterGrid = Find<Grid>(panel, "Starter suggestions");
+            Assert.Equal(width == 1120 ? 4 : scale >= 2 ? 1 : 2, starterGrid.ColumnDefinitions.Count);
             var page = ask.GetVisualAncestors().OfType<ScrollViewer>().First();
             var pages = (Grid)page.Parent!;
             foreach (var scroller in pages.Children.OfType<ScrollViewer>())
@@ -90,7 +166,7 @@ public sealed partial class AIWritingWorkflowTests
             window.KeyTextInput("with a second line");
             Assert.Contains('\n', question.Text!);
             Assert.Contains("with a second line", question.Text);
-            Assert.Empty(f.Shell.Tabs.Where(document => document.CurrentText.Contains("private question")));
+            Assert.DoesNotContain(f.Shell.Tabs, document => document.CurrentText.Contains("private question"));
             question.Text = string.Join('\n', Enumerable.Repeat("A synthetic question line to check the text box scrollbar.", 22));
             question.CaretIndex = question.Text.Length;
             var find = Find<Button>(panel, "Find my notes");
@@ -109,7 +185,7 @@ public sealed partial class AIWritingWorkflowTests
                 window.MaxHeight, questionHeight = question.Bounds.Height, gutter = rightLimit - questionRight,
                 extent = page.Extent.Height, viewport = page.Viewport.Height,
                 footerHeight = find.Bounds.Height, typedMultiline = true
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            }, IndentedReportJson));
             var questionText = question.Text;
             Assert.True(question.Focus());
             f.Shell.Settings.UiScale = scale == 1 ? 1.5 : 1;

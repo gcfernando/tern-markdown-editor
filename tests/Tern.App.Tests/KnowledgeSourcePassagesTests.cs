@@ -101,7 +101,7 @@ public sealed class KnowledgeSourcePassagesTests
                 {
                     using var data = JsonDocument.Parse(request.CurrentInput);
                     var part = data.RootElement.GetProperty("sourcePart");
-                    var row = Assert.Single(part.GetProperty("lines").EnumerateArray().Where(item => item.GetProperty("text").GetString() == fact));
+                    var row = Assert.Single(part.GetProperty("lines").EnumerateArray(), item => item.GetProperty("text").GetString() == fact);
                     return Task.FromResult(Select(Source.Id, row.GetProperty("line").GetInt32(), row.GetProperty("line").GetInt32()));
                 }
                 Assert.Equal(AIPurpose.ReportCheck, request.Purpose);
@@ -138,7 +138,8 @@ public sealed class KnowledgeSourcePassagesTests
         var part = new KnowledgeSourcePassages.Span(Source, text, start, text.Length - start);
         var request = KnowledgeReportBuilder.FactsRequest("Which amount?", part);
         using var data = JsonDocument.Parse(request.CurrentInput);
-        var context = data.RootElement.GetProperty("sourcePart").GetProperty("headingContext").EnumerateArray().Select(value => value.GetString()).ToArray();
+        var context = data.RootElement.GetProperty("sourcePart").GetProperty("headingContext").EnumerateArray()
+            .Select(value => value.GetString() ?? throw new InvalidOperationException("Expected heading text.")).ToArray();
         Assert.Equal(["# Actual note", "## Actual release"], context);
         var selected = Assert.Single(KnowledgeSourcePassages.Read(Select(Source.Id, 1, 1), part));
         Assert.Equal("  €20 😀 exact spacing.\r\n", selected.Text);

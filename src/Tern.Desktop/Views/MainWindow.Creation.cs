@@ -75,13 +75,13 @@ public partial class MainWindow
             foreach (var root in _shell.OpenWorkspaces.Where(w => w.IsInside(result.Path!)).ToArray()) await root.RescanTreeAsync();
             if (!_windowClosed) { RefreshWorkspace(); await ShowNavAsync("Files"); }
             _shell.SetStatus("Created " + result.Path, Tern.App.Shell.StatusSeverity.Success);
-            if (!_windowClosed && kind == CreateItemKind.File && !OwnedWindows.Any()
+            if (!_windowClosed && kind == CreateItemKind.File && OwnedWindows.Count == 0
                 && _shell.ActiveTab?.FilePath is { } activePath && WorkspacePaths.PathsEqual(activePath, result.Path!))
             {
                 if (_shell.ViewMode == Tern.App.Settings.ViewMode.Reading) await RunCommandAsync(Tern.App.Commands.CommandIds.ViewSource);
                 Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 {
-                    if (!_windowClosed && !OwnedWindows.Any() && _shell.ActiveTab?.FilePath is { } path
+                    if (!_windowClosed && OwnedWindows.Count == 0 && _shell.ActiveTab?.FilePath is { } path
                         && WorkspacePaths.PathsEqual(path, result.Path!))
                         Editor.TextArea.Focus();
                 }, Avalonia.Threading.DispatcherPriority.Loaded);

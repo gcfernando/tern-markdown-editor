@@ -2,10 +2,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using Tern.App;
+using Tern.App.AI;
 
 namespace Tern.Desktop.Services;
 
-internal sealed record CopilotProcessResult(int ExitCode, string Output, string Error = "", bool OutputIsReply = false, bool EventError = false);
+internal sealed record CopilotProcessResult(int ExitCode, string Output, string Error = "", bool OutputIsReply = false, bool EventError = false, AIUsage Usage = default);
 
 /// <summary>Opt-in native Copilot CLI text mode, using an isolated configuration and no workspace context.</summary>
 public sealed class CopilotTextClient
@@ -15,15 +16,42 @@ public sealed class CopilotTextClient
     private readonly Func<ProcessStartInfo, string, CancellationToken, Task<CopilotProcessResult>> _run;
     public Func<bool>? NetworkAllowed { get; set; }
     private void EnsureNetworkAllowed()
-    { if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException("Offline mode blocks Copilot. Turn Offline off to connect."); }
+    { if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException(AIConfig.Message("err.copilotOffline")); }
     /// <summary>How long one request may run before the person is told it took too long.</summary>
-    internal TimeSpan ReplyLimit { get; set; } = TimeSpan.FromMinutes(5);
+    internal TimeSpan? ReplyLimit { get; set; }
     public CopilotTextClient() : this((start, prompt, token) => RunProcessAsync(start, prompt, token)) { }
     internal CopilotTextClient(Func<ProcessStartInfo, CancellationToken, Task<CopilotProcessResult>> run) => _run = (start, _, token) => run(start, token);
     internal CopilotTextClient(Func<ProcessStartInfo, string, CancellationToken, Task<CopilotProcessResult>> run) => _run = run;
 
-    public static string DefaultExecutable => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "npm", "node_modules", "@github", "copilot", "node_modules", "@github", "copilot-win32-x64", "copilot.exe");
+    internal static WriterTextPolicy TextPolicy { get; } = new CliTextPolicy();
+
+    private sealed class CliTextPolicy : WriterTextPolicy
+    {
+        private const char Escape = '\u2063';
+        private const char FullWidthAt = '\uFF20';
+        internal override string Notice => AIConfig.Message("ui.copilotInputNotice");
+        internal override string? Problem(string text) => UserTextProblem(text);
+
+        internal override string Prepare(string text) => text
+            .Replace("\u2063", "\u2063\u2063", StringComparison.Ordinal)
+            .Replace("\uFF20", "\u2063\uFF20", StringComparison.Ordinal).Replace('@', FullWidthAt);
+
+        internal override string Restore(string text)
+        {
+            if (!text.Contains(Escape)) return text.Replace(FullWidthAt, '@');
+            var result = new StringBuilder(text.Length);
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (text[i] == Escape && i + 1 < text.Length && text[i + 1] is Escape or FullWidthAt)
+                    result.Append(text[++i]);
+                else result.Append(text[i] == FullWidthAt ? '@' : text[i]);
+            }
+            return result.ToString();
+        }
+    }
+
+    public static string DefaultExecutable => Path.Combine([Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        .. AIConfig.Current.Copilot.DefaultPath, AIConfig.Current.Copilot.ExecutableName]);
 
     public Task<string> SendAsync(string executable, string model, string token, string reviewedPrompt, CancellationToken cancellationToken) =>
         SendAsync(executable, model, token, AIRequest.ConnectionTest(reviewedPrompt), cancellationToken);
@@ -31,23 +59,23 @@ public sealed class CopilotTextClient
     public async Task<string> SendAsync(string executable, string model, string token, AIRequest request, CancellationToken cancellationToken)
     {
         EnsureNetworkAllowed();
-        if (!request.HasUserContent) throw new ArgumentException("Enter a message to send.", nameof(request));
+        if (!request.HasUserContent) throw new ArgumentException(AIConfig.Message("err.copilotMessageRequired"), nameof(request));
         var reviewedPrompt = request.Text;
         ValidateInputs(executable, model, token, request);
-        var baseDirectory = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "Tern-Copilot-Text"));
+        var baseDirectory = Path.GetFullPath(Path.Combine(Path.GetTempPath(), AIConfig.Current.Copilot.W("tempFolder")));
         Directory.CreateDirectory(baseDirectory);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(ReplyLimit);
+        deadline.CancelAfter(ReplyLimit ?? TimeSpan.FromSeconds(AIConfig.Limit("copilot.replySeconds")));
         async Task<CopilotProcessResult> RunFreshAttempt()
         {
             var root = Path.Combine(baseDirectory, Guid.NewGuid().ToString("N"));
-            var working = Path.Combine(root, "work"); var configuration = Path.Combine(root, "configuration");
+            var working = Path.Combine(root, AIConfig.Current.Copilot.W("workFolder")); var configuration = Path.Combine(root, AIConfig.Current.Copilot.W("configFolder"));
             try
             {
                 Directory.CreateDirectory(working); Directory.CreateDirectory(configuration);
                 // No CLI session files, hooks or workspace context can carry into this attempt.
-                await File.WriteAllTextAsync(Path.Combine(configuration, "settings.json"),
-                    "{\"disableAllHooks\":true,\"ide\":{\"autoConnect\":false}}", deadline.Token).ConfigureAwait(false);
+                await File.WriteAllTextAsync(Path.Combine(configuration, AIConfig.Current.Copilot.W("settingsFile")),
+                    AIConfig.Current.Copilot.W("settingsJson"), deadline.Token).ConfigureAwait(false);
                 var start = CreateStartInfo(executable, model, token, working, configuration);
                 EnsureNetworkAllowed();
                 return await _run(start, reviewedPrompt, deadline.Token).ConfigureAwait(false);
@@ -57,10 +85,10 @@ public sealed class CopilotTextClient
         try
         {
             var result = await RunFreshAttempt().ConfigureAwait(false);
-            // Retry only a recognized transport failure, once, with another fresh scope.
-            if (result.ExitCode != 0 && IsTransient(Diagnostics(result)))
+            // Only a recognized transient failure permits a fresh attempt.
+            for (var attempt = 1; attempt < AIConfig.Limit("copilot.transportAttempts") && result.ExitCode != 0 && IsTransient(Diagnostics(result)); attempt++)
             {
-                await Task.Delay(300, deadline.Token).ConfigureAwait(false);
+                await Task.Delay(AIConfig.Limit("copilot.retryMilliseconds"), deadline.Token).ConfigureAwait(false);
                 EnsureNetworkAllowed();
                 result = await RunFreshAttempt().ConfigureAwait(false);
             }
@@ -69,14 +97,14 @@ public sealed class CopilotTextClient
             if (result.ExitCode != 0 || result.EventError || string.IsNullOrWhiteSpace(reply) && ErrorEvents(result.Output).Length > 0)
             {
                 if (IsTooMuchText(Diagnostics(result)))
-                    throw new AIServiceException(AIServiceException.TooMuchTextMessage, "Copilot CLI reported that the request was too large.", 413, sizeRejected: true);
+                    throw new AIServiceException(AIServiceException.TooMuchTextMessage, AIConfig.Message("err.copilotTooLarge"), AIConfig.Limit("copilot.sizeRejectedStatus"), sizeRejected: true);
                 throw new InvalidOperationException(FailureMessage(result.ExitCode, Diagnostics(result)));
             }
-            return reply.Replace(token, "[redacted]", StringComparison.Ordinal).Trim();
+            return reply.Replace(token, AIConfig.Current.Copilot.W("redacted"), StringComparison.Ordinal).Trim();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        { throw new InvalidOperationException("Copilot took too long to reply. Check your internet connection, then try again. Your note has not changed."); }
-        catch (Win32Exception) { throw new InvalidOperationException("The native Copilot CLI could not start. Check its full executable path and Windows access permissions."); }
+        { throw new InvalidOperationException(AIConfig.Message("err.copilotTimeout")); }
+        catch (Win32Exception) { throw new InvalidOperationException(AIConfig.Message("err.copilotStart")); }
     }
 
     /// <summary>
@@ -94,11 +122,11 @@ public sealed class CopilotTextClient
             {
                 using var document = System.Text.Json.JsonDocument.Parse(line);
                 var root = document.RootElement;
-                if (EventType(root) is { } name && (name == "result" || name.Contains('.', StringComparison.Ordinal))) isEventStream = true;
+                if (EventType(root) is { } name && (name == AIConfig.Current.Copilot.W("resultEvent") || name.Contains('.', StringComparison.Ordinal))) isEventStream = true;
                 if (root.ValueKind == System.Text.Json.JsonValueKind.Object
-                    && root.TryGetProperty("type", out var type) && type.ValueKind == System.Text.Json.JsonValueKind.String && type.GetString() == "assistant.message"
-                    && root.TryGetProperty("data", out var data) && data.ValueKind == System.Text.Json.JsonValueKind.Object
-                    && data.TryGetProperty("content", out var content) && content.ValueKind == System.Text.Json.JsonValueKind.String
+                    && root.TryGetProperty(AIConfig.Current.Copilot.W("typeField"), out var type) && type.ValueKind == System.Text.Json.JsonValueKind.String && type.GetString() == AIConfig.Current.Copilot.W("assistantEvent")
+                    && root.TryGetProperty(AIConfig.Current.Copilot.W("dataField"), out var data) && data.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && data.TryGetProperty(AIConfig.Current.Copilot.W("contentField"), out var content) && content.ValueKind == System.Text.Json.JsonValueKind.String
                     && !string.IsNullOrWhiteSpace(content.GetString()))
                     reply = content.GetString();
             }
@@ -109,7 +137,7 @@ public sealed class CopilotTextClient
     }
 
     private static string? EventType(System.Text.Json.JsonElement root) =>
-        root.ValueKind == System.Text.Json.JsonValueKind.Object && root.TryGetProperty("type", out var type)
+        root.ValueKind == System.Text.Json.JsonValueKind.Object && root.TryGetProperty(AIConfig.Current.Copilot.W("typeField"), out var type)
         && type.ValueKind == System.Text.Json.JsonValueKind.String ? type.GetString() : null;
 
     /// <summary>Error events only, so words in the person's note can never be mistaken for a failure reason.</summary>
@@ -122,7 +150,7 @@ public sealed class CopilotTextClient
             try
             {
                 using var document = System.Text.Json.JsonDocument.Parse(line);
-                if (EventType(document.RootElement)?.Contains("error", StringComparison.OrdinalIgnoreCase) == true) errors.AppendLine(line);
+                if (EventType(document.RootElement)?.Contains(AIConfig.Current.Copilot.W("errorWord"), StringComparison.OrdinalIgnoreCase) == true) errors.AppendLine(line);
             }
             catch (System.Text.Json.JsonException) { }
         }
@@ -135,41 +163,41 @@ public sealed class CopilotTextClient
     internal static string FailureMessage(int exitCode, string diagnostics)
     {
         const System.Text.RegularExpressions.RegexOptions Options = System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant;
-        bool Has(string pattern) => System.Text.RegularExpressions.Regex.IsMatch(diagnostics, pattern, Options, TimeSpan.FromMilliseconds(200));
+        bool Has(string key) => System.Text.RegularExpressions.Regex.IsMatch(diagnostics, AIConfig.Current.Copilot.W(key), Options, TimeSpan.FromMilliseconds(AIConfig.Limit("copilot.regexMilliseconds")));
         if (IsAccountLimit(diagnostics))
-            return "Copilot reported that this account has no remaining credits or requests. Check its plan and billing on GitHub. Retrying will not restore access.";
-        if (Has(@"\b401\b|unauthori[sz]ed|bad credentials|authentication (?:failed|required|error)|not (?:logged|signed) in|(?:token|credentials?|sign-?in|session) (?:has |is |was )?(?:expired|invalid|revoked)|invalid (?:token|credentials?)"))
-            return "Your Copilot sign-in has expired or is no longer valid. Update it in Settings, under AI connections, then try again. Your note has not changed.";
-        if (Has(@"\b429\b|rate[ -]?limit|too many requests"))
-            return "Copilot has had too many requests for now. Wait a minute, then try again. Your note has not changed.";
-        if (Has(@"ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|socket hang up|getaddrinfo|fetch failed|network (?:error|is unreachable)"))
-            return "Tern could not reach Copilot. Check your internet connection, then try again. Your note has not changed.";
-        if (Has(@"HTTP 50[234]"))
-            return "Copilot is having a problem right now. Try again in a few minutes. Your note has not changed.";
-        return $"Copilot CLI exited with code {exitCode}. Check the installed CLI version, Copilot entitlement, model and token's Copilot Requests permission. Raw CLI diagnostics are not displayed.";
+            return AIConfig.Message("err.copilotAccount");
+        if (Has("patternAuth"))
+            return AIConfig.Message("err.copilotSignIn");
+        if (Has("patternRate"))
+            return AIConfig.Message("err.copilotRate");
+        if (Has("patternNetwork"))
+            return AIConfig.Message("err.copilotNetwork");
+        if (Has("patternServer"))
+            return AIConfig.Message("err.copilotServer");
+        return AIConfig.Message("err.copilotExit", ("code", exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)));
     }
 
     /// <summary>The CLI said the request holds too much text. Raw diagnostics are never displayed.</summary>
     internal static bool IsTooMuchText(string diagnostics) => System.Text.RegularExpressions.Regex.IsMatch(diagnostics,
-        @"\b(?:HTTP|status)(?:\s*code)?[ :=/]*413\b|context[_ ]length|maximum context|(?:prompt|input|request|message) (?:is )?too (?:long|large)|too many tokens",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+        AIConfig.Current.Copilot.W("patternTooMuch"),
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(AIConfig.Limit("copilot.regexMilliseconds")));
 
     /// <summary>Classifies CLI diagnostics without ever displaying their raw text.</summary>
     internal static bool IsAccountLimit(string diagnostics) => System.Text.RegularExpressions.Regex.IsMatch(diagnostics,
-        @"\b402\b|payment required|quota|premium request|out of credits?|no credits?|insufficient (?:balance|credits?)|billing|usage limit",
+        AIConfig.Current.Copilot.W("patternAccount"),
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     internal static void ValidateInputs(string executable, string model, string token, string prompt)
     {
         if (!Path.IsPathFullyQualified(executable) || executable.StartsWith("\\\\", StringComparison.Ordinal)
-            || !string.Equals(Path.GetFileName(executable), "copilot.exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(executable))
-            throw new ArgumentException("Choose a local installed native copilot.exe. Shell scripts, command files and network paths are not supported.", nameof(executable));
-        if (string.IsNullOrWhiteSpace(model) || model.Length > 100 || model.Any(c => c < 33 || c > 126))
-            throw new ArgumentException("Enter a model name, or auto, using up to 100 printable characters without spaces.", nameof(model));
-        if (string.IsNullOrWhiteSpace(token) || token.Length > 4096 || token.Any(c => c < 33 || c > 126))
-            throw new ArgumentException("Enter a GitHub token with Copilot Requests permission. Choose Save connection to store it securely in Windows Credential Manager.", nameof(token));
+            || !string.Equals(Path.GetFileName(executable), AIConfig.Current.Copilot.ExecutableName, StringComparison.OrdinalIgnoreCase) || !File.Exists(executable))
+            throw new ArgumentException(AIConfig.Message("err.copilotExecutable", ("name", AIConfig.Current.Copilot.ExecutableName)), nameof(executable));
+        if (model is null || model.Length > AIConfig.Limit("copilot.modelLength") || model.Any(c => c < 33 || c > 126))
+            throw new ArgumentException(AIConfig.Message("err.copilotModel", ("max", AIConfig.Limit("copilot.modelLength").ToString(System.Globalization.CultureInfo.InvariantCulture))), nameof(model));
+        if (string.IsNullOrWhiteSpace(token) || token.Length > AIConfig.Limit("credentialLength") || token.Any(c => c < 33 || c > 126))
+            throw new ArgumentException(AIConfig.Message("err.copilotToken"), nameof(token));
         if (string.IsNullOrWhiteSpace(prompt) || prompt.Length > AIConnectionRules.MaximumSendCharacters || prompt.Contains('\0'))
-            throw new ArgumentException("Enter text of up to 1,000,000 characters.", nameof(prompt));
+            throw new ArgumentException(AIConfig.Message("err.copilotTextLength", ("max", AIConnectionRules.FormatSendCharacters(AIConnectionRules.MaximumSendCharacters))), nameof(prompt));
         ValidateUserText(prompt);
     }
 
@@ -179,10 +207,17 @@ public sealed class CopilotTextClient
         ValidateUserText(request.CurrentInput);
     }
 
+    internal static string? UserTextProblem(string prompt)
+    {
+        var trimmed = prompt.AsSpan().Trim();
+        return prompt.Contains('@') || trimmed.StartsWith("/") || trimmed.StartsWith("!") || trimmed.SequenceEqual("$")
+            ? AIConfig.Message("err.copilotUserText")
+            : null;
+    }
+
     private static void ValidateUserText(string prompt)
     {
-        if (prompt.Contains('@') || prompt.TrimStart().StartsWith('/') || prompt.TrimStart().StartsWith('!') || prompt.Trim() == "$")
-            throw new ArgumentException("This text-only connection does not accept @mentions, attachments or leading CLI commands. Paste the text itself and describe the task in ordinary words.", nameof(prompt));
+        if (UserTextProblem(prompt) is { } problem) throw new ArgumentException(problem, nameof(prompt));
     }
 
     internal static ProcessStartInfo CreateStartInfo(string executable, string model, string token, string working, string configuration)
@@ -190,25 +225,21 @@ public sealed class CopilotTextClient
         var start = new ProcessStartInfo(executable)
         { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = working, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, StandardInputEncoding = new UTF8Encoding(false) };
-        string[] flags = ["--available-tools=ask_user", "--no-ask-user", "--disable-builtin-mcps", "--no-custom-instructions", "--no-auto-update",
-            "--disable-client-telemetry", "--no-experimental", "--no-bash-env", "--no-eager-powershell-resolution", "--disallow-temp-dir",
-            "--deny-tool=read,write,shell,url,memory", "--silent", "--no-color", "--stream=off", "--output-format=json", "--log-level=none"];
-        foreach (var flag in flags) start.ArgumentList.Add(flag);
-        start.ArgumentList.Add("--model=" + model);
+        foreach (var flag in AIConfig.Current.Copilot.Arguments)
+        {
+            if (model.Length == 0 && flag.Contains("{model}", StringComparison.Ordinal)) continue;
+            start.ArgumentList.Add(flag.Replace("{model}", model, StringComparison.Ordinal));
+        }
         // No --prompt argument: with piped standard input the CLI runs the piped text as one non-interactive prompt
         // (verified with Copilot CLI 1.0.90: stdin alone starts prompt mode). Prompt text can never become a CLI switch.
         // Do not inherit tokens, custom provider key commands, hooks, plugin locations or optional instrumentation.
         start.Environment.Clear();
-        foreach (var variable in new[] { "SystemRoot", "WINDIR", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP" })
+        foreach (var variable in AIConfig.Current.Copilot.InheritedEnvironment)
             if (Environment.GetEnvironmentVariable(variable) is { } value) start.Environment[variable] = value;
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        start.Environment["PATH"] = Path.Combine(windows, "System32") + Path.PathSeparator + Path.GetDirectoryName(executable);
-        start.Environment["COPILOT_HOME"] = configuration;
-        start.Environment["COPILOT_GITHUB_TOKEN"] = token;
-        start.Environment["COPILOT_AUTO_UPDATE"] = "false";
-        start.Environment["COPILOT_OTEL_ENABLED"] = "false";
-        start.Environment["GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP"] = "false";
-        start.Environment["USE_TGREP"] = "false";
+        start.Environment[AIConfig.Current.Copilot.W("pathVariable")] = Path.Combine(windows, AIConfig.Current.Copilot.W("systemFolder")) + Path.PathSeparator + Path.GetDirectoryName(executable);
+        foreach (var (name, value) in AIConfig.Current.Copilot.Environment)
+            start.Environment[name] = value.Replace("{home}", configuration, StringComparison.Ordinal).Replace("{token}", token, StringComparison.Ordinal);
         return start;
     }
 
@@ -216,14 +247,14 @@ public sealed class CopilotTextClient
     {
         using var process = new Process { StartInfo = start };
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        start.Environment.TryGetValue("COPILOT_GITHUB_TOKEN", out var credential);
+        start.Environment.TryGetValue(AIConfig.Current.Copilot.W("tokenVariable"), out var credential);
         await using var capture = new CopilotOutputCapture(credential);
-        if (!process.Start()) throw new InvalidOperationException("The Copilot CLI process did not start.");
+        if (!process.Start()) throw new InvalidOperationException(AIConfig.Message("err.copilotNotStarted"));
         started?.Invoke(process);
         var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task<string> ReadAsync(StreamReader reader, bool captureOutput)
         {
-            var result = new StringBuilder(); var buffer = new char[4096];
+            var result = new StringBuilder(); var buffer = new char[AIConfig.Limit("io.copilotBufferBytes")];
             try
             {
                 while (true)
@@ -237,7 +268,7 @@ public sealed class CopilotTextClient
                     else
                     {
                         result.Append(buffer, 0, count);
-                        if (result.Length > 65_536) result.Remove(0, result.Length - 65_536);
+                        if (result.Length > AIConfig.Limit("copilot.replyChunkBytes")) result.Remove(0, result.Length - AIConfig.Limit("copilot.replyChunkBytes"));
                     }
                 }
             }
@@ -267,6 +298,7 @@ public sealed class CopilotTextClient
             }
             await running.ConfigureAwait(false);
             var collected = await capture.CompleteAsync(stop.Token).ConfigureAwait(false);
+            AIUsage.Publish(collected.Usage);
             return new CopilotProcessResult(complete ? 0 : process.ExitCode, collected.Output,
                 await errors.ConfigureAwait(false) + "\n" + collected.Error, collected.OutputIsReply, collected.EventError);
         }
@@ -283,13 +315,13 @@ public sealed class CopilotTextClient
         }
     }
 
-    private static bool IsTransient(string error) => new[] { "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "socket hang up", "HTTP 502", "HTTP 503", "HTTP 504" }
+    private static bool IsTransient(string error) => AIConfig.Current.Copilot.TransientTerms
         .Any(value => error.Contains(value, StringComparison.OrdinalIgnoreCase));
 
     private static void RemoveWorkingCopy(string path, string allowedParent)
     {
         var full = Path.GetFullPath(path); var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(allowedParent)) + Path.DirectorySeparatorChar;
-        if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("The private Copilot working path could not be verified for cleanup.");
+        if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(AIConfig.Message("err.copilotCleanup"));
         if (!Directory.Exists(full)) return;
         if (File.GetAttributes(full).HasFlag(FileAttributes.ReparsePoint)) { Directory.Delete(full, recursive: false); return; }
         // The directory was created exclusively for this run. Never follow links created by a child process.

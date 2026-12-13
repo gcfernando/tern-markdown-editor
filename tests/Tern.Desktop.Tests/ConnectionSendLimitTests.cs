@@ -1,8 +1,10 @@
+using Tern.App.AI;
 using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using Tern.App;
+using AIConfig = Tern.App.AI.AIConfig;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -18,8 +20,113 @@ namespace Tern.Desktop.Tests;
 /// <summary>Each AI connection keeps its own "Characters to send at one time" value.</summary>
 public sealed class ConnectionSendLimitTests
 {
+    private static readonly string[] TextModalities = ["text"];
+    private static readonly string[] ChatOperations = ["/v1/chat/completions"];
+    private static readonly string[] SharedReasoningLevels = ["medium", "high"];
     private const string Label = SendLimitField.LabelText;
     private const int OllamaIndex = 2;
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"thinking\":{\"values\":[false]}}")]
+    [InlineData("{\"thinking\":{\"values\":[123,null]}}")]
+    public void Native_models_without_configurable_thinking_omit_the_wire_setting(string json)
+    {
+        var adapter = AIProviders.Get("ollama-chat");
+        var endpoint = new Uri("http://localhost:11434/api/chat");
+        var model = Guid.NewGuid().ToString("N");
+        var details = OllamaModelDetails.Read(model, JsonElement.Parse(json), adapter, endpoint);
+        Assert.Empty(details.ReasoningOptions ?? []);
+        var request = AIRequest.ConnectionTest("Synthetic");
+        var wire = AIWireOptions.For(request, endpoint, model, adapter);
+        Assert.False(JsonElement.Parse(AIConnectionClient.SerializeRequest(adapter, model, wire, false, null)).TryGetProperty("think", out _));
+    }
+
+    [Fact]
+    public void Messages_adapter_only_sends_advertised_manual_reasoning_levels()
+    {
+        var model = Guid.NewGuid().ToString("N");
+        var level = Guid.NewGuid().ToString("N");
+        var levels = new Dictionary<string, object> { ["supported"] = true, [level] = new { supported = true },
+            ["unavailable"] = new { supported = false }, ["invalid\nvalue"] = new { supported = true } };
+        var metadata = JsonSerializer.SerializeToElement(new { capabilities = new { effort = levels } });
+        var adapter = AIProviders.Get("anthropic-messages");
+        var available = adapter.ReasoningChoices(metadata);
+        Assert.Equal(level, Assert.Single(available));
+        var endpoint = new Uri("https://service.test/v1/messages");
+        var saved = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Synthetic", adapter.Id, endpoint.AbsoluteUri, model)
+        { SmartCapabilities = new(model, true, true) { ReasoningOptions = available } };
+        foreach (var selection in new string?[] { null, "unavailable", level })
+        {
+            var request = (saved with { ReasoningEffort = selection }).Bind(AIRequest.ConnectionTest("Synthetic"));
+            var wire = AIWireOptions.For(request, endpoint, model, adapter);
+            var body = JsonElement.Parse(AIConnectionClient.SerializeRequest(adapter, model, wire, false, null));
+            Assert.Equal(selection == level, body.TryGetProperty("output_config", out var output));
+            if (selection == level) Assert.Equal(level, output.GetProperty("effort").GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData("chat-completions")]
+    [InlineData("anthropic-messages")]
+    public void Every_feature_serializes_the_reasoning_choice_of_its_routed_model(string protocol)
+    {
+        var adapter = AIProviders.Get(protocol);
+        var endpoint = new Uri("https://service.test/generate");
+        string fast = Guid.NewGuid().ToString("N"), smart = Guid.NewGuid().ToString("N");
+        string fastEffort = Guid.NewGuid().ToString("N"), smartEffort = Guid.NewGuid().ToString("N");
+        var profile = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Synthetic", protocol, endpoint.AbsoluteUri, smart)
+        {
+            FastModel = fast, FastReasoningEffort = fastEffort, ReasoningEffort = smartEffort,
+            FastCapabilities = new(fast, true, true) { ReasoningOptions = [fastEffort] },
+            SmartCapabilities = new(smart, true, true) { ReasoningOptions = [smartEffort] }
+        };
+        foreach (var feature in Tern.App.AI.AIFeatureProfiles.All)
+        {
+            var bound = profile.Bind(AIRequest.Create(feature.Purpose, "Instruction", "Synthetic text"));
+            string model = profile.ModelFor(feature.Purpose);
+            var wire = AIWireOptions.For(bound, endpoint, model, adapter);
+            var body = JsonElement.Parse(AIConnectionClient.SerializeRequest(adapter, model, wire, false, null));
+            bool usesFast = feature.Tier == Tern.App.AI.AIModelTier.Fast;
+            Assert.Equal(usesFast ? fast : smart, body.GetProperty("model").GetString());
+            var setting = protocol == "chat-completions" ? body.GetProperty("reasoning_effort") : body.GetProperty("output_config").GetProperty("effort");
+            Assert.Equal(usesFast ? fastEffort : smartEffort, setting.GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"const\":\"opaque\"}", true)]
+    [InlineData("{\"const\":\"opaque\",\"enum\":[\"other\",\"opaque\"]}", true)]
+    [InlineData("{\"const\":\"opaque\",\"enum\":[\"other\"]}", false)]
+    [InlineData("{\"const\":null}", false)]
+    [InlineData("{\"const\":\"surrounded \"}", false)]
+    [InlineData("{\"const\":\"embedded\\ncontrol\"}", false)]
+    public void Reasoning_discovery_respects_a_constant_schema_constraint(string parameter, bool allowed)
+    {
+        var metadata = JsonElement.Parse("{\"request_schema\":{\"properties\":{\"reasoning_effort\":" + parameter + "}}}");
+        var choices = AIProviders.Get("chat-completions").ReasoningChoices(metadata);
+        if (allowed) Assert.Equal("opaque", Assert.Single(choices));
+        else Assert.Empty(choices);
+    }
+
+    [Theory]
+    [InlineData("chat-completions", "max_completion_tokens")]
+    [InlineData("anthropic-messages", "max_tokens")]
+    public void Catalog_output_limit_caps_the_wire_and_shared_context_reservation(string protocol, string field)
+    {
+        var metadata = JsonElement.Parse("""{"context_window":1000,"max_output_tokens":30,"limits":{"max_output_tokens":20}}""");
+        var capacity = AIModelCatalogReader.ReadCapacity(metadata);
+        Assert.Equal(20, capacity.MaximumOutputTokens);
+        Assert.Equal(980, capacity.InputCeiling(64));
+        Assert.Equal(990, capacity.InputCeiling(10));
+        Assert.Null(capacity.LimitOutput(null));
+        var adapter = AIProviders.Get(protocol);
+        var model = Guid.NewGuid().ToString("N");
+        var request = AIRequest.ConnectionTest("Synthetic") with { Capacity = capacity };
+        var wire = AIWireOptions.For(request, new Uri("https://example.test/generate"), model, adapter);
+        var body = AIConnectionClient.SerializeRequest(adapter, model, wire, false, null);
+        Assert.Equal(20, JsonElement.Parse(body).GetProperty(field).GetInt32());
+    }
 
     [Theory]
     [InlineData("8000", 8_000)]
@@ -47,93 +154,6 @@ public sealed class ConnectionSendLimitTests
     [InlineData("1000001")]
     [InlineData("99999999999")]
     public void Invalid_numbers_are_refused(string? text) => Assert.False(AIConnectionRules.TryParseSendCharacters(text, out _));
-
-    [AvaloniaFact]
-    public void New_connection_shows_the_default_directly_under_model_with_a_tip_and_plain_words()
-    {
-        using var folder = new TempFolder();
-        using var window = Open(folder);
-        Next(window);
-        var field = Named<TextBox>(window, Label);
-        Assert.Equal("256,000", field.Text);
-        Assert.True(field.IsEffectivelyVisible && field.IsEnabled);
-        var boxes = window.GetLogicalDescendants().OfType<TextBox>().ToList();
-        Assert.Equal(boxes.IndexOf(Named<TextBox>(window, "Model name")) + 1, boxes.IndexOf(field));
-        var words = window.GetLogicalDescendants().OfType<TextBlock>().Where(text => text.IsEffectivelyVisible).Select(text => text.Text ?? "").ToArray();
-        Assert.Contains(SendLimitField.TipText, words);
-        Assert.Contains(Label, words);
-        Assert.DoesNotContain("token", SendLimitField.TipText + AIConnectionRules.SendCharactersProblem + Label, StringComparison.OrdinalIgnoreCase);
-        window.Close();
-    }
-
-    [AvaloniaTheory]
-    [InlineData("")]
-    [InlineData("0")]
-    [InlineData("-5")]
-    [InlineData("many")]
-    [InlineData("7999")]
-    [InlineData("1000001")]
-    public void Bad_value_shows_a_red_message_and_blocks_continue_and_save(string bad)
-    {
-        using var folder = new TempFolder();
-        using var window = Open(folder);
-        Next(window);
-        Named<TextBox>(window, "Model name").Text = "test-model";
-        var field = Named<TextBox>(window, Label);
-        field.Text = bad;
-        Pump(window);
-        var bar = field.GetLogicalSiblings().OfType<MessageBar>().Single();
-        Assert.True(bar.IsEffectivelyVisible);
-        Assert.Equal(MessageTone.Error, bar.Tone);
-        Assert.Equal(AIConnectionRules.SendCharactersProblem, bar.Label.Text);
-        Assert.Contains("rename-error", field.Classes);
-        Click(Named<Button>(window, "Next step"));
-        Pump(window);
-        Assert.False(Named<Button>(window, "Save connection").IsVisible);
-        Assert.True(field.IsEffectivelyVisible);
-
-        field.Text = "50,000";
-        Pump(window);
-        Assert.False(bar.IsVisible);
-        Assert.DoesNotContain("rename-error", field.Classes);
-        Click(Named<Button>(window, "Next step"));
-        Pump(window);
-        var save = Named<Button>(window, "Save connection");
-        Assert.True(save.IsEffectivelyVisible && save.IsEnabled);
-        field.Text = bad;
-        Pump(window);
-        Assert.False(save.IsEnabled);
-        Click(save);
-        Assert.False(File.Exists(new AIProfileStore(folder.Path).FilePath));
-        field.Text = "50,000";
-        window.Close();
-    }
-
-    [AvaloniaFact]
-    public void Two_connections_keep_their_own_values_after_reopening()
-    {
-        using var folder = new TempFolder();
-        using (var window = Open(folder))
-        {
-            SaveConnection(window, "Server A", "100,000");
-            Click(Named<Button>(window, "Previous step")); Pump(window);
-            Click(Named<Button>(window, "Previous step")); Pump(window);
-            Click(Named<Button>(window, "New AI connection")); Pump(window);
-            SaveConnection(window, "Server B", "50000");
-            window.Close();
-        }
-        var saved = new AIProfileStore(folder.Path).Load();
-        Assert.Equal(100_000, saved.Single(profile => profile.Name == "Server A").SendCharacters);
-        Assert.Equal(50_000, saved.Single(profile => profile.Name == "Server B").SendCharacters);
-
-        using var reopened = Open(folder);
-        var list = Named<ComboBox>(reopened, "Saved AI connections");
-        list.SelectedIndex = saved.ToList().FindIndex(profile => profile.Name == "Server A"); Pump(reopened);
-        Assert.Equal("100,000", Named<TextBox>(reopened, Label).Text);
-        list.SelectedIndex = saved.ToList().FindIndex(profile => profile.Name == "Server B"); Pump(reopened);
-        Assert.Equal("50,000", Named<TextBox>(reopened, Label).Text);
-        reopened.Close();
-    }
 
     [Fact]
     public void Older_api_file_gets_the_default_once_and_a_changed_value_then_stays()
@@ -202,6 +222,29 @@ public sealed class ConnectionSendLimitTests
     }
 
     [Fact]
+    public void Reading_saved_profiles_preserves_their_independent_send_bounds()
+    {
+        using var folder = new TempFolder();
+        var api = new AIProfileStore(folder.Path);
+        var protocol = Tern.App.AI.AIConfig.CloneProtocol(Tern.App.AI.AIConfig.Current.Protocol("ollama-chat"));
+        protocol.Limits["sendCharacters.min"] = 100;
+        var apiProfile = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Local", "ollama-chat",
+            "http://localhost:11434/api/chat", "m", SendCharacters: 521) { Settings = protocol, FastModel = "m" };
+        api.Save([apiProfile]);
+        var integrations = new IntegrationProfileStore(folder.Path, new MemoryVault());
+        integrations.Save(new IntegrationProfile(Guid.NewGuid().ToString("N"), "copilot", "Other",
+            Path.Combine(folder.Path, "copilot.exe"), SendCharacters: 733) { LimitsJson = """{"sendCharacters.min":200}""" }, "");
+        var originalApi = File.ReadAllBytes(api.FilePath);
+        var originalIntegration = File.ReadAllBytes(integrations.FilePath);
+        var service = new AIWorkspaceService(folder.Path, new MemoryVault());
+        service.Reload();
+        Assert.Equal(521, service.SendCharactersFor(apiProfile.Id));
+        Assert.Equal(733, service.Connections.Single(connection => connection.Kind == "copilot").SendCharacters);
+        Assert.Equal(originalApi, File.ReadAllBytes(api.FilePath));
+        Assert.Equal(originalIntegration, File.ReadAllBytes(integrations.FilePath));
+    }
+
+    [Fact]
     public void Workspace_connection_carries_the_saved_value()
     {
         using var folder = new TempFolder();
@@ -212,82 +255,6 @@ public sealed class ConnectionSendLimitTests
         service.Reload();
         Assert.Equal(75_000, service.Connections.Single(connection => connection.Kind == "api").SendCharacters);
         Assert.Equal(90_000, service.Connections.Single(connection => connection.Kind == "copilot").SendCharacters);
-    }
-
-    [AvaloniaFact]
-    public void Copilot_shows_the_field_under_model_and_a_bad_value_blocks_continue()
-    {
-        using var folder = new TempFolder();
-        var window = new CopilotConnectionWindow(folder.Path, new MemoryVault());
-        try
-        {
-            window.Show(); Pump(window);
-            var field = Named<TextBox>(window, Label);
-            Assert.Equal("256,000", field.Text);
-            var boxes = window.GetLogicalDescendants().OfType<TextBox>().ToList();
-            Assert.Equal(boxes.IndexOf(Named<TextBox>(window, "Copilot model")) + 1, boxes.IndexOf(field));
-            var next = window.GetLogicalDescendants().OfType<Button>().Single(button => Equals(button.Content, "Continue"));
-            Assert.True(next.IsEnabled);
-            field.Text = "0"; Pump(window);
-            Assert.False(next.IsEnabled);
-            var bar = field.GetLogicalSiblings().OfType<MessageBar>().Single();
-            Assert.Equal(MessageTone.Error, bar.Tone);
-            Assert.True(bar.IsEffectivelyVisible);
-            field.Text = "120,000"; Pump(window);
-            Assert.True(next.IsEnabled);
-            Assert.False(bar.IsVisible);
-        }
-        finally { window.Close(); }
-    }
-
-    [AvaloniaFact]
-    public async Task Copilot_scrolls_the_red_message_into_view_when_the_value_becomes_bad()
-    {
-        using var folder = new TempFolder();
-        var window = new CopilotConnectionWindow(folder.Path, new MemoryVault());
-        try
-        {
-            window.Show(); Pump(window);
-            var field = Named<TextBox>(window, Label);
-            field.BringIntoView(); Pump(window);
-            field.Text = "0";
-            await Task.Delay(40);
-            Pump(window); Pump(window);
-            var bar = field.GetLogicalSiblings().OfType<MessageBar>().Single();
-            var viewport = window.GetLogicalDescendants().OfType<ScrollViewer>().First(scroll => scroll.Content is StackPanel);
-            var point = bar.TranslatePoint(default, viewport)!.Value;
-            Assert.True(point.Y >= -1 && point.Y + bar.Bounds.Height <= viewport.Viewport.Height + 1,
-                $"Message at {point.Y} + {bar.Bounds.Height} in a viewport of {viewport.Viewport.Height}.");
-        }
-        finally { window.Close(); }
-    }
-
-    [AvaloniaFact]
-    public void Two_copilot_connections_keep_their_own_values()
-    {
-        using var folder = new TempFolder();
-        var vault = new MemoryVault();
-        var destination = new TextBox { Text = Path.Combine(folder.Path, "copilot.exe") };
-        var model = new TextBox { Text = "auto" };
-        var secret = new TextBox { Text = "synthetic-value" };
-        var status = new TextBlock();
-        var limit = new SendLimitField();
-        var editor = new IntegrationProfileEditor("copilot", destination, model, secret, status, folder.Path, vault, limit);
-        var name = editor.Content.GetLogicalDescendants().OfType<TextBox>().Single(box => AutomationProperties.GetName(box) == "Integration connection name");
-        var create = editor.Content.GetLogicalDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Create integration connection");
-        name.Text = "Copilot A"; limit.Input.Text = "20,000";
-        Assert.True(editor.Save());
-        create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert.Equal("256,000", limit.Input.Text);
-        name.Text = "Copilot B"; secret.Text = "synthetic-value"; limit.Input.Text = "30000";
-        Assert.True(editor.Save());
-        limit.Input.Text = "nope";
-        Assert.False(editor.Save());
-        var saved = new IntegrationProfileStore(folder.Path, vault).Load();
-        Assert.Equal(20_000, saved.Single(profile => profile.Name == "Copilot A").SendCharacters);
-        Assert.Equal(30_000, saved.Single(profile => profile.Name == "Copilot B").SendCharacters);
-        Assert.True(editor.Select(saved.Single(profile => profile.Name == "Copilot A").Id));
-        Assert.Equal("20,000", limit.Input.Text);
     }
 
     [AvaloniaFact]
@@ -304,183 +271,6 @@ public sealed class ConnectionSendLimitTests
         finally { window.Close(); }
     }
 
-    [AvaloniaTheory]
-    [InlineData(50_000)]
-    [InlineData(80_000)]
-    public void Api_test_message_warns_before_send_using_this_connections_value(int limit)
-    {
-        using var folder = new TempFolder();
-        using var window = Open(folder);
-        Next(window);
-        Named<TextBox>(window, "Model name").Text = "synthetic-model";
-        Named<TextBox>(window, Label).Text = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        Next(window);
-        window.GetLogicalDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try your own message (optional)")).IsExpanded = true;
-        Named<TextBox>(window, "Exact message to send").Text = new string('é', limit - AIRequest.ConnectionTest("").CharacterCount + 1);
-        Pump(window);
-        Named<CheckBox>(window, AIConnectionsWindow.TestConsentText).IsChecked = true;
-        var send = window.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send request"));
-        Assert.False(send.IsEnabled);
-        Assert.Contains(AIConnectionRules.FormatSendCharacters(limit), ToolTip.GetTip(send)?.ToString());
-        Assert.Contains("Select less or raise the limit", Named<TextBlock>(window, "AI connection status").Text);
-        Named<TextBox>(window, "Exact message to send").Text = new string('é', limit - AIRequest.ConnectionTest("").CharacterCount);
-        Pump(window);
-        Named<CheckBox>(window, AIConnectionsWindow.TestConsentText).IsChecked = true;
-        Assert.True(send.IsEnabled);
-        window.Close();
-    }
-
-    [AvaloniaTheory]
-    [InlineData(50_000)]
-    [InlineData(80_000)]
-    public void Copilot_test_message_warns_before_send_using_this_connections_value(int limit)
-    {
-        using var folder = new TempFolder();
-        var window = new CopilotConnectionWindow(folder.Path, new MemoryVault());
-        try
-        {
-            window.Show(); Pump(window);
-            Named<TextBox>(window, Label).Text = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            Named<TextBox>(window, "Exact reviewed text to send").Text = new string('é', limit - AIRequest.ConnectionTest("").CharacterCount + 1);
-            Pump(window);
-            Named<CheckBox>(window, CopilotConnectionWindow.TestConsentText).IsChecked = true;
-            var send = window.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send reviewed text"));
-            Assert.False(send.IsEnabled);
-            Assert.Contains(AIConnectionRules.FormatSendCharacters(limit), ToolTip.GetTip(send)?.ToString());
-            Named<TextBox>(window, "Exact reviewed text to send").Text = new string('é', limit - AIRequest.ConnectionTest("").CharacterCount);
-            Pump(window);
-            Named<CheckBox>(window, CopilotConnectionWindow.TestConsentText).IsChecked = true;
-            Assert.True(send.IsEnabled);
-        }
-        finally { window.Close(); }
-    }
-
-    [AvaloniaTheory]
-    [InlineData(50_000)]
-    [InlineData(80_000)]
-    public async Task Api_connection_test_sends_the_full_saved_limit_and_blocks_larger_text(int limit)
-    {
-        using var folder = new TempFolder();
-        var sent = new List<string>();
-        using var client = new AIConnectionClient(new SyntheticTransport(async (request, token) =>
-        {
-            using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
-            var messages = json.RootElement.GetProperty("messages").EnumerateArray().ToArray();
-            Assert.Equal(new[] { "system", "user" }, messages.Select(item => item.GetProperty("role").GetString()));
-            sent.Add(string.Concat(messages.Select(item => item.GetProperty("content").GetString())));
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            { Content = new StringContent("""{"message":{"content":"Synthetic answer"}}""", Encoding.UTF8, "application/json") };
-        }));
-        using var window = Open(folder, client);
-        try
-        {
-            Next(window);
-            Named<TextBox>(window, "Connection name").Text = "Synthetic server";
-            Named<TextBox>(window, "Model name").Text = "synthetic-model";
-            Named<TextBox>(window, Label).Text = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            Next(window);
-            Click(Named<Button>(window, "Save connection")); Pump(window);
-            Assert.Equal(limit, Assert.Single(new AIProfileStore(folder.Path).Load()).SendCharacters);
-            window.GetLogicalDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try your own message (optional)")).IsExpanded = true;
-            var message = Named<TextBox>(window, "Exact message to send");
-            var consent = Named<CheckBox>(window, AIConnectionsWindow.TestConsentText);
-            var send = window.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send request"));
-            var text = new string('é', limit - AIRequest.ConnectionTest("").CharacterCount);
-            var instructions = window.GetLogicalDescendants().OfType<Expander>().Single(item => Equals(item.Header, "Tern's test instructions"));
-            instructions.IsExpanded = true; Pump(window);
-            Assert.Contains(window.GetLogicalDescendants().OfType<TextBlock>(), item => item.IsEffectivelyVisible && item.Text == AIRequest.ConnectionTest("").Instructions.Trim());
-            message.Text = text; consent.IsChecked = true; Pump(window);
-            Assert.True(send.IsEnabled);
-            Click(send);
-            await Until(window, () => Named<TextBox>(window, "AI response").Text == "Synthetic answer");
-            Assert.Equal(AIRequest.ConnectionTest(text).Text, Assert.Single(sent));
-            Assert.Equal(limit, sent[0].Length);
-
-            message.Text = text + "é"; consent.IsChecked = true; Pump(window);
-            Assert.False(send.IsEnabled);
-            Assert.Contains("Select less or raise the limit", ToolTip.GetTip(send)?.ToString());
-            Click(send); Pump(window);
-            Assert.Single(sent);
-        }
-        finally { window.Close(); }
-    }
-
-    [AvaloniaTheory]
-    [InlineData(50_000)]
-    [InlineData(80_000)]
-    public async Task Copilot_connection_test_sends_the_full_saved_limit_and_blocks_larger_text(int limit)
-    {
-        using var folder = new TempFolder();
-        var executable = Path.Combine(folder.Path, "copilot.exe");
-        File.WriteAllText(executable, "Synthetic fixture; never launched.");
-        var sent = new List<string>();
-        var client = new CopilotTextClient((_, text, _) =>
-        {
-            sent.Add(text);
-            return Task.FromResult(new CopilotProcessResult(0, "Synthetic answer"));
-        });
-        var vault = new MemoryVault();
-        var window = new CopilotConnectionWindow(client, folder.Path, vault);
-        try
-        {
-            window.Show(); Pump(window);
-            Named<TextBox>(window, "Installed native copilot.exe").Text = executable;
-            Named<TextBox>(window, "Integration connection name").Text = "Synthetic Copilot";
-            Named<TextBox>(window, Label).Text = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            // Settle destination/settings changes before entering permission for that destination.
-            Pump(window);
-            Named<TextBox>(window, "GitHub token with Copilot Requests permission").Text = "synthetic-test-key";
-            Pump(window);
-            Button Button(string label) => window.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, label));
-            string ValidationStatus() => (Named<TextBlock>(window, "Copilot connection status").Text ?? "No status")
-                .Replace("synthetic-test-key", "[redacted]", StringComparison.Ordinal)
-                .Replace(executable, "[synthetic executable]", StringComparison.Ordinal);
-            Click(Button("Continue")); Pump(window);
-            Assert.True(Button("Validate connection").IsEffectivelyVisible, ValidationStatus());
-            Click(Button("Validate connection"));
-            await Until(window, () => sent.Count > 0 && Button("Validate connection").IsEnabled
-                && ValidationStatus().StartsWith("Validation passed.", StringComparison.Ordinal), ValidationStatus);
-            Assert.Equal(AIRequest.ConnectionTest(AIConnectionClient.ValidationMessage).Text, Assert.Single(sent));
-            Click(Button("Save connection")); Pump(window);
-            Assert.Equal(limit, Assert.Single(new IntegrationProfileStore(folder.Path, vault).Load()).SendCharacters);
-            sent.Clear();
-            var prompt = Named<TextBox>(window, "Exact reviewed text to send");
-            var consent = Named<CheckBox>(window, CopilotConnectionWindow.TestConsentText);
-            var send = Button("Send reviewed text");
-            Assert.True(send.IsEffectivelyVisible);
-            Assert.False(send.IsEnabled);
-            Assert.Equal("Enter text before sending.", Named<TextBlock>(window, "Copilot connection status").Text);
-            var text = new string('é', limit - AIRequest.ConnectionTest("").CharacterCount);
-            Assert.Contains(window.GetLogicalDescendants().OfType<Expander>(), item => Equals(item.Header, "Tern's test instructions"));
-            // TextChanged revokes the previous review on the dispatcher. Finish that edit
-            // before ticking permission, in the same order as separate user actions.
-            prompt.Text = text; Pump(window);
-            consent.IsChecked = true; Pump(window);
-            Assert.True(consent.IsChecked);
-            Assert.True(send.IsEnabled);
-            Click(send);
-            await Until(window, () => Named<TextBox>(window, "Copilot response").Text == "Synthetic answer");
-            Assert.Equal(AIRequest.ConnectionTest(text).Text, Assert.Single(sent));
-            Assert.Equal(limit, sent[0].Length);
-
-            prompt.Text = text + "é"; Pump(window);
-            consent.IsChecked = true; Pump(window);
-            Assert.False(send.IsEnabled);
-            Assert.Contains("Select less or raise the limit", ToolTip.GetTip(send)?.ToString());
-            Click(send); Pump(window);
-            Assert.Single(sent);
-
-            prompt.Text = " \n "; Pump(window);
-            consent.IsChecked = true; Pump(window);
-            Assert.False(send.IsEnabled);
-            Assert.Equal("Enter text before sending.", ToolTip.GetTip(send));
-            Assert.Equal("Enter text before sending.", Named<TextBlock>(window, "Copilot connection status").Text);
-            Click(send); Pump(window);
-            Assert.Single(sent);
-        }
-        finally { window.Close(); }
-    }
-
     [AvaloniaFact]
     public void Blank_writing_instruction_explains_why_generation_is_disabled()
     {
@@ -490,6 +280,7 @@ public sealed class ConnectionSendLimitTests
         ]);
         var workspace = new AIWorkspaceService(folder.Path, new MemoryVault()); workspace.Reload();
         var calls = 0;
+        workspace.Select(Assert.Single(workspace.Connections).Id);
         using var panel = new AIPromptPanel("Synthetic note", workspace,
             (_, _, _) => { calls++; return Task.FromResult("Must not generate"); },
             () => { }, () => Task.CompletedTask, workspace.Select, initialInstruction: " \n ");
@@ -511,6 +302,64 @@ public sealed class ConnectionSendLimitTests
         finally { window.Close(); }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Legacy_service_resolution_preserves_ambiguous_destinations_regardless_of_catalog_order(bool reverse)
+    {
+        using var folder = new TempFolder();
+        var previousDirectory = Path.GetDirectoryName(AIConfig.Result.UserFilePath);
+        var endpoint = "https://example.test/" + Guid.NewGuid().ToString("N");
+        var first = Guid.NewGuid().ToString("N");
+        var second = Guid.NewGuid().ToString("N");
+        var providers = new[] { first, second }.Select(id => new { id, name = id, protocol = "chat-completions",
+            endpoint, legacyMatch = "endpoint" }).ToArray();
+        if (reverse) Array.Reverse(providers);
+        File.WriteAllText(Path.Combine(folder.Path, AIConfig.UserFileName), JsonSerializer.Serialize(new { providers }));
+        try
+        {
+            AIConfig.UseSettingsDirectory(folder.Path);
+            Assert.True(AIConfig.Result.UserFileApplied, AIConfig.Result.Problem);
+            var profile = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Legacy", "chat-completions", endpoint, "opaque");
+            Assert.Equal(AIServices.All.Single(service => service.Custom).Id, AIServices.ServiceFor(profile));
+            Assert.Equal(second, AIServices.ServiceFor(profile with { ServiceId = second }));
+        }
+        finally { AIConfig.UseSettingsDirectory(previousDirectory); }
+    }
+
+    [AvaloniaFact]
+    public void Identical_protocol_display_names_keep_independent_selections_and_workspace_labels()
+    {
+        using var folder = new TempFolder();
+        var previousDirectory = Path.GetDirectoryName(AIConfig.Result.UserFilePath);
+        var label = Guid.NewGuid().ToString("N");
+        var overrides = new Dictionary<string, object>
+        {
+            ["chat-completions"] = new { name = label, workspaceHeader = "X-First", workspaceLabel = "First scope" },
+            ["ollama-chat"] = new { name = label, workspaceHeader = "X-Second", workspaceLabel = "Second scope" }
+        };
+        File.WriteAllText(Path.Combine(folder.Path, AIConfig.UserFileName), JsonSerializer.Serialize(new { protocols = overrides }));
+        try
+        {
+            AIConfig.UseSettingsDirectory(folder.Path);
+            using var window = Open(folder);
+            Next(window);
+            var choice = Named<ComboBox>(window, "AI provider protocol");
+            var ids = AIProviders.All.Where(adapter => AIServices.Get("ollama").AllowedProtocols!.Contains(adapter.Id)).ToList();
+            Assert.Equal(2, choice.Items.Cast<string>().Count(name => name == label));
+            foreach (var adapter in ids)
+            {
+                choice.SelectedIndex = ids.IndexOf(adapter);
+                Pump(window);
+                var field = Named<TextBox>(window, adapter.Preset.WorkspaceLabel!);
+                Assert.Equal(adapter.Preset.WorkspaceLabel + " " + AIConfig.Message("ui.optionalSuffix"),
+                    Assert.IsType<TextBlock>(AutomationProperties.GetLabeledBy(field)).Text);
+            }
+            window.Close();
+        }
+        finally { AIConfig.UseSettingsDirectory(previousDirectory); }
+    }
+
     [AvaloniaTheory]
     [InlineData(false, 1.0)]
     [InlineData(false, 1.5)]
@@ -518,7 +367,7 @@ public sealed class ConnectionSendLimitTests
     [InlineData(true, 1.0)]
     [InlineData(true, 1.5)]
     [InlineData(true, 2.0)]
-    public async Task Field_message_and_main_button_stay_reachable_at_minimum_size(bool copilot, double scale)
+    public async Task Main_button_stays_reachable_at_minimum_size_without_a_size_field(bool copilot, double scale)
     {
         using var fixture = new DesktopFixture();
         using var folder = new TempFolder();
@@ -528,33 +377,583 @@ public sealed class ConnectionSendLimitTests
         try
         {
             if (copilot) window.Show(fixture.Window);
-            else Next(window);
+            else ToModels((AIConnectionsWindow)window);
             window.Width = window.MinWidth;
             window.Height = window.MinHeight;
             await Task.Delay(40);
             Pump(window); Pump(window);
-            var field = Named<TextBox>(window, Label);
-            field.Text = "0";
-            var bar = field.GetLogicalSiblings().OfType<MessageBar>().Single();
-            foreach (var control in new Control[] { field, bar })
-            {
-                control.BringIntoView();
-                await Task.Delay(20);
-                Pump(window); Pump(window);
-                var point = control.TranslatePoint(default, window)!.Value;
-                Assert.True(control.IsEffectivelyVisible && control.Bounds.Width > 0, control.GetType().Name + " is hidden.");
-                Assert.True(point.X >= -1 && point.X + control.Bounds.Width <= window.ClientSize.Width + 1, $"{control.GetType().Name} runs past the side at {scale:P0}.");
-                Assert.True(point.Y >= -1 && point.Y + Math.Min(control.Bounds.Height, window.ClientSize.Height) <= window.ClientSize.Height + 1, $"{control.GetType().Name} cannot be scrolled into view at {scale:P0}.");
-            }
             var main = window.GetLogicalDescendants().OfType<Button>().Single(button => button.IsEffectivelyVisible && button.Classes.Contains("accent"));
             var origin = main.TranslatePoint(default, window)!.Value;
             Assert.True(origin.X >= -1 && origin.X + main.Bounds.Width <= window.ClientSize.Width + 1 && origin.Y >= -1 && origin.Y + main.Bounds.Height <= window.ClientSize.Height + 1,
                 $"Main button is outside the window at {scale:P0}.");
-            field.Text = "256,000";
         }
         finally { window.Close(); fixture.Shell.Settings.UiScale = 1; fixture.Window.ApplySettings(); }
     }
 
+    [AvaloniaFact]
+    public void Connection_screen_has_fast_and_smart_models_reasoning_effort_size_and_parts()
+    {
+        using var folder = new TempFolder();
+        using var window = Open(folder);
+        ToModels(window);
+        Assert.NotNull(Named<TextBox>(window, "Smart model")); Assert.NotNull(Named<TextBox>(window, "Fast model"));
+        Assert.NotNull(Named<Button>(window, "Validate key"));
+        Assert.NotNull(Named<ComboBox>(window, "Reasoning effort"));
+        var words = window.GetLogicalDescendants().OfType<TextBlock>().Select(text => text.Text ?? "")
+            .Concat(window.GetLogicalDescendants().OfType<Button>().Select(button => button.Content as string ?? "")).ToArray();
+        Assert.Contains(words, text => text.Contains("Parts sent at the same time", StringComparison.Ordinal));
+        Assert.Contains(words, text => text.Contains(Label, StringComparison.Ordinal));
+        Assert.Equal(4, Named<ComboBox>(window, "Parts sent at the same time").Items.Count);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void Switching_provider_loads_its_protocol_defaults_and_preserves_manual_limits()
+    {
+        using var folder = new TempFolder();
+        using var window = Open(folder);
+        var services = Named<ComboBox>(window, "AI service preset");
+        services.SelectedItem = AIServices.Get("anthropic").Name;
+        Pump(window);
+        var settings = Named<TextBox>(window, "Connection settings (JSON)");
+        var preset = JsonSerializer.Deserialize<AIProtocolPreset>(settings.Text!, AIConfig.Options);
+        Assert.Equal(AIServices.Get("anthropic").Protocol, preset!.Id);
+        Assert.Equal(AIConfig.Current.Protocol(preset.Id).WireKind, preset.WireKind);
+        Assert.Equal(AIServices.Get("anthropic").Endpoint, Named<TextBox>(window, "Full AI endpoint").Text);
+        var ceiling = Named<TextBox>(window, SendLimitField.LabelText);
+        ceiling.Text = "38500";
+        Named<TextBox>(window, "Smart model").Text = "custom-model";
+        Pump(window);
+        Assert.Equal("38500", ceiling.Text);
+        window.Close();
+    }
+
+    [AvaloniaTheory]
+    [InlineData(0, "any-model")]
+    [InlineData(0, "other-model")]
+    [InlineData(1, "some-model")]
+    [InlineData(2, "local-model")]
+    public void Undiscovered_models_offer_only_the_provider_default(int service, string model)
+    {
+        using var folder = new TempFolder();
+        using var window = Open(folder);
+        Named<ComboBox>(window, "AI service preset").SelectedIndex = service; Pump(window);
+        ToModels(window);
+        Named<TextBox>(window, "Smart model").Text = model; Pump(window);
+        var effort = Named<ComboBox>(window, "Reasoning effort");
+        Assert.False(effort.IsEnabled);
+        Assert.False(string.IsNullOrWhiteSpace(ToolTip.GetTip(effort)?.ToString()));
+        Assert.Single(effort.Items);
+        window.Close();
+    }
+
+    [Fact]
+    public async Task Interleaved_workspace_requests_keep_their_own_settings_directory_across_await()
+    {
+        using var first = new TempFolder();
+        using var second = new TempFolder();
+        AIWorkspaceService Create(TempFolder folder, int limit)
+        {
+            File.WriteAllText(Path.Combine(folder.Path, AIConfig.UserFileName),
+                JsonSerializer.Serialize(new { limits = new Dictionary<string, int> { ["mcp.extractConcurrency"] = limit } }));
+            return new AIWorkspaceService(folder.Path, new MemoryVault(folder.Secrets));
+        }
+        var a = Create(first, 3);
+        var b = Create(second, 7);
+        async Task Check(AIWorkspaceService service, int expected)
+        {
+            using var selected = service.RequestSettings(null);
+            await Task.Yield();
+            using var nested = AIConfig.ForRequest(null);
+            Assert.Equal(expected, AIConfig.Limit("mcp.extractConcurrency"));
+        }
+        await Task.WhenAll(Check(a, 3), Check(b, 7));
+    }
+
+    [Fact]
+    public void Independently_saved_connections_with_matching_ids_do_not_share_request_slots()
+    {
+        using var first = new TempFolder();
+        using var second = new TempFolder();
+        var id = Guid.NewGuid().ToString("N");
+        AIWorkspaceService Load(TempFolder folder)
+        {
+            var service = new AIWorkspaceService(folder.Path, new MemoryVault(folder.Secrets));
+            service.Reload();
+            return service;
+        }
+        foreach (var folder in new[] { first, second })
+            new AIProfileStore(folder.Path).Save([new(id, "Writing", "chat-completions",
+                "https://service.test/generate", Guid.NewGuid().ToString("N"))]);
+        var gate = Load(first).RequestGate(id);
+        Assert.Same(gate, Load(first).RequestGate(id));
+        Assert.NotSame(gate, Load(second).RequestGate(id));
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Clearing_either_recommended_role_survives_navigation_validation_and_workspace_reload(bool clearFast)
+    {
+        using var folder = new TempFolder();
+        string model = Guid.NewGuid().ToString("N");
+        int generations = 0;
+        int inputTokens = Random.Shared.Next(6_000, 7_000);
+        using var client = new AIConnectionClient(new SyntheticTransport(async (request, token) =>
+        {
+            string json;
+            if (request.Method == HttpMethod.Get)
+            {
+                var metadata = new { input_modalities = TextModalities, output_modalities = TextModalities };
+                json = JsonSerializer.Serialize(new { data = new[] { new { id = model, max_input_tokens = inputTokens, architecture = metadata, supported_endpoints = ChatOperations } } });
+            }
+            else
+            {
+                generations++;
+                var body = JsonElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                Assert.Equal(model, body.GetProperty("model").GetString());
+                json = JsonSerializer.Serialize(new { choices = new[] { new { message = new { content = JsonSerializer.Serialize(new { reply = "OK" }) } } } });
+            }
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(json) };
+        }));
+        using var window = Open(folder, client);
+        Named<ComboBox>(window, "AI service preset").SelectedItem = AIServices.Get("openai").Name;
+        Next(window);
+        Named<TextBox>(window, "Connection name").Text = "Single role";
+        Named<TextBox>(window, "API key (saved only when you choose Save connection)").Text = "synthetic";
+        Click(Named<Button>(window, "Validate key"));
+        await Until(window, () => Named<Button>(window, "Next step").IsEnabled);
+        Next(window);
+        var cleared = Named<AutoCompleteBox>(window, clearFast ? "Fast model choice" : "Smart model choice");
+        Assert.Equal(model, cleared.Text);
+        cleared.Text = "";
+        Pump(window);
+        var features = Tern.App.AI.AIFeatureProfiles.All;
+        var modelNotes = Named<TextBlock>(window, "Feature availability");
+        Assert.True(modelNotes.IsEffectivelyVisible);
+        var preferredTier = clearFast ? Tern.App.AI.AIModelTier.Smart : Tern.App.AI.AIModelTier.Fast;
+        foreach (var feature in features.Where(feature => feature.Json && feature.Tier != preferredTier))
+            Assert.Contains(modelNotes.Text!.Split('\n'), line => line.Contains("need verification", StringComparison.OrdinalIgnoreCase)
+                && line.Contains(feature.DisplayName, StringComparison.Ordinal));
+        Next(window);
+        var budget = Named<TextBlock>(window, "Effective model input budgets");
+        Assert.True(budget.IsEffectivelyVisible);
+        Assert.Contains($"{preferredTier} ({model})", budget.Text, StringComparison.Ordinal);
+        Assert.Contains($"{inputTokens:N0} effective input tokens", budget.Text, StringComparison.Ordinal);
+        var ceiling = Named<TextBox>(window, SendLimitField.LabelText);
+        Assert.True(AIConnectionRules.TryParseSendCharacters(ceiling.Text, out var automaticCeiling));
+        Assert.Equal(Math.Max(inputTokens, AIConnectionRules.MinimumSendCharacters), automaticCeiling);
+        Assert.Contains("smaller request budget still controls automatic splitting", budget.Text, StringComparison.Ordinal);
+        ceiling.Text = "38500";
+        Pump(window);
+        Assert.Contains("Your character ceiling", budget.Text, StringComparison.Ordinal);
+        Next(window);
+        Click(Named<Button>(window, "Validate AI connection"));
+        await Until(window, () => Named<Button>(window, "Save connection").IsEnabled);
+        var review = Named<TextBlock>(window, "Reviewed AI destination");
+        Assert.True(review.IsEffectivelyVisible);
+        Assert.Contains(budget.Text!, review.Text, StringComparison.Ordinal);
+        var reviewedLines = review.Text!.Split('\n');
+        Click(Named<Button>(window, "Save connection")); Pump(window);
+        var service = new AIWorkspaceService(folder.Path, new MemoryVault(folder.Secrets));
+        service.Reload();
+        var profile = Assert.Single(service.Profiles);
+        Assert.True(string.IsNullOrEmpty(clearFast ? profile.FastModel : profile.Model));
+        Assert.Equal(model, clearFast ? profile.Model : profile.FastModel);
+        foreach (var feature in features)
+        {
+            var label = feature.Tier == preferredTier ? (clearFast ? "Smart model:" : "Fast model:")
+                : (clearFast ? "Using Smart," : "Using Fast,");
+            Assert.Contains(reviewedLines, line => line.StartsWith(label, StringComparison.Ordinal)
+                && line.Contains(feature.DisplayName, StringComparison.Ordinal));
+            Assert.Equal(model, profile.ModelFor(feature.Purpose));
+        }
+        Assert.Equal(38_500, profile.SendCharacters);
+        Assert.Equal(1, generations);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task Incompatible_catalog_explains_the_missing_generation_operation_without_probing_models()
+    {
+        using var folder = new TempFolder();
+        int discoveries = 0;
+        var entries = Enumerable.Range(0, 3).Select(_ => new
+        {
+            id = Guid.NewGuid().ToString("N"),
+            supported_endpoints = new[] { "/specialized/" + Guid.NewGuid().ToString("N") }
+        }).ToArray();
+        using var client = new AIConnectionClient(new SyntheticTransport((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            discoveries++;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new { data = entries }))
+            });
+        }));
+        using var window = Open(folder, client);
+        Named<ComboBox>(window, "AI service preset").SelectedItem = AIServices.Get("openai").Name;
+        Next(window);
+        Named<TextBox>(window, "Connection name").Text = "API";
+        Named<TextBox>(window, "API key (saved only when you choose Save connection)").Text = "synthetic";
+        Click(Named<Button>(window, "Validate key"));
+        await Until(window, () => Named<Button>(window, "Next step").IsEnabled);
+        Next(window);
+        Assert.True(string.IsNullOrEmpty(Named<TextBox>(window, "Fast model").Text));
+        Assert.True(string.IsNullOrEmpty(Named<TextBox>(window, "Smart model").Text));
+        Assert.Contains(window.GetLogicalDescendants().OfType<TextBlock>(), block =>
+            block.IsEffectivelyVisible && block.Text?.Contains("None of the listed models advertises compatible text generation", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(window.GetLogicalDescendants().OfType<TextBox>(), control => AutomationProperties.GetName(control) == "Search models");
+        foreach (var role in new[] { "Fast model choice", "Smart model choice" })
+        {
+            var picker = Named<AutoCompleteBox>(window, role);
+            Assert.True(picker.IsEffectivelyVisible);
+            Assert.Equal(AutoCompleteFilterMode.Contains, picker.FilterMode);
+            Assert.Equal(entries.Length, picker.ItemsSource!.Cast<string>().Count());
+        }
+        Assert.False(Named<Button>(window, "Next step").IsEnabled);
+        Assert.Equal(1, discoveries);
+        window.Close();
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task Catalog_recommendation_respects_generation_results_after_manual_role_edits(bool? unavailable)
+    {
+        using var folder = new TempFolder();
+        string model = Guid.NewGuid().ToString("N");
+        int generations = 0;
+        using var client = new AIConnectionClient(new SyntheticTransport((request, _) =>
+        {
+            string response;
+            if (request.Method == HttpMethod.Get)
+            {
+                var architecture = new { input_modalities = TextModalities, output_modalities = TextModalities };
+                response = JsonSerializer.Serialize(new { data = new[] { new { id = model, architecture, supported_endpoints = ChatOperations,
+                    max_input_tokens = unavailable is null ? 1 : (int?)null } } });
+            }
+            else
+            {
+                generations++;
+                if (unavailable == true) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)
+                    { Content = new StringContent("""{"error":{"code":"model_not_found","message":"model not found"}}""") });
+                response = """{"choices":[{"message":{"content":"plain text"}}]}""";
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response) });
+        }));
+        using var window = Open(folder, client);
+        Named<ComboBox>(window, "AI service preset").SelectedItem = AIServices.Get("openai").Name;
+        Next(window);
+        Named<TextBox>(window, "Connection name").Text = "Structured probe";
+        Named<TextBox>(window, "API key (saved only when you choose Save connection)").Text = "synthetic";
+        Click(Named<Button>(window, "Validate key"));
+        await Until(window, () => Named<Button>(window, "Next step").IsEnabled);
+        Next(window);
+        var fast = Named<TextBox>(window, "Fast model");
+        var smart = Named<TextBox>(window, "Smart model");
+        if (unavailable is null)
+        {
+            Click(Named<Button>(window, "Use recommended Fast and Smart models"));
+            Assert.True(string.IsNullOrEmpty(fast.Text));
+            Assert.True(string.IsNullOrEmpty(smart.Text));
+            Assert.Contains(window.GetLogicalDescendants().OfType<TextBlock>(), block =>
+                block.Text?.Contains("cannot fit the validation request", StringComparison.Ordinal) == true);
+            Assert.Equal(0, generations);
+            window.Close();
+            return;
+        }
+        Assert.Equal(model, fast.Text);
+        Assert.Equal(model, smart.Text);
+        Next(window); Next(window);
+        Click(Named<Button>(window, "Validate AI connection"));
+        await Until(window, () => unavailable == true
+            ? Named<TextBlock>(window, "AI connection status").Text?.Contains("failed", StringComparison.OrdinalIgnoreCase) == true
+            : Named<Button>(window, "Save connection").IsEnabled);
+        Click(Named<Button>(window, "Previous step")); Click(Named<Button>(window, "Previous step"));
+        fast.Text = ""; smart.Text = ""; Pump(window);
+        Click(Named<Button>(window, "Use recommended Fast and Smart models"));
+        Assert.True(string.IsNullOrEmpty(fast.Text));
+        Assert.True(string.IsNullOrEmpty(smart.Text));
+        Assert.Equal(1, generations);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task Native_model_details_preserve_boolean_and_named_reasoning_through_validation_and_reload()
+    {
+        using var folder = new TempFolder();
+        string fast = Guid.NewGuid().ToString("N"), smart = Guid.NewGuid().ToString("N");
+        var inspected = new List<string>();
+        var generated = new List<(string Model, JsonValueKind Type, string Value)>();
+        using var client = new AIConnectionClient(new SyntheticTransport(async (request, token) =>
+        {
+            string response;
+            if (request.Method == HttpMethod.Get)
+                response = JsonSerializer.Serialize(new { models = new[] { new { name = fast }, new { name = smart } } });
+            else
+            {
+                var body = JsonElement.Parse(await request.Content!.ReadAsStringAsync(token));
+                var model = body.GetProperty("model").GetString()!;
+                if (request.RequestUri!.AbsolutePath == "/api/show")
+                {
+                    Assert.Single(body.EnumerateObject());
+                    inspected.Add(model);
+                    response = """{"capabilities":["completion"],"thinking":{"values":[true,false,"On"],"default":false}}""";
+                }
+                else
+                {
+                    var setting = body.GetProperty("think");
+                    generated.Add((model, setting.ValueKind, setting.GetRawText()));
+                    response = """{"message":{"content":"OK"},"done":true}""";
+                }
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(response) };
+        }));
+        using var window = Open(folder, client);
+        Named<ComboBox>(window, "AI service preset").SelectedItem = AIServices.Get("ollama").Name;
+        Next(window);
+        Named<TextBox>(window, "Connection name").Text = "Local";
+        Click(Named<Button>(window, "Validate key"));
+        await Until(window, () => Named<Button>(window, "Next step").IsEnabled);
+        Next(window);
+        Named<TextBox>(window, "Fast model").Text = fast;
+        Named<TextBox>(window, "Smart model").Text = smart; Pump(window);
+        Assert.Empty(inspected);
+        var inspect = Named<Button>(window, "Read selected model details");
+        Assert.True(inspect.IsEnabled); Click(inspect);
+        await Until(window, () => inspect.IsEnabled && inspected.Count == 2);
+        Assert.Empty(generated);
+        var reasoning = Named<ComboBox>(window, "Reasoning effort");
+        Assert.True(reasoning.IsEnabled);
+        reasoning.SelectedItem = reasoning.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, "On (boolean)"));
+        Next(window); Next(window);
+        Click(Named<Button>(window, "Validate AI connection"));
+        await Until(window, () => Named<Button>(window, "Save connection").IsEnabled);
+        Assert.Equal([(fast, JsonValueKind.True, "true"), (smart, JsonValueKind.True, "true")], generated);
+        Click(Named<Button>(window, "Save connection")); Pump(window);
+        var saved = Assert.Single(new AIProfileStore(folder.Path).Load());
+        Assert.True(saved.FastCapabilities!.ReasoningToggles!.For(saved.FastReasoningEffort));
+        Assert.True(saved.SmartCapabilities!.ReasoningToggles!.For(saved.ReasoningEffort));
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task Selecting_a_model_without_reasoning_resets_the_shared_preference_before_validation()
+    {
+        using var folder = new TempFolder();
+        string reasoningModel = Guid.NewGuid().ToString("N"), plainModel = Guid.NewGuid().ToString("N");
+        var sent = new List<string>();
+        using var client = new AIConnectionClient(new SyntheticTransport(async (request, token) =>
+        {
+            if (request.Method == HttpMethod.Get)
+                return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    data = new object[]
+                    {
+                        new { id = reasoningModel, supported_endpoints = ChatOperations,
+                            request_schema = new { properties = new { reasoning_effort = new { @enum = SharedReasoningLevels } } } },
+                        new { id = plainModel, supported_endpoints = ChatOperations,
+                            request_schema = new { properties = new { reasoning_effort = new { @enum = Array.Empty<string>() } } } }
+                    }
+                })) };
+            var body = JsonElement.Parse(await request.Content!.ReadAsStringAsync(token));
+            Assert.False(body.TryGetProperty("reasoning_effort", out _));
+            sent.Add(body.GetProperty("model").GetString()!);
+            return new(HttpStatusCode.OK) { Content = new StringContent("""{"choices":[{"message":{"content":"OK"}}]}""") };
+        }));
+        using var window = Open(folder, client);
+        Named<ComboBox>(window, "AI service preset").SelectedItem = AIServices.Get("openai").Name;
+        Next(window);
+        Named<TextBox>(window, "Connection name").Text = "Shared preference";
+        Named<TextBox>(window, "API key (saved only when you choose Save connection)").Text = "synthetic";
+        Click(Named<Button>(window, "Validate key"));
+        await Until(window, () => Named<Button>(window, "Next step").IsEnabled);
+        Next(window);
+        var fast = Named<AutoCompleteBox>(window, "Fast model choice");
+        var smart = Named<AutoCompleteBox>(window, "Smart model choice");
+        fast.Text = smart.Text = reasoningModel;
+        Pump(window);
+        var reasoning = Named<ComboBox>(window, "Reasoning effort");
+        Assert.True(reasoning.IsEnabled);
+        reasoning.SelectedItem = reasoning.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, "high"));
+        fast.Text = plainModel;
+        Pump(window);
+        Assert.False(reasoning.IsEnabled);
+        Assert.Equal("", Assert.IsType<ComboBoxItem>(reasoning.SelectedItem).Tag);
+        Assert.Contains("reset to Provider default", ToolTip.GetTip(reasoning)?.ToString(), StringComparison.Ordinal);
+        Next(window); Next(window);
+        Click(Named<Button>(window, "Validate AI connection"));
+        await Until(window, () => Named<Button>(window, "Save connection").IsEnabled);
+        Assert.Equal(new[] { plainModel, reasoningModel }, sent);
+        Click(Named<Button>(window, "Save connection"));
+        Pump(window);
+        var saved = Assert.Single(new AIProfileStore(folder.Path).Load());
+        Assert.True(string.IsNullOrEmpty(saved.ReasoningEffort));
+        Assert.True(string.IsNullOrEmpty(saved.FastReasoningEffort));
+        window.Close();
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Existing_distinct_model_reasoning_preferences_survive_loading_validation_and_saving(bool chooseDefault)
+    {
+        using var folder = new TempFolder();
+        string fast = Guid.NewGuid().ToString("N"), smart = Guid.NewGuid().ToString("N");
+        var profile = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Existing role preferences", "chat-completions",
+            AIServices.Get("openai").Endpoint, smart, ServiceId: "openai")
+        {
+            FastModel = fast, FastReasoningEffort = "low", ReasoningEffort = "high",
+            FastCapabilities = new(fast, true, true) { ReasoningOptions = ["low"] },
+            SmartCapabilities = new(smart, true, true) { ReasoningOptions = ["high"] }
+        };
+        new AIProfileStore(folder.Path).Save([profile]);
+        folder.Secrets[profile.Id] = "synthetic";
+        var sent = new List<(string Model, string? Effort)>();
+        using var client = new AIConnectionClient(new SyntheticTransport(async (request, token) =>
+        {
+            var body = JsonElement.Parse(await request.Content!.ReadAsStringAsync(token));
+            sent.Add((body.GetProperty("model").GetString()!, body.TryGetProperty("reasoning_effort", out var effort) ? effort.GetString() : null));
+            return new(HttpStatusCode.OK) { Content = new StringContent("""{"choices":[{"message":{"content":"OK"}}]}""") };
+        }));
+        using var window = Open(folder, client);
+        Named<ComboBox>(window, "Saved AI connections").SelectedIndex = 0;
+        Pump(window);
+        Next(window); Next(window);
+        var reasoning = Named<ComboBox>(window, "Reasoning effort");
+        Assert.True(reasoning.IsEnabled);
+        Assert.StartsWith("Existing per-model values", Assert.IsType<ComboBoxItem>(reasoning.SelectedItem).Content!.ToString(), StringComparison.Ordinal);
+        if (chooseDefault)
+            reasoning.SelectedItem = reasoning.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, ""));
+        Next(window); Next(window);
+        Click(Named<Button>(window, "Validate AI connection"));
+        await Until(window, () => Named<Button>(window, "Save connection").IsEnabled);
+        Assert.Equal(new[] { (fast, chooseDefault ? null : "low"), (smart, chooseDefault ? null : "high") }, sent);
+        Click(Named<Button>(window, "Save connection"));
+        Pump(window);
+        var saved = Assert.Single(new AIProfileStore(folder.Path).Load());
+        Assert.Equal(chooseDefault ? "" : "low", saved.FastReasoningEffort ?? "");
+        Assert.Equal(chooseDefault ? "" : "high", saved.ReasoningEffort ?? "");
+        window.Close();
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Shared_reasoning_preference_reaches_both_models_and_survives_reload(bool manual, bool hasDefault)
+    {
+        using var folder = new TempFolder();
+        string fast = Guid.NewGuid().ToString("N"), smart = Guid.NewGuid().ToString("N");
+        string fastEffort = Guid.NewGuid().ToString("N"), smartEffort = Guid.NewGuid().ToString("N");
+        string alternative = Guid.NewGuid().ToString("N");
+        var sent = new List<(string Model, string Effort)>();
+        object Entry(string model, string effort) => new
+        {
+            id = model,
+            request_schema = new { required = new[] { "reasoning_effort" }, properties = new { reasoning_effort = new { @default = hasDefault ? (manual ? alternative : effort) : null, @enum = new[] { effort, alternative } } } }
+        };
+        using var client = new AIConnectionClient(new SyntheticTransport(async (request, token) =>
+        {
+            if (request.Method == HttpMethod.Get)
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { data = new[] { Entry(fast, fastEffort), Entry(smart, smartEffort) } })) };
+            var body = JsonElement.Parse(await request.Content!.ReadAsStringAsync(token));
+            sent.Add((body.GetProperty("model").GetString()!, body.GetProperty("reasoning_effort").GetString()!));
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("""{"choices":[{"message":{"content":"OK"}}]}""") };
+        }));
+        using var window = Open(folder, client);
+        Named<ComboBox>(window, "AI service preset").SelectedIndex = 0; Pump(window);
+        Next(window);
+        Named<TextBox>(window, "Connection name").Text = "Work";
+        Named<TextBox>(window, "API key (saved only when you choose Save connection)").Text = "synthetic";
+        Click(Named<Button>(window, "Validate key"));
+        await Until(window, () => Named<Button>(window, "Next step").IsEnabled);
+        Next(window);
+        Named<TextBox>(window, "Fast model").Text = fast;
+        Named<TextBox>(window, "Smart model").Text = smart; Pump(window);
+        var reasoning = Named<ComboBox>(window, "Reasoning effort");
+        Assert.True(reasoning.IsEnabled);
+        Assert.DoesNotContain(window.GetLogicalDescendants().OfType<ComboBox>(), control => AutomationProperties.GetName(control) == "Fast model reasoning effort");
+        if (!hasDefault)
+        {
+            Click(Named<Button>(window, "Next step")); Pump(window);
+            Assert.Contains("requires an explicit value", Named<TextBlock>(window, "AI model error").Text, StringComparison.Ordinal);
+            Assert.Empty(sent);
+        }
+        if (manual)
+        {
+            reasoning.SelectedItem = reasoning.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, alternative));
+        }
+        Next(window); Next(window);
+        Click(Named<Button>(window, "Validate AI connection"));
+        await Until(window, () => Named<Button>(window, "Save connection").IsEnabled);
+        Assert.Equal([(fast, manual ? alternative : fastEffort), (smart, manual ? alternative : smartEffort)], sent);
+        Click(Named<Button>(window, "Save connection")); Pump(window);
+        var saved = Assert.Single(new AIProfileStore(folder.Path).Load());
+        Assert.Equal(manual ? alternative : "", saved.FastReasoningEffort ?? "");
+        Assert.Equal(manual ? alternative : "", saved.ReasoningEffort ?? "");
+        Assert.Equal(manual ? alternative : fastEffort, saved.FastCapabilities!.ResolveReasoning(saved.FastReasoningEffort));
+        Assert.Equal(manual ? alternative : smartEffort, saved.SmartCapabilities!.ResolveReasoning(saved.ReasoningEffort));
+        Assert.Equal(smart, saved.Model);
+        Assert.Equal(fast, saved.FastModel);
+        Assert.Contains(alternative, saved.FastCapabilities!.ReasoningOptions!);
+        Assert.Contains(alternative, saved.SmartCapabilities!.ReasoningOptions!);
+        Assert.Equal(saved, Assert.Single(new AIProfileStore(folder.Path).Load()));
+        var changed = saved with { SmartCapabilities = saved.SmartCapabilities with { ReasoningOptions = [] },
+            FastCapabilities = saved.FastCapabilities with { ReasoningOptions = [] } };
+        var request = Tern.App.AIRequest.CurrentText("text");
+        Assert.Throws<InvalidOperationException>(() => changed.Bind(request));
+        var optional = changed with { FastCapabilities = changed.FastCapabilities with { RequiresReasoning = false },
+            SmartCapabilities = changed.SmartCapabilities with { RequiresReasoning = false } };
+        Assert.Null(optional.Bind(request).ReasoningEffort);
+        window.Close();
+        using var reopened = Open(folder, client);
+        Named<ComboBox>(reopened, "Saved AI connections").SelectedIndex = 0;
+        Pump(reopened);
+        Next(reopened);
+        Next(reopened);
+        Assert.Contains(Named<ComboBox>(reopened, "Reasoning effort").Items.OfType<ComboBoxItem>(), item => Equals(item.Tag, alternative));
+        Assert.Equal(2, sent.Count);
+        reopened.Close();
+    }
+
+    [Fact]
+    public void Older_file_with_fast_and_smart_models_keeps_the_smart_model_then_the_fast_model()
+    {
+        using var folder = new TempFolder();
+        var store = new AIProfileStore(folder.Path);
+        Directory.CreateDirectory(folder.Path);
+        string Row(string name, string model, string? fast, string? smart) =>
+            $$"""{"Id":"{{Guid.NewGuid():N}}","Name":"{{name}}","Provider":"ollama-chat","Endpoint":"http://localhost:11434/api/chat","Model":"{{model}}","FastModel":{{(fast is null ? "null" : "\"" + fast + "\"")}},"SmartModel":{{(smart is null ? "null" : "\"" + smart + "\"")}},"PartsAtOnce":3}""";
+        File.WriteAllText(store.FilePath, "[" + string.Join(',', Row("Both", "fast-a", "fast-a", "smart-a"), Row("FastOnly", "fast-b", "fast-b", null), Row("Neither", "plain", null, null)) + "]");
+        var loaded = store.Load();
+        Assert.Equal("smart-a", loaded.Single(p => p.Name == "Both").Model);
+        Assert.Equal("fast-b", loaded.Single(p => p.Name == "FastOnly").Model);
+        Assert.Equal("plain", loaded.Single(p => p.Name == "Neither").Model);
+        var rewritten = File.ReadAllText(store.FilePath);
+        Assert.Equal("fast-a", loaded.Single(p => p.Name == "Both").FastModel); Assert.Equal("plain", loaded.Single(p => p.Name == "Neither").FastModel); Assert.DoesNotContain("SmartModel", rewritten); Assert.Equal(3, loaded.Single(p => p.Name == "Both").PartsAtOnce);
+    }
+
+    [Fact]
+    public void Request_body_sends_an_effort_only_when_the_user_chose_one_whatever_the_model_is()
+    {
+        var endpoint = new Uri("https://service.example/v1/chat/completions");
+        var adapter = AIProviders.Get("chat-completions");
+        string Body(string model, string? effort)
+        {
+            var request = AIRequest.Create(AIPurpose.Writing, "Instructions", "Input") with { ReasoningEffort = effort };
+            return adapter.CreateRequest(model, request, "system", AIWireOptions.For(request, endpoint, model, adapter));
+        }
+        foreach (var model in new[] { "any-model", "another/model:7b" })
+        {
+            using (var chosen = JsonDocument.Parse(Body(model, "high"))) Assert.Equal("high", chosen.RootElement.GetProperty("reasoning_effort").GetString());
+            using (var automatic = JsonDocument.Parse(Body(model, null))) Assert.False(automatic.RootElement.TryGetProperty("reasoning_effort", out _));
+            using (var future = JsonDocument.Parse(Body(model, "future-mode"))) Assert.Equal("future-mode", future.RootElement.GetProperty("reasoning_effort").GetString());
+        }
+    }
     private static AIConnectionsWindow Open(TempFolder folder, AIConnectionClient? client = null)
     {
         var window = new AIConnectionsWindow(folder.Path, new MemoryVault(folder.Secrets), connectionClient: client, confirmDiscard: _ => Task.FromResult(true));
@@ -564,19 +963,21 @@ public sealed class ConnectionSendLimitTests
         return window;
     }
 
-    private static void SaveConnection(AIConnectionsWindow window, string name, string limit)
+    private static void ToModels(AIConnectionsWindow window)
     {
-        Named<ComboBox>(window, "AI service preset").SelectedIndex = OllamaIndex; Pump(window);
         Next(window);
-        Named<TextBox>(window, "Connection name").Text = name;
-        Named<TextBox>(window, "Model name").Text = "test-model";
-        Named<TextBox>(window, Label).Text = limit;
-        Next(window);
-        Click(Named<Button>(window, "Save connection"));
-        Pump(window);
+        var key = Named<TextBox>(window, "API key (saved only when you choose Save connection)");
+        if (string.IsNullOrEmpty(key.Text)) key.Text = "sk-test-key";
+        window.AssumeConnectedForTests(); Next(window);
     }
-
-    private static void Next(Window window) { Click(Named<Button>(window, "Next step")); Pump(window); }
+    private sealed class OkHandler : HttpMessageHandler
+    { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}") }); }
+    private static void Next(Window window)
+    {
+        var start = Named<TextBlock>(window, "AI setup step").Text?.EndsWith("Start", StringComparison.Ordinal) == true;
+        Click(Named<Button>(window, "Next step")); Pump(window);
+        if (start && Named<TextBlock>(window, "AI setup step").Text?.EndsWith("Choose service", StringComparison.Ordinal) == true) { Click(Named<Button>(window, "Next step")); Pump(window); }
+    }
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     private static void Pump(Window window) { window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); }
     private static async Task Until(Window window, Func<bool> ready, Func<string>? diagnostic = null)

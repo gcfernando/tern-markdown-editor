@@ -10,18 +10,23 @@ namespace Tern.Workspaces;
 public sealed class WorkspaceWatcher : IDisposable
 {
     private readonly FileSystemWatcher _watcher;
-    private readonly WorkspaceFilter _filter;
+    private volatile WorkspaceFilter _filter;
     private readonly WorkspaceDebounce _debounce;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly Timer _timer;
     private readonly Lock _gate = new();
     private readonly ChangeCoalescer _coalescer = new();
+    private readonly Func<string, bool>? _includeNonDocument;
+    private bool _policyPending;
+    private long _policyGeneration;
     private bool _disposed;
 
-    public WorkspaceWatcher(string root, WorkspaceFilter? filter = null, TimeSpan? debounce = null, TimeSpan? maxLatency = null)
+    public WorkspaceWatcher(string root, WorkspaceFilter? filter = null, TimeSpan? debounce = null, TimeSpan? maxLatency = null,
+        Func<string, bool>? includeNonDocument = null)
     {
         Root = WorkspacePaths.Normalize(root);
         _filter = filter ?? new WorkspaceFilter(Root);
+        _includeNonDocument = includeNonDocument;
         _debounce = new WorkspaceDebounce(debounce ?? TimeSpan.FromMilliseconds(300), maxLatency ?? TimeSpan.FromSeconds(2));
         _timer = new Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
 
@@ -51,17 +56,60 @@ public sealed class WorkspaceWatcher : IDisposable
 
     public void Stop() => _watcher.EnableRaisingEvents = false;
 
+    public long PolicyGeneration { get { lock (_gate) return _policyGeneration; } }
+    public bool IsPolicyPending { get { lock (_gate) return _policyPending; } }
+
+    /// <summary>Buffers uncertain events until a pending settings policy has been scanned.</summary>
+    public void BeginPolicyTransition()
+    {
+        lock (_gate)
+        {
+            _policyPending = true;
+            _policyGeneration++;
+        }
+    }
+
+    public void RefreshPolicy()
+    {
+        var generation = PolicyGeneration;
+        SetPolicy(new WorkspaceFilter(Root, _filter.Options, requireReadableIgnoreFile: true), generation);
+    }
+
+    /// <summary>Uses the same captured admission policy as the current workspace scan.</summary>
+    public void SetPolicy(WorkspaceFilter policy, long observedGeneration)
+    {
+        if (!WorkspacePaths.PathsEqual(Root, policy.Root))
+            throw new ArgumentException("Policy belongs to another workspace.", nameof(policy));
+        lock (_gate)
+        {
+            _filter = policy;
+            if (_policyGeneration == observedGeneration) _policyPending = false;
+        }
+    }
+
     private void OnEvent(string path, WorkspaceChangeKind kind)
     {
-        if (!_filter.IsRelevantChange(path))
+        if (IsPolicyFile(path))
         {
+            QueueRescan();
+            return;
+        }
+        var filter = _filter;
+        if (!filter.IsRelevantChange(path))
+        {
+            QueueUncertainChange(filter, path);
             return;
         }
 
         var isDirectory = kind != WorkspaceChangeKind.Deleted && Directory.Exists(path);
-        if (kind != WorkspaceChangeKind.Deleted && !isDirectory && !_filter.IsDocument(path))
+        if (kind != WorkspaceChangeKind.Deleted && !isDirectory && !filter.IsDocument(path))
         {
-            return;
+            if (_includeNonDocument?.Invoke(path) != true
+                || filter.IsFileExcluded(WorkspacePaths.GetRelative(Root, path)))
+            {
+                QueueUncertainChange(filter, path);
+                return;
+            }
         }
 
         lock (_gate)
@@ -90,8 +138,16 @@ public sealed class WorkspaceWatcher : IDisposable
 
     private void OnRenamed(string oldPath, string newPath)
     {
-        var oldRelevant = _filter.IsRelevantChange(oldPath);
-        var newRelevant = _filter.IsRelevantChange(newPath);
+        if (IsPolicyFile(oldPath) || IsPolicyFile(newPath))
+        {
+            QueueRescan();
+            return;
+        }
+        var filter = _filter;
+        var oldRelevant = filter.IsRelevantChange(oldPath);
+        var newRelevant = filter.IsRelevantChange(newPath);
+        if (!oldRelevant) QueueUncertainChange(filter, oldPath);
+        if (!newRelevant) QueueUncertainChange(filter, newPath);
         if (!oldRelevant && !newRelevant)
         {
             return;
@@ -118,10 +174,37 @@ public sealed class WorkspaceWatcher : IDisposable
         }
     }
 
+    private bool IsPolicyFile(string path)
+        => WorkspacePaths.PathsEqual(path, Path.Combine(Root, WorkspaceScanOptions.IgnoreFileName));
+
+    private void QueueRescan()
+    {
+        lock (_gate)
+        {
+            _policyPending = true;
+            _policyGeneration++;
+            _coalescer.RequireRescan();
+            Schedule();
+        }
+    }
+
+    private void QueueUncertainChange(WorkspaceFilter observed, string path)
+    {
+        if (!WorkspacePaths.IsUnder(Root, path)) return;
+        lock (_gate)
+        {
+            if (!_policyPending && ReferenceEquals(observed, _filter)) return;
+            _coalescer.RequireRescan();
+            Schedule();
+        }
+    }
+
     private void OnError()
     {
         lock (_gate)
         {
+            _policyPending = true;
+            _policyGeneration++;
             _coalescer.RequireRescan();
             Schedule();
         }

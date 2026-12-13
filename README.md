@@ -9,13 +9,12 @@ Write notes, maintain project documentation and organize folders of ordinary Mar
 
 ## Features
 
-- Source, Split and Reading modes, document tabs, a reference pane, themes and focus mode.
+- Source, Split and Reading modes, document tabs, a reference pane, fourteen contrast-checked themes (see [themes](docs/user-guide.md#appearance-and-readable-interface-text)) and focus mode.
 - Native preview without a browser engine: tables, task lists, footnotes, code, images, front matter, bounded math and supported Mermaid diagrams.
 - Library folders and workspaces, outline, backlinks, broken-link repair, statistics, Quick Open and SQLite full-text workspace search.
 - Encoding and line-ending preservation, atomic saves, external-change comparison and merge, local saved-text history and recovery checkpoints.
 - HTML, PDF and text export, formatted print preview with direct Windows printing, image insertion and portable local attachment copies on Save As.
 - Nineteen beginner lessons in five courses and optional, explicitly reviewed AI writing and MCP tool requests.
-- Explore your notes: ask in everyday language and get a short AI answer from your own notes, with a link to every source. It uses the global AI selection, opens AI setup when needed, shows which notes will be read, sends no note text until you press Get my answer, and can create a reviewed A4 decision report.
 
 ![Tern in Split view with Markdown source, native reading preview, Library and Outline inspector](docs/images/gui/split-midnight.png)
 
@@ -23,7 +22,7 @@ The screenshot shows an existing note in Split view. See the [user guide](docs/u
 
 ## Download and run
 
-Open [GitHub Releases](https://github.com/gcfernando/tern-markdown-editor/releases) and choose a complete Windows x64 release. Version 1.0.5 provides **Tern-1.0.5.msi**, a standalone **Tern.exe**, **Tern-win-x64.zip**, and **SHA256SUMS.txt**. Source-code archives do not run the application.
+Open [GitHub Releases](https://github.com/gcfernando/tern-markdown-editor/releases) and choose a complete Windows x64 release. Version 1.0.6 provides **Tern-1.0.6.msi**, a standalone **Tern.exe**, **Tern-win-x64.zip**, and **SHA256SUMS.txt**. Source-code archives do not run the application.
 
 - The **MSI** installs for your user and registers Markdown support. It preserves your default app.
 - The standalone **Tern.exe** runs the editor directly, with its runtime and native dependencies bundled.
@@ -42,7 +41,6 @@ Press `Ctrl+N`, write a heading and a few sentences, then press `Ctrl+S` to choo
 | Open notes or browse a folder | `Ctrl+O`, `Ctrl+Shift+O` or **+ Add** in the Library |
 | Find a note or command | Quick Open (`Ctrl+K`) or Command Palette (`Ctrl+Shift+P`) |
 | Search text | Find (`Ctrl+F`), Replace (`Ctrl+H`) or workspace search (`Ctrl+Shift+F`) |
-| Ask about workspace notes | **Edit → Explore your notes** (`Ctrl+Alt+F2`); ask, check your notes, then press **Get my answer** |
 | Add a link or picture | Insert Link (`Ctrl+Shift+K`) or the Format menu |
 | Learn or configure a feature | `F1` opens the guide; `Ctrl+,` opens Settings |
 | Export or print | Export as… (`Ctrl+Shift+E`), or Print preview… (`Ctrl+P`), then **Print…** |
@@ -55,7 +53,7 @@ The editor eagerly loads files up to **64 MiB**; this is a memory guard, not a r
 
 Settings controls appearance, fonts, wrapping, layout, shortcuts, session restoration and workspace exclusions. Configuration uses `%APPDATA%\Tern`; local state, recovery and search indexes use `%LOCALAPPDATA%\Tern`. `TERN_DATA_ROOT` selects an isolated root with separate settings, state, recovery and index directories. Back up important notes and state before clearing or replacing them.
 
-Saved AI connection keys use Windows Credential Manager; unsaved keys remain in memory. Optional requests can transmit a complete active note, a question or reviewed tool arguments. Remote images default to Ask, with per-document consent and Always/Never settings. The Offline toggle blocks image requests, URL import, AI, MCP and Copilot. Read [privacy, credentials and network access](docs/privacy.md) before opening confidential or untrusted content.
+Saved AI connection keys use Windows Credential Manager; unsaved keys remain in memory. AI providers, headers, limits and prompts are configuration, not code; see [AI configuration](docs/ai-configuration.md). Optional requests can transmit a complete active note or a question. Remote images default to Ask, with per-document consent and Always/Never settings. The Offline toggle blocks image requests, URL import, AI, MCP and Copilot. Read [privacy, credentials and network access](docs/privacy.md) before opening confidential or untrusted content.
 
 ## Development and testing
 
@@ -68,11 +66,11 @@ dotnet test Tern.slnx -c Release --no-build --no-restore -m:1
 dotnet run --project src/Tern.Desktop -c Release --no-build
 ```
 
-Dependencies and lockfiles are pinned. The current build suppresses compiler warnings and does not treat them as errors; a zero-warning build is not an unsuppressed-warning check. Eight test projects cover application, filesystem, rendering, workspace, headless UI and security behavior; benchmarks are separate. The unfiltered test command includes external-corpus and interactive Windows checks that need additional inputs. The reproducible gate has six explicit filter clauses excluding eight cases; native Windows recycle/restore has also passed separately. It does not establish full native acceptance. See [development](docs/development.md) and the [validation record](docs/BEGINNER_REVIEW_VALIDATION.md).
+Dependencies and lockfiles are pinned. Compiler and recommended analyzer warnings are visible, and nullable compiler warnings are errors; other diagnostics remain under triage. Eight test projects cover application, filesystem, rendering, workspace, headless UI and security behavior; benchmarks are separate. The unfiltered test command includes external-corpus and interactive Windows checks that need additional inputs. The reproducible gate has six explicit filter clauses excluding eight cases; native Windows recycle/restore has also passed separately. It does not establish full native acceptance. See [development](docs/development.md) and the [validation record](docs/BEGINNER_REVIEW_VALIDATION.md).
 
 ## Automated releases
 
-The [release workflow](https://github.com/gcfernando/tern-markdown-editor/actions/workflows/release.yml) is configured to build, run its documented automated gate and package Windows x64, then publish a separate main-branch preview after required checks succeed. Preview tags identify the run and source commit; application version remains **1.0.5**. A failed check must not be described as a verified release.
+The [release workflow](https://github.com/gcfernando/tern-markdown-editor/actions/workflows/release.yml) is configured to build, run its documented automated gate and package Windows x64, then publish a separate main-branch preview after required checks succeed. Preview tags identify the run and source commit. The current development version is **1.0.7**, not an authorized release. A failed check must not be described as a verified release.
 
 For a local candidate, use `./tools/BuildRelease.ps1`; it publishes, invokes the packaging helper and smokes the extracted application. The legacy `./scripts/publish.ps1` remains available for a local self-contained publish. These have different output directories; the [release guide](docs/releases.md) explains each and the unsigned/manual-acceptance limitations.
 
@@ -106,7 +104,7 @@ The previous README's detailed workflow and architecture reference is preserved 
 
 The [current GUI task guide](docs/gui-tasks.md) documents the implemented controls and synthetic screenshots. Native screen-reader, physical-DPI, printer, clipboard and clean-machine startup checks still require verification on Windows.
 
-Version **1.0.6** is the current development version. See the [changelog](CHANGELOG.md) for its AI writing, interface, template, Help and diagram changes. The published-release details below remain those of 1.0.5 until 1.0.6 is released.
+See the [changelog](CHANGELOG.md) for development changes. The published download details above remain those of 1.0.6 until another release is authorized and published.
 
 Version **1.0.5** updates onboarding, ten starter templates, authoring dialogs, task rendering and actual PDF page selection. Windows distributions include MSI, standalone Tern.exe and the portable ZIP. See the [illustrated workflows](docs/workflows-1.0.5.md) and [release notes](docs/release-notes-1.0.5.md).
 

@@ -55,7 +55,7 @@ public sealed class LiveSessionPersistenceTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         restarted.FileService.AfterReadForLoadAsync = async path =>
         {
-            if (path != second) return;
+            if (!WorkspacePaths.PathsEqual(path, second)) return;
             paused.TrySetResult();
             await release.Task;
         };
@@ -66,9 +66,87 @@ public sealed class LiveSessionPersistenceTests
             await Task.Delay(800);
             Assert.Equal(2, store.Load().Tabs.Count);
             Assert.Single(restarted.Tabs);
+            Assert.False(restarted.SaveSession());
+            Assert.Contains("restoration is still in progress", restarted.StatusMessage);
+            Assert.Equal(new[] { first, second }, store.Load().Tabs.Select(tab => tab.Path));
         }
         finally { release.TrySetResult(); await restoration; }
         Assert.Equal(2, restarted.Tabs.Count);
+    }
+
+    [Fact]
+    public async Task Exit_during_session_restoration_keeps_the_complete_session_and_workspace_context()
+    {
+        using var f = new ShellFixture();
+        var root = Path.Combine(f.Docs, "Company");
+        Directory.CreateDirectory(root);
+        WorkspaceDefinition.Create(root, "Company");
+        var first = await f.WriteAsync("Company/first.md", "# First");
+        var second = await f.WriteAsync("Company/second.md", "# Second");
+        var contexts = new WorkspaceContextStore(f.Shell.Paths.StateDirectory);
+        contexts.Save(root, new WorkspaceWorkingContext([new("first.md", 3, 10), new("second.md", 4, 20)], "second.md", "Reading"));
+        var originalContext = await File.ReadAllBytesAsync(contexts.PathFor(root));
+        var store = new SessionStore(f.Shell.Paths.StateDirectory);
+        f.Shell.Dispose();
+        Assert.True(store.Save(new SessionSnapshot(root, [new(first, 0, 0), new(second, 0, 0)], first, null,
+            new Dictionary<string, FileViewState>()) { OpenWorkspaceRoots = [root] }));
+        var dialogs = new ScriptedDialogs();
+        using var restarted = new ShellViewModel(f.Shell.Paths, dialogs, new RecordingLauncher());
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        restarted.FileService.AfterReadForLoadAsync = async path =>
+        {
+            if (!WorkspacePaths.PathsEqual(path, second)) return;
+            paused.TrySetResult();
+            await release.Task;
+        };
+        var restoration = restarted.RestoreSessionAsync();
+        try
+        {
+            await paused.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Until(() => restarted.OpenWorkspaces.Any(workspace => WorkspacePaths.PathsEqual(root, workspace.Root)));
+            Assert.False(await restarted.PrepareExitAsync(new WindowLayoutHint(0, 0, 800, 600, false, 260, true)));
+            Assert.Contains("workspace context was kept", Assert.Single(dialogs.MetadataPrompts), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(originalContext, await File.ReadAllBytesAsync(contexts.PathFor(root)));
+            Assert.Equal(new[] { first, second }, store.Load().Tabs.Select(tab => tab.Path));
+            Assert.Single(restarted.Tabs);
+        }
+        finally { release.TrySetResult(); await restoration; }
+        Assert.Equal(2, restarted.Tabs.Count);
+    }
+
+    [Fact]
+    public async Task Exit_anyway_during_restoration_keeps_the_previous_session_and_does_not_attach_late_tabs()
+    {
+        using var f = new ShellFixture();
+        var first = await f.WriteAsync("first.md", "# First");
+        var second = await f.WriteAsync("second.md", "# Second");
+        var store = new SessionStore(f.Shell.Paths.StateDirectory);
+        f.Shell.Dispose();
+        Assert.True(store.Save(new SessionSnapshot(null, [new(first, 0, 0), new(second, 0, 0)], first, null,
+            new Dictionary<string, FileViewState>())));
+        var dialogs = new ScriptedDialogs();
+        dialogs.MetadataResponses.Enqueue(MetadataFailureChoice.Continue);
+        using var restarted = new ShellViewModel(f.Shell.Paths, dialogs, new RecordingLauncher());
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        restarted.FileService.AfterReadForLoadAsync = async path =>
+        {
+            if (!WorkspacePaths.PathsEqual(path, second)) return;
+            paused.TrySetResult();
+            await release.Task;
+        };
+        var restoration = restarted.RestoreSessionAsync();
+        try
+        {
+            await paused.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(await restarted.PrepareExitAsync(new WindowLayoutHint(0, 0, 800, 600, false, 260, true)));
+            Assert.Empty(restarted.Tabs);
+        }
+        finally { release.TrySetResult(); await restoration; }
+        Assert.Empty(restarted.Tabs);
+        Assert.Equal(new[] { first, second }, store.Load().Tabs.Select(tab => tab.Path));
+        Assert.Equal("# Second", await File.ReadAllTextAsync(second));
     }
 
     [Fact]
@@ -98,7 +176,7 @@ public sealed class LiveSessionPersistenceTests
         await Until(() => store.Load().Tabs.Count == 1);
         Assert.Equal(layout, store.Load().Window);
         await f.Shell.OpenFileAsync(await f.WriteAsync("second.md", "# Second"));
-        Assert.True(f.Shell.ResetApplication(new ResetOptions(RecentHistory: false, SessionState: true)));
+        Assert.True(await f.Shell.ResetApplicationAsync(new ResetOptions(RecentHistory: false, SessionState: true)));
         await Task.Delay(800);
         Assert.Empty(store.Load().Tabs);
         Assert.Equal(2, f.Shell.Tabs.Count);

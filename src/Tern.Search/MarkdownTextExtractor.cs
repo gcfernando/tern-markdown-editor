@@ -60,15 +60,24 @@ public static partial class MarkdownTextExtractor
     [GeneratedRegex(@"[*_~]{1,3}(?=\S)|(?<=\S)[*_~]{1,3}|\\(?=[\\`*_{}\[\]()#+\-.!|<>~])", RegexOptions.None, 1000)]
     private static partial Regex EmphasisRegex();
 
-    public static ExtractedDocument Extract(string path, string text, MarkdownProfile profile = MarkdownProfile.Extended)
+    public static ExtractedDocument Extract(string path, string text, MarkdownProfile profile = MarkdownProfile.Extended) =>
+        Extract(path, text, profile, CancellationToken.None);
+
+    public static ExtractedDocument Extract(string path, string text, MarkdownProfile profile, CancellationToken cancellationToken)
+        => Extract(path, text, profile, null, cancellationToken);
+
+    internal static ExtractedDocument Extract(string path, string text, MarkdownProfile profile,
+        MarkdownAnalysis? analysis, CancellationToken cancellationToken)
     {
-        var analysis = MarkdownAnalyzer.Analyze(text, profile);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (analysis is null || analysis.Profile != profile || analysis.CharacterCount != text.Length)
+            analysis = MarkdownAnalyzer.Analyze(text, profile, cancellationToken);
         var front = analysis.FrontMatter is { } fm ? FrontMatterReader.Read(fm.Yaml) : FrontMatterFields.Empty;
 
-        var lines = SplitLines(text);
+        var lines = SplitLines(text, cancellationToken);
         var frontEndLine = analysis.FrontMatter is { } range ? analysis.Lines.LineOf(Math.Max(range.Range.Start, range.Range.End - 1)) : 0;
         var codeLines = new bool[lines.Count];
-        MarkLinesInFences(lines, frontEndLine, codeLines);
+        MarkLinesInFences(lines, frontEndLine, codeLines, cancellationToken);
 
         var body = new StringBuilder(text.Length);
         var tags = new HashSet<string>(StringComparer.Ordinal);
@@ -79,6 +88,7 @@ public static partial class MarkdownTextExtractor
 
         for (var i = 0; i < lines.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (i > 0)
             {
                 body.Append('\n');
@@ -108,7 +118,7 @@ public static partial class MarkdownTextExtractor
             ? front.Title!.Trim()
             : headings.FirstOrDefault(h => h.Length > 0) ?? Path.GetFileNameWithoutExtension(path);
         var bodyText = body.ToString();
-        var count = Tokenizer.Tokenize(bodyText).Count;
+        var count = Tokenizer.Tokenize(bodyText, cancellationToken).Count;
         return new ExtractedDocument(title, headings, [.. tags.Order(StringComparer.Ordinal)], bodyText, count);
     }
 
@@ -170,12 +180,13 @@ public static partial class MarkdownTextExtractor
         }
     }
 
-    private static void MarkLinesInFences(List<string> lines, int startLine, bool[] codeLines)
+    private static void MarkLinesInFences(List<string> lines, int startLine, bool[] codeLines, CancellationToken cancellationToken)
     {
         char fenceChar = '\0';
         var fenceLength = 0;
         for (var i = startLine; i < lines.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var match = FenceRegex().Match(lines[i]);
             if (fenceChar == '\0')
             {
@@ -199,12 +210,16 @@ public static partial class MarkdownTextExtractor
         }
     }
 
-    internal static List<string> SplitLines(string text)
+    internal static List<string> SplitLines(string text) => SplitLines(text, CancellationToken.None);
+
+    internal static List<string> SplitLines(string text, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var lines = new List<string>();
         var start = 0;
         for (var i = 0; i < text.Length; i++)
         {
+            if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (text[i] == '\n')
             {
                 lines.Add(text[start..(i > start && text[i - 1] == '\r' ? i - 1 : i)]);
@@ -217,6 +232,7 @@ public static partial class MarkdownTextExtractor
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         lines.Add(text[start..]);
         return lines;
     }

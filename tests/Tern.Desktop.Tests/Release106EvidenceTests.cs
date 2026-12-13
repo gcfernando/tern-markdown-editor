@@ -1,4 +1,4 @@
-using System.Net.Http;
+﻿using System.Net.Http;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
@@ -92,8 +92,8 @@ public sealed partial class AIWritingWorkflowTests
         f.Window.Editor.Select("# Release notes\n\n".Length, selected.Length);
         f.Window.ShowAIWritingPrompt("Rewrite");
         Pump(f.Window);
-        var panel = Assert.Single(f.Window.OverlayLayer.Children.OfType<AIPromptPanel>());
-        Find<TextBox>(panel, "AI writing question").Text = "Make this shorter";
+        var panel = f.Window.WritingPanel!;
+        Find<ProseBox>(panel, "AI writing question").Text = "Make this shorter";
         Save(f.Window, $"ai-prompt-{theme}");
         Click(Find<Button>(panel, "Generate AI suggestion"));
         // The bar is revealed after a short delay so instant responses do not flash.

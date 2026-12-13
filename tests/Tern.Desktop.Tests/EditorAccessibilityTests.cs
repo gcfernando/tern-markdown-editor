@@ -3,6 +3,7 @@ using Avalonia.Automation.Peers;
 using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -16,6 +17,126 @@ namespace Tern.Desktop.Tests;
 
 public sealed class EditorAccessibilityTests
 {
+    [AvaloniaFact]
+    public void Undisplayed_buffer_stays_lazy_until_an_edit_and_preserves_undo_and_snapshot()
+    {
+        var buffer = new AvaloniaDocumentBuffer("original");
+        var snapshot = buffer.CaptureTextSnapshot();
+        Assert.Equal("original", buffer.GetText());
+        Assert.Equal(8, buffer.Length);
+        Assert.False(buffer.IsMaterialized);
+        Assert.False(buffer.Undo());
+        Assert.False(buffer.IsMaterialized);
+
+        buffer.Apply([TextEdit.Insert(8, " edit")]);
+        Assert.True(buffer.IsMaterialized);
+        Assert.Equal("original edit", buffer.GetText());
+        Assert.Equal("original", snapshot());
+        Assert.True(buffer.Undo());
+        Assert.Equal("original", buffer.GetText());
+        Assert.True(buffer.Redo());
+        Assert.Equal("original edit", buffer.GetText());
+    }
+
+    [AvaloniaFact]
+    public void Long_line_state_tracks_edits_splits_joins_and_undo()
+    {
+        var buffer = new AvaloniaDocumentBuffer(new string('a', 4_096) + "\r\nshort");
+        var states = new List<bool>();
+        buffer.LongLineStateChanged += (_, _) => states.Add(buffer.HasLongLines);
+        Assert.False(buffer.HasLongLines);
+        buffer.Document.Insert(4_096, "x");
+        Assert.True(buffer.HasLongLines);
+        buffer.Document.Insert(2_000, "\n");
+        Assert.False(buffer.HasLongLines);
+        Assert.True(buffer.Undo());
+        Assert.True(buffer.HasLongLines);
+        Assert.True(buffer.Redo());
+        Assert.False(buffer.HasLongLines);
+
+        buffer.Document.Insert(buffer.Document.TextLength, new string('b', 4_097));
+        Assert.True(buffer.HasLongLines);
+        buffer.Document.Remove(2_000, 1);
+        Assert.True(buffer.HasLongLines);
+        buffer.Document.Insert(2_000, "\n");
+        Assert.True(buffer.HasLongLines);
+        buffer.Document.Remove(buffer.Document.TextLength - 4_097, 4_097);
+        Assert.False(buffer.HasLongLines);
+        Assert.Equal([true, false, true, false, true, false], states);
+        Assert.Equal(new string('a', 2_000) + "\n" + new string('a', 2_096) + "x\r\nshort", buffer.GetText());
+    }
+
+    [AvaloniaFact]
+    public async Task Source_long_line_scrolling_is_explicit_reversible_and_per_document()
+    {
+        using var fixture = new DesktopFixture();
+        fixture.Shell.Settings.WordWrap = true;
+        fixture.Window.ApplySettings();
+        var source = new string('a', 6_000);
+        var longTab = fixture.Shell.NewDocument(source);
+        fixture.Window.UpdateLayout();
+        Assert.False(fixture.Window.Editor.WordWrap);
+        Assert.True(fixture.Window.SourceLongLineBanner.IsVisible);
+        Assert.Equal("Wrap anyway", fixture.Window.SourceLongLineToggle.Content);
+        Assert.True(fixture.Shell.Settings.WordWrap);
+        Assert.Equal(source, longTab.CurrentText);
+
+        fixture.Window.SourceLongLineToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(fixture.Window.Editor.WordWrap);
+        Assert.Equal("Use scrolling", fixture.Window.SourceLongLineToggle.Content);
+        fixture.Window.UpdateLayout();
+        fixture.Window.SourceLongLineToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.False(fixture.Window.Editor.WordWrap);
+
+        var shortTab = fixture.Shell.NewDocument("Short note");
+        Assert.True(fixture.Window.Editor.WordWrap);
+        Assert.False(fixture.Window.SourceLongLineBanner.IsVisible);
+        fixture.Shell.ActiveTab = longTab;
+        Assert.False(fixture.Window.Editor.WordWrap);
+        Assert.Equal(source, fixture.Window.Editor.Document.Text);
+
+        fixture.Window.Editor.Document.Insert(3_000, "\n");
+        Assert.True(fixture.Window.Editor.WordWrap);
+        Assert.False(fixture.Window.SourceLongLineBanner.IsVisible);
+        await fixture.Window.RunCommandAsync(CommandIds.Undo);
+        Assert.False(fixture.Window.Editor.WordWrap);
+        Assert.True(fixture.Window.SourceLongLineBanner.IsVisible);
+        Assert.Equal(source, longTab.CurrentText);
+        fixture.Shell.ActiveTab = shortTab;
+        Assert.True(fixture.Window.Editor.WordWrap);
+    }
+
+    [AvaloniaFact]
+    public void Reference_long_line_override_is_independent_of_source()
+    {
+        using var fixture = new DesktopFixture();
+        fixture.Window.Width = 1_440;
+        fixture.Window.Height = 900;
+        fixture.Shell.Settings.WordWrap = true;
+        fixture.Window.ApplySettings();
+        var longTab = fixture.Shell.NewDocument(new string('x', 5_000));
+        var shortTab = fixture.Shell.NewDocument("Short source");
+        fixture.Window.ToggleReferencePane();
+        fixture.Window.ReferenceTabs.SelectedItem = longTab;
+        fixture.Window.UpdateLayout();
+        Assert.True(fixture.Window.Editor.WordWrap);
+        Assert.False(fixture.Window.ReferenceEditor.WordWrap);
+        Assert.True(fixture.Window.ReferenceLongLineBanner.IsVisible);
+
+        fixture.Window.ReferenceLongLineToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(fixture.Window.ReferenceEditor.WordWrap);
+        Assert.True(fixture.Window.Editor.WordWrap);
+        fixture.Window.ReferenceTabs.SelectedItem = shortTab;
+        Assert.False(fixture.Window.ReferenceLongLineBanner.IsVisible);
+        fixture.Window.ReferenceTabs.SelectedItem = longTab;
+        Assert.True(fixture.Window.ReferenceEditor.WordWrap);
+        Assert.Equal("Use scrolling", fixture.Window.ReferenceLongLineToggle.Content);
+        fixture.Window.ReferenceLongLineToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.False(fixture.Window.ReferenceEditor.WordWrap);
+        Assert.Equal(new string('x', 5_000), fixture.Window.ReferenceEditor.Document.Text);
+        Assert.Equal("Short source", shortTab.CurrentText);
+    }
+
     [AvaloniaFact]
     public void Source_peer_exposes_real_unicode_text_and_explicit_name()
     {
@@ -145,8 +266,8 @@ public sealed class EditorAccessibilityTests
         foreach (var id in new[] { "view.readCurrentLine", "view.readDocumentStatus" })
         {
             Assert.True(f.Shell.Registry.TryGet(id, out _), $"Missing accessibility command: {id}");
-            Assert.True(Gesture.TryParse(f.Shell.Registry.GetGesture(id), out var gesture));
-            Assert.False(gesture.CollidesWithAltGr);
+            Assert.Null(f.Shell.Registry.GetGesture(id));
+            Assert.Contains(Tern.App.Palette.CommandPaletteModel.Filter(f.Shell.Registry, null), item => item.CommandId == id);
         }
         await f.Window.RunCommandAsync("view.readCurrentLine");
         Assert.Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(f.Window.StatusPosition));

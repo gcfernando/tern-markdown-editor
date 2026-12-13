@@ -7,6 +7,19 @@ namespace Tern.Workspaces.Tests;
 public sealed class WorkspaceScannerTests(ITestOutputHelper output)
 {
     [Fact]
+    public async Task Entry_limit_is_reported_as_incomplete_without_materializing_the_remaining_directory()
+    {
+        using var dir = new TempDirectory();
+        for (var i = 0; i < 300; i++) dir.Write($"note-{i:D3}.md", "content");
+
+        var snapshot = await new WorkspaceScanner(new WorkspaceScanOptions { MaxEntries = 24 }).ScanAsync(dir.Path);
+
+        Assert.False(snapshot.IsComplete);
+        Assert.Contains(snapshot.Warnings, warning => warning.Kind == ScanWarningKind.EntryLimit);
+        Assert.InRange(snapshot.Files.Count, 0, 24);
+    }
+
+    [Fact]
     public async Task Incremental_files_preserve_old_snapshots_and_copy_only_changed_ancestors()
     {
         using var dir = new TempDirectory();
@@ -52,6 +65,26 @@ public sealed class WorkspaceScannerTests(ITestOutputHelper output)
             new WorkspaceChangeSet([new(WorkspaceChangeKind.Deleted, dir.Combine("keep.md"))], false)));
         Assert.Equal(1, before.Tree.FileCount);
         Assert.Single(before.Files);
+    }
+
+    [Fact]
+    public async Task Incremental_refresh_refuses_unreadable_ignore_rules_and_succeeds_after_retry()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("keep.md", "original");
+        dir.Write(WorkspaceScanOptions.IgnoreFileName, "private.md\n");
+        var scanner = new WorkspaceScanner();
+        var before = await scanner.ScanAsync(dir.Path);
+        dir.Write("keep.md", "updated");
+        var changes = new WorkspaceChangeSet([new(WorkspaceChangeKind.Changed, dir.Combine("keep.md"))], false);
+
+        using (var locked = new FileStream(dir.Combine(WorkspaceScanOptions.IgnoreFileName), FileMode.Open,
+            FileAccess.Read, FileShare.None))
+            await Assert.ThrowsAnyAsync<IOException>(() => scanner.TryRefreshFilesAsync(before, changes));
+
+        var refreshed = await scanner.TryRefreshFilesAsync(before, changes);
+        Assert.NotNull(refreshed);
+        Assert.Equal(7, Assert.Single(refreshed.Files).Length);
     }
 
     [Fact]
@@ -243,6 +276,40 @@ public sealed class WorkspaceScannerTests(ITestOutputHelper output)
         var warning = Assert.Single(snapshot.Warnings);
         Assert.Equal(ScanWarningKind.FileTooLarge, warning.Kind);
         Assert.EndsWith("big.md", warning.Path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Warning_list_is_bounded_and_the_scan_stays_incomplete()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("small.md", "x");
+        for (var i = 0; i < 30; i++) dir.Write($"big-{i}.md", new string('x', 50));
+
+        var snapshot = await new WorkspaceScanner(new WorkspaceScanOptions { MaxFileSizeBytes = 10, MaxDetailedWarnings = 5 }).ScanAsync(dir.Path);
+
+        Assert.Equal(["small.md"], snapshot.Files.Select(f => f.RelativePath));
+        Assert.Equal(5, snapshot.Warnings.Count(w => w.Kind == ScanWarningKind.FileTooLarge));
+        var summary = Assert.Single(snapshot.Warnings, w => w.Kind == ScanWarningKind.WarningsSuppressed);
+        Assert.Contains("25", summary.Message);
+        Assert.False(snapshot.IsComplete);
+    }
+
+    [Fact]
+    public async Task A_very_deep_tree_is_walked_iteratively_and_a_partial_depth_scan_is_labelled_incomplete()
+    {
+        using var dir = new TempDirectory();
+        var relative = "";
+        for (var i = 0; i < 150; i++) relative = Path.Combine(relative, "d");
+        dir.Write(Path.Combine(relative, "deep.md"), "# deep");
+
+        var full = await new WorkspaceScanner().ScanAsync(dir.Path);
+        Assert.Single(full.Files);
+        Assert.True(full.IsComplete);
+
+        var limited = await new WorkspaceScanner(new WorkspaceScanOptions { MaxDepth = 3 }).ScanAsync(dir.Path);
+        Assert.Empty(limited.Files);
+        Assert.False(limited.IsComplete);
+        Assert.Contains(limited.Warnings, w => w.Kind == ScanWarningKind.DepthLimit);
     }
 
     [Fact]

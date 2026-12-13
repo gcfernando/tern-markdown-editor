@@ -1,3 +1,4 @@
+using Tern.App.AI;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text;
@@ -6,7 +7,7 @@ using Tern.Export;
 namespace Tern.App.Knowledge;
 
 public sealed record KnowledgeCachedNote(KnowledgeSource Source, string Text);
-public sealed record KnowledgeCachedCoverage(int Read, int Total, int Notes, IReadOnlyList<string> NotRead);
+public sealed record KnowledgeCachedCoverage(int Read, long Total, int Notes, IReadOnlyList<string> NotRead);
 
 /// <summary>One fully checked result. Every local format derives from this exact immutable report.</summary>
 public sealed class KnowledgeCheckedContent
@@ -36,7 +37,7 @@ public sealed class KnowledgeCheckedContent
 
     public static KnowledgeCheckedContent Create(DecisionReport report, IReadOnlyList<(KnowledgeSource Source, string Text)> notes, IReadOnlyList<string> remainingIssues)
     {
-        if (remainingIssues.Count != 0) throw new InvalidOperationException("The report still needs checking. Correct its issues before sharing.");
+        if (remainingIssues.Count != 0) throw new InvalidOperationException(AIConfig.Message("err.knowledgeCheckedContent.theReportStillNeedsCheckingCorrectItsIssuesBeforeSharing"));
         KnowledgeReportBuilder.ValidateManagementContent(report);
         KnowledgeReportBuilder.ValidateEvidence(report, notes);
         return new(report);

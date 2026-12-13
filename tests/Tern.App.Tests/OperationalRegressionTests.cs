@@ -7,10 +7,13 @@ namespace Tern.App.Tests;
 
 public sealed class OperationalRegressionTests
 {
+    private static readonly string[] ConflictActions = ["keep", "disk", "merge", "copy"];
+    private static readonly bool[] BooleanValues = [false, true];
+
     public static IEnumerable<object[]> ConflictCases() =>
-        from action in new[] { "keep", "disk", "merge", "copy" }
-        from dirty in new[] { false, true }
-        from deleted in new[] { false, true }
+        from action in ConflictActions
+        from dirty in BooleanValues
+        from deleted in BooleanValues
         select new object[] { action, dirty, deleted };
 
     [Theory]

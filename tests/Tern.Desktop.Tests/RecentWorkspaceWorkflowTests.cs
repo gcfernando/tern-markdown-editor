@@ -31,6 +31,8 @@ public sealed class RecentWorkspaceWorkflowTests
         {
             await window.ShowNavAsync("Recent"); Pump(window);
             var list = window.FindControl<ListBox>("SideList")!;
+            await Until(window, () => list.Items.OfType<SideRow>().Any(r => r.IsWorkspace
+                && r.ReferenceHint is { IsChecking: false, Invalidated: false, Result: not null }));
             var row = Assert.Single(list.Items.OfType<SideRow>(), r => r.IsWorkspace);
             Assert.Equal("Company", row.Title);
             Assert.Contains(root, row.Detail);
@@ -80,7 +82,8 @@ public sealed class RecentWorkspaceWorkflowTests
         fixture.Shell.Recent.AddWorkspace(path);
         await fixture.Window.ShowNavAsync("Recent"); Pump(fixture.Window);
         var list = fixture.Window.FindControl<ListBox>("SideList")!;
-        var row = Assert.Single(list.Items.OfType<SideRow>(), r => r.IsWorkspace);
+        var row = await fixture.WaitForReferenceAsync(path);
+        Assert.Single(list.Items.OfType<SideRow>(), r => r.IsWorkspace);
         Assert.True(row.IsMissing);
         list.SelectedItem = row;
         await Until(fixture.Window, () => fixture.Shell.StatusMessage.StartsWith("Could not open workspace", StringComparison.Ordinal));

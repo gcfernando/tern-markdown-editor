@@ -4,6 +4,10 @@ namespace Tern.UnitTests.Markdown;
 
 public sealed class HtmlAnchorAnalysisTests
 {
+    private static readonly string[] ExpectedHeadings = ["A safe title & more", "A safe title & more"];
+    private static readonly string[] ExpectedAnchors = ["top", "a-safe-title--more-1"];
+    private static readonly string[] ExpectedExplicitAnchors = ["first", "legacy"];
+
     [Fact]
     public void Explicit_aliases_and_raw_headings_have_exact_utf16_source_ranges()
     {
@@ -12,8 +16,8 @@ public sealed class HtmlAnchorAnalysisTests
         Assert.Equal(3, analysis.ExplicitAnchors.Count);
         Assert.Equal(text.IndexOf("<a id", StringComparison.Ordinal), analysis.ExplicitAnchors["toc"].Start);
         Assert.Equal(analysis.ExplicitAnchors["toc"], analysis.ExplicitAnchors["legacy"]);
-        Assert.Equal(new[] { "A safe title & more", "A safe title & more" }, analysis.Headings.Select(h => h.Text));
-        Assert.Equal(new[] { "top", "a-safe-title--more-1" }, analysis.Headings.Select(h => h.Anchor));
+        Assert.Equal(ExpectedHeadings, analysis.Headings.Select(h => h.Text));
+        Assert.Equal(ExpectedAnchors, analysis.Headings.Select(h => h.Anchor));
         Assert.Equal(5, analysis.Headings[0].Line);
         Assert.Equal(text.IndexOf("<h1", StringComparison.Ordinal), analysis.Headings[0].Range.Start);
         Assert.Equal("<h1 id=\"top\">A <em>safe</em> title &amp; more</h1>", text[analysis.Headings[0].Range.Start..analysis.Headings[0].Range.End]);
@@ -34,7 +38,7 @@ public sealed class HtmlAnchorAnalysisTests
         var longId = new string('x', 257);
         var text = $"<a id=\"first\" id=\"second\" name=\"legacy\" name=\"other\"></a>\n\n<a id=\"first\"></a>\n\n<a id=\"bad name\"></a><a id=\"{longId}\"></a><a id=\"&lt;script&gt;\"></a>";
         var analysis = MarkdownAnalyzer.Analyze(text, MarkdownProfile.Gfm);
-        Assert.Equal(new[] { "first", "legacy" }, analysis.ExplicitAnchors.Keys);
+        Assert.Equal(ExpectedExplicitAnchors, analysis.ExplicitAnchors.Keys);
         Assert.Equal(0, analysis.ExplicitAnchors["first"].Start);
     }
 }

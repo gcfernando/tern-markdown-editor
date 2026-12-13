@@ -57,7 +57,7 @@ internal sealed class LineBox
 }
 
 /// <summary>Font lookup, text measuring and line breaking.</summary>
-internal sealed class PdfTypography(CancellationToken cancellationToken = default) : IDisposable
+internal sealed class PdfTypography(bool serif = false, CancellationToken cancellationToken = default) : IDisposable
 {
     public const double LineSpacing = 1.4;
     private const double BaselineFactor = 1.05;
@@ -74,7 +74,7 @@ internal sealed class PdfTypography(CancellationToken cancellationToken = defaul
         var key = (style.Mono, style.Bold, style.Italic, style.Symbols, style.FallbackFamily, (int)Math.Round(effective * 10));
         if (!_fonts.TryGetValue(key, out var font))
         {
-            var family = style.FallbackFamily ?? (style.Symbols ? SystemFontResolver.SymbolFamily : style.Mono ? SystemFontResolver.MonoFamily : SystemFontResolver.SansFamily);
+            var family = style.FallbackFamily ?? (style.Symbols ? SystemFontResolver.SymbolFamily : style.Mono ? SystemFontResolver.MonoFamily : serif ? SystemFontResolver.SerifFamily : SystemFontResolver.SansFamily);
             var fontStyle = (style.Bold, style.Italic) switch
             {
                 (true, true) => XFontStyleEx.BoldItalic,

@@ -95,7 +95,7 @@ public class UnreachableAndMovedFileTests
         Assert.Equal(Path.Combine(newFolder, "a.md"), target);
         Assert.Contains("was moved to", f.Shell.Banner!.Text);
         Assert.Contains(f.Shell.Banner.Actions, a => a.Label == "Follow");
-        Assert.Contains(f.Shell.Banner.Actions, a => a.Label.StartsWith("Save here anyway"));
+        Assert.Contains(f.Shell.Banner.Actions, a => a.Label.StartsWith("Save here anyway", StringComparison.Ordinal));
 
         Assert.True(await f.Shell.FollowMovedFileAsync(tab));
         Assert.Equal(target, tab.FilePath);

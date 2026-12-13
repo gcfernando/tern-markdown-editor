@@ -1,12 +1,26 @@
 using System.Text;
 using System.Text.Json;
 using Tern.App;
+using AIConfig = Tern.App.AI.AIConfig;
 
 namespace Tern.Desktop.Services;
 
 /// <summary>Spools a private invocation's stream, then decodes one event at a time. Only its final answer stays in memory.</summary>
 internal sealed class CopilotOutputCapture : IAsyncDisposable
 {
+    private readonly Tern.App.AI.AICopilotPreset _protocol = AIConfig.Current.Copilot;
+    private readonly JsonSerializerOptions _eventOptions = EventOptions(AIConfig.Limit("copilot.eventDepth"));
+    private static volatile JsonSerializerOptions? _lastEventOptions;
+
+    private static JsonSerializerOptions EventOptions(int depth)
+    {
+        var previous = _lastEventOptions;
+        if (previous?.MaxDepth == depth) return previous;
+        var options = new JsonSerializerOptions { MaxDepth = depth };
+        _lastEventOptions = options;
+        return options;
+    }
+
     private readonly CopilotReplySpool _file;
     private readonly StreamWriter _writer;
     private readonly string? _secret;
@@ -27,15 +41,16 @@ internal sealed class CopilotOutputCapture : IAsyncDisposable
         _secret = string.IsNullOrEmpty(secret) ? null : secret;
         _file = new CopilotReplySpool();
         Path = _file.FilePath;
-        _writer = new StreamWriter(_file, new UTF8Encoding(false), 4096, leaveOpen: true);
+        _writer = new StreamWriter(_file, new UTF8Encoding(false), AIConfig.Limit("io.copilotBufferBytes"), leaveOpen: true);
     }
 
     internal async Task AppendAsync(ReadOnlyMemory<char> characters, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (_completed) throw new InvalidOperationException("This reply has already been collected.");
+        if (_completed) throw new InvalidOperationException(AIConfig.Message("err.replyCollected"));
         // Completion detection keeps only a small event prefix, never a growing
         // escaped answer or an accumulated history of event noise.
+        var prefixLimit = AIConfig.Limit("io.copilotBufferBytes");
         foreach (var character in characters.Span)
         {
             if (_insideString)
@@ -51,11 +66,11 @@ internal sealed class CopilotOutputCapture : IAsyncDisposable
             {
                 var type = PrefixType(_linePrefix.ToString());
                 if (IsEventType(type)) _protocolSeen = true;
-                if (type == "assistant.message") _assistantSeen = true;
-                if (type == "result" && _assistantSeen) CompletionObserved = true;
+                if (type == _protocol.W("assistantEvent")) _assistantSeen = true;
+                if (type == _protocol.W("resultEvent") && _assistantSeen) CompletionObserved = true;
                 _linePrefix.Clear();
             }
-            else if (_linePrefix.Length < 4096) _linePrefix.Append(character);
+            else if (_linePrefix.Length < prefixLimit) _linePrefix.Append(character);
         }
         if (_secret is null)
         {
@@ -70,7 +85,7 @@ internal sealed class CopilotOutputCapture : IAsyncDisposable
         while (index <= text.Length - _secret.Length)
         {
             if (text.AsSpan(index).StartsWith(_secret, StringComparison.Ordinal))
-            { safe.Append("[redacted]"); index += _secret.Length; }
+            { safe.Append(_protocol.W("redacted")); index += _secret.Length; }
             else safe.Append(text[index++]);
         }
         _pendingSecret = text[index..];
@@ -82,7 +97,7 @@ internal sealed class CopilotOutputCapture : IAsyncDisposable
     internal async Task<CopilotProcessResult> CompleteAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (_completed) throw new InvalidOperationException("This reply has already been collected.");
+        if (_completed) throw new InvalidOperationException(AIConfig.Message("err.replyCollected"));
         _completed = true;
         CountWrittenBytes(_pendingSecret);
         await _writer.WriteAsync(_pendingSecret.AsMemory(), token).ConfigureAwait(false);
@@ -92,27 +107,41 @@ internal sealed class CopilotOutputCapture : IAsyncDisposable
         string? reply = null;
         var events = false;
         var eventError = false;
+        var callUsage = new UsageTotal();
+        AIUsage sessionUsage = default;
         var diagnostics = new StringBuilder();
         try
         {
             // The runtime decodes values from the disk stream incrementally. We do
             // not create a string containing the escaped event line or all events.
             await foreach (var document in JsonSerializer.DeserializeAsyncEnumerable<JsonDocument>(_file,
-                topLevelValues: true, options: new JsonSerializerOptions { MaxDepth = 64 }, cancellationToken: token).ConfigureAwait(false))
+                topLevelValues: true, options: _eventOptions, cancellationToken: token).ConfigureAwait(false))
             {
                 using var current = document;
                 if (current is null) continue;
                 var item = current.RootElement;
-                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("type", out var typeValue)
+                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(_protocol.W("typeField"), out var typeValue)
                     || typeValue.ValueKind != JsonValueKind.String) continue;
                 var type = typeValue.GetString()!;
-                if (type == "result" || type.Contains('.', StringComparison.Ordinal)) events = true;
-                if (type == "assistant.message" && item.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
-                    && data.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String)
+                if (item.TryGetProperty(_protocol.W("dataField"), out var metrics) && metrics.ValueKind == JsonValueKind.Object)
+                {
+                    if (type == "assistant.usage") callUsage.Add(metrics);
+                    if (type == "session.shutdown" && metrics.TryGetProperty("modelMetrics", out var models) && models.ValueKind == JsonValueKind.Object)
+                    {
+                        var total = new UsageTotal();
+                        foreach (var model in models.EnumerateObject())
+                            total.Add(model.Value.ValueKind == JsonValueKind.Object && model.Value.TryGetProperty("usage", out var usage)
+                                ? usage : default);
+                        sessionUsage = total.Reported;
+                    }
+                }
+                if (type == _protocol.W("resultEvent") || type.Contains('.', StringComparison.Ordinal)) events = true;
+                if (type == _protocol.W("assistantEvent") && item.TryGetProperty(_protocol.W("dataField"), out var data) && data.ValueKind == JsonValueKind.Object
+                    && data.TryGetProperty(_protocol.W("contentField"), out var content) && content.ValueKind == JsonValueKind.String)
                     reply = content.GetString();
-                if (type.Contains("error", StringComparison.OrdinalIgnoreCase))
+                if (type.Contains(_protocol.W("errorWord"), StringComparison.OrdinalIgnoreCase))
                 { eventError = true; AddDiagnostics(item, diagnostics); }
-                if (type == "result" && item.TryGetProperty("exitCode", out var exitCode)
+                if (type == _protocol.W("resultEvent") && item.TryGetProperty(_protocol.W("exitCodeField"), out var exitCode)
                     && exitCode.ValueKind == JsonValueKind.Number && exitCode.TryGetInt32(out var code) && code != 0)
                 { eventError = true; AddDiagnostics(item, diagnostics); }
             }
@@ -123,28 +152,51 @@ internal sealed class CopilotOutputCapture : IAsyncDisposable
             && error.BytePositionInLine >= _lastLineBytes)
         { throw new AIReplyIncompleteException(); }
         catch (JsonException)
-        { throw new InvalidOperationException("Copilot did not finish its reply. Try again; your content has not changed."); }
+        { throw new InvalidOperationException(AIConfig.Message("err.copilotUnfinished")); }
 
-        if (events) return new(0, reply ?? "", diagnostics.ToString(), OutputIsReply: true, EventError: eventError);
+        if (events) return new(0, reply ?? "", diagnostics.ToString(), OutputIsReply: true, EventError: eventError,
+            Usage: AIUsage.FromReported(sessionUsage.InputReported ? sessionUsage.InputTokens : callUsage.Input,
+                sessionUsage.OutputReported ? sessionUsage.OutputTokens : callUsage.Output));
         _file.Rewind();
-        using var reader = new StreamReader(_file, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
+        using var reader = new StreamReader(_file, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: AIConfig.Limit("io.copilotBufferBytes"), leaveOpen: true);
         return new(0, await reader.ReadToEndAsync(token).ConfigureAwait(false));
     }
 
-    private static string? PrefixType(string prefix)
+    // A total is known only if every contributing event reported that direction.
+    private sealed class UsageTotal
+    {
+        private bool _seen;
+        internal long? Input { get; private set; }
+        internal long? Output { get; private set; }
+        internal AIUsage Reported => AIUsage.FromReported(Input, Output);
+
+        internal void Add(JsonElement usage)
+        {
+            var input = usage.ValueKind == JsonValueKind.Object ? AIUsage.Number(usage, "inputTokens") : null;
+            var output = usage.ValueKind == JsonValueKind.Object ? AIUsage.Number(usage, "outputTokens") : null;
+            Input = _seen ? Sum(Input, input) : input;
+            Output = _seen ? Sum(Output, output) : output;
+            _seen = true;
+        }
+
+        private static long? Sum(long? total, long? value) =>
+            total.HasValue && value.HasValue && value <= long.MaxValue - total ? total + value : null;
+    }
+
+    private string? PrefixType(string prefix)
     {
         try
         {
             var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(prefix), isFinalBlock: false, state: default);
             while (reader.Read())
-                if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 1 && reader.ValueTextEquals("type")
+                if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 1 && reader.ValueTextEquals(_protocol.W("typeField"))
                     && reader.Read() && reader.TokenType == JsonTokenType.String) return reader.GetString();
         }
         catch (JsonException) { }
         return null;
     }
 
-    private static bool IsEventType(string? type) => type is not null && (type == "result" || type.Contains('.', StringComparison.Ordinal));
+    private bool IsEventType(string? type) => type is not null && (type == _protocol.W("resultEvent") || type.Contains('.', StringComparison.Ordinal));
 
     private void CountWrittenBytes(ReadOnlySpan<char> text)
     {

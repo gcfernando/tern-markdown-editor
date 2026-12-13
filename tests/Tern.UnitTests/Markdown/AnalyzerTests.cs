@@ -178,6 +178,38 @@ public class AnalyzerTests
     }
 
     [Fact]
+    public void Complete_analysis_facts_cannot_be_mutated_by_a_consumer()
+    {
+        var a = Analyze("# Heading\n\n<a id=\"anchor\"></a>\n\n- [ ] Task\n\n[link](note.md)\n\n| A | B |\n| --- | --- |\n| C | D |\n");
+
+        Assert.Throws<NotSupportedException>(() => ((IList<HeadingInfo>)a.Headings).Clear());
+        Assert.Throws<NotSupportedException>(() => ((IList<LinkInfo>)a.Links).Clear());
+        Assert.Throws<NotSupportedException>(() => ((IList<TaskItemInfo>)a.Tasks).Clear());
+        Assert.Throws<NotSupportedException>(() => ((IList<TableInfo>)a.Tables).Clear());
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<string, SourceRange>)a.ExplicitAnchors).Clear());
+        Assert.Single(a.Headings);
+        Assert.Single(a.Tasks);
+        Assert.Single(a.Tables);
+    }
+
+    [Fact]
+    public void Analysis_with_cancellation_preserves_complete_facts_and_rejects_canceled_work()
+    {
+        const string text = "# Heading\n\n- [ ] Task\n\n[link](note.md)\n";
+        using var active = new CancellationTokenSource();
+        var expected = MarkdownAnalyzer.Analyze(text, MarkdownProfile.Extended);
+        var actual = MarkdownAnalyzer.Analyze(text, MarkdownProfile.Extended, active.Token);
+        Assert.Equal(expected.Headings, actual.Headings);
+        Assert.Equal(expected.Tasks, actual.Tasks);
+        Assert.Equal(expected.Links, actual.Links);
+        Assert.Equal(expected.WordCount, actual.WordCount);
+        active.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => MarkdownAnalyzer.Analyze(text, MarkdownProfile.Extended, active.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() => new LineIndex(text, active.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() => MarkdownAnalyzer.CountWords(text, active.Token));
+    }
+
+    [Fact]
     public void Link_targets_are_classified_and_decoded()
     {
         Assert.Equal(LinkTargetKind.External, LinkTarget.Parse("https://a.b/c").Kind);

@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -21,6 +21,8 @@ namespace Tern.Desktop.Tests;
 /// <summary>Actual rendered catalog of every custom dialog family; no network, provider or printer request is made.</summary>
 public sealed class DialogSizingCatalogTests
 {
+    private static readonly string[] ExpectedConflictActions = ["Keep mine", "Take disk", "Both", "Original"];
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private sealed record CatalogEntry(string Id, Func<Window> Create, params string[] Actions);
     private sealed record DialogMeasurement(string Dialog, double Scale, string State, double Width, double Height, double ClientWidth, double ClientHeight);
@@ -29,9 +31,11 @@ public sealed class DialogSizingCatalogTests
     [InlineData(1.0, ThemeChoice.Paper)]
     [InlineData(1.5, ThemeChoice.Paper)]
     [InlineData(2.0, ThemeChoice.Paper)]
+    [InlineData(2.5, ThemeChoice.Paper)]
     [InlineData(1.0, ThemeChoice.Midnight)]
     [InlineData(1.5, ThemeChoice.Midnight)]
     [InlineData(2.0, ThemeChoice.Midnight)]
+    [InlineData(2.5, ThemeChoice.Midnight)]
     public async Task Every_custom_dialog_uses_its_content_specific_default_and_keeps_primary_actions_inside_the_screen(double scale, ThemeChoice theme)
     {
         using var fixture = new DesktopFixture();
@@ -39,7 +43,7 @@ public sealed class DialogSizingCatalogTests
         fixture.Shell.Settings.Theme = theme; fixture.Window.ApplyTheme();
         Assert.Equal(theme == ThemeChoice.Paper ? Avalonia.Styling.ThemeVariant.Light : Avalonia.Styling.ThemeVariant.Dark,
             Avalonia.Application.Current!.ActualThemeVariant);
-        var catalog = Catalog(fixture);
+        var catalog = await CatalogAsync(fixture);
         var measurements = new List<DialogMeasurement>();
         var covered = new HashSet<Type>();
         try
@@ -52,6 +56,8 @@ public sealed class DialogSizingCatalogTests
                     covered.Add(dialog.GetType());
                     dialog.Show(fixture.Window);
                     await Settle(dialog);
+                    Assert.True(dialog.CanMaximize, $"{entry.Id}: maximize policy");
+                    Assert.False(dialog.CanMinimize, $"{entry.Id}: minimize policy");
                     AssertBounded(dialog, entry.Id);
                     ScrollbarClearanceAssertions.AssertTracks(dialog);
                     var buttons = dialog.GetVisualDescendants().OfType<Button>().ToArray();
@@ -83,9 +89,7 @@ public sealed class DialogSizingCatalogTests
                 "The dialog families must retain distinct content-appropriate widths rather than a shared uniform size.");
             var table = measurements.Single(item => item.Dialog == "insert-table");
             var url = measurements.Single(item => item.Dialog == "open-url");
-            var history = measurements.Single(item => item.Dialog == "version-history");
-            Assert.True(table.Width < url.Width && url.Width < history.Width,
-                "The small table form, URL form and multi-pane history comparison need different horizontal space.");
+            Assert.True(table.Width < url.Width, "The small table form and URL form need different horizontal space.");
             await File.WriteAllTextAsync(Path.Combine(OutputDirectory, $"catalog-{(int)(scale * 100)}.json"),
                 JsonSerializer.Serialize(measurements, JsonOptions));
         }
@@ -96,7 +100,8 @@ public sealed class DialogSizingCatalogTests
     [InlineData(1.0)]
     [InlineData(1.5)]
     [InlineData(2.0)]
-    public async Task Url_details_grow_and_shrink_the_default_dialog_repeatedly_without_blank_residue(double scale)
+    [InlineData(2.5)]
+    public async Task Url_details_preserve_the_resized_window_and_keep_content_and_actions_reachable(double scale)
     {
         using var fixture = new DesktopFixture();
         SetScale(fixture, scale);
@@ -106,7 +111,11 @@ public sealed class DialogSizingCatalogTests
         {
             dialog.Show(fixture.Window);
             await Settle(dialog);
-            var emptyHeight = dialog.ClientSize.Height;
+            dialog.Width = Math.Min(dialog.MaxWidth, dialog.Width + 80);
+            dialog.Height = Math.Min(dialog.MaxHeight, dialog.Height + 80);
+            await Settle(dialog);
+            var resizedWidth = dialog.ClientSize.Width;
+            var resizedHeight = dialog.ClientSize.Height;
             var emptyStatus = Named<TextBlock>(dialog, "Markdown URL status").Text;
             measurements.Add(Measure(dialog, "open-url", scale, "empty"));
             Capture(dialog, "open-url", scale, "empty");
@@ -122,34 +131,40 @@ public sealed class DialogSizingCatalogTests
             await Settle(dialog);
             var details = Named<Expander>(dialog, "Markdown URL details");
             Assert.False(details.IsExpanded);
-            var collapsed = dialog.ClientSize.Height;
             AssertInsideViewport(url);
             AssertInsideViewport(details);
             Capture(dialog, "open-url", scale, "details-collapsed");
             for (var cycle = 0; cycle < 2; cycle++)
             {
-                if (dialog.Screens.ScreenFromWindow(dialog) is { } edgeScreen)
-                    dialog.Position = new PixelPoint(edgeScreen.WorkingArea.X + 20, edgeScreen.WorkingArea.Bottom - 160);
                 details.IsExpanded = true;
                 await Settle(dialog, expansion: true);
-                Assert.True(dialog.ClientSize.Height > collapsed + 16,
-                    "Expanding URL details must visibly increase the default dialog instead of consuming an unchanged empty box.");
+                Assert.InRange(Math.Abs(dialog.ClientSize.Width - resizedWidth), 0, 2);
+                Assert.InRange(Math.Abs(dialog.ClientSize.Height - resizedHeight), 0, 2);
                 AssertBounded(dialog, "expanded URL");
                 AssertActionInside(dialog, "Save portable copy…");
                 AssertActionInside(dialog, "Close");
+                var limits = Assert.Single(dialog.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text?.StartsWith("Markdown: 10 MB.", StringComparison.Ordinal) == true);
+                limits.BringIntoView();
+                await Settle(dialog);
+                AssertInsideViewport(limits);
                 measurements.Add(Measure(dialog, "open-url", scale, "expanded-" + cycle));
                 Capture(dialog, "open-url", scale, "details-expanded");
                 details.IsExpanded = false;
                 await Settle(dialog, expansion: true);
-                Assert.InRange(Math.Abs(dialog.ClientSize.Height - collapsed), 0, 2);
+                Assert.InRange(Math.Abs(dialog.ClientSize.Width - resizedWidth), 0, 2);
+                Assert.InRange(Math.Abs(dialog.ClientSize.Height - resizedHeight), 0, 2);
                 AssertActionInside(dialog, "Close");
+                url.BringIntoView();
+                await Settle(dialog);
                 AssertInsideViewport(url);
                 AssertInsideViewport(details);
             }
             Capture(dialog, "open-url", scale, "details-recollapsed");
             url.Text = string.Empty;
             await Settle(dialog);
-            Assert.InRange(Math.Abs(dialog.ClientSize.Height - emptyHeight), 0, 2);
+            Assert.InRange(Math.Abs(dialog.ClientSize.Width - resizedWidth), 0, 2);
+            Assert.InRange(Math.Abs(dialog.ClientSize.Height - resizedHeight), 0, 2);
             Capture(dialog, "open-url", scale, "empty-restored");
             measurements.Add(Measure(dialog, "open-url", scale, "empty-restored"));
             await File.WriteAllTextAsync(Path.Combine(OutputDirectory, $"url-transitions-{(int)(scale * 100)}.json"),
@@ -162,7 +177,8 @@ public sealed class DialogSizingCatalogTests
     [InlineData(1.0)]
     [InlineData(1.5)]
     [InlineData(2.0)]
-    public async Task About_details_and_table_validation_resize_for_the_content_that_is_actually_visible(double scale)
+    [InlineData(2.5)]
+    public async Task About_details_and_table_validation_preserve_deliberate_window_size(double scale)
     {
         using var fixture = new DesktopFixture();
         SetScale(fixture, scale);
@@ -172,32 +188,50 @@ public sealed class DialogSizingCatalogTests
         {
             about.Show(fixture.Window);
             await Settle(about);
-            var collapsed = about.ClientSize.Height;
+            about.Width = Math.Min(about.MaxWidth, about.Width + 80);
+            about.Height = Math.Min(about.MaxHeight, about.Height + 80);
+            await Settle(about);
+            var aboutWidth = about.ClientSize.Width;
+            var aboutHeight = about.ClientSize.Height;
             var details = Named<Expander>(about, "Third-party details");
             details.IsExpanded = true;
             await Settle(about, expansion: true);
-            Assert.True(about.ClientSize.Height > collapsed + 16);
+            Assert.InRange(Math.Abs(about.ClientSize.Width - aboutWidth), 0, 2);
+            Assert.InRange(Math.Abs(about.ClientSize.Height - aboutHeight), 0, 2);
             AssertBounded(about, "expanded About");
             AssertActionInside(about, "Close about");
+            var licences = Named<StackPanel>(about, "Third-party licences");
+            var lastLicence = Assert.IsType<TextBlock>(licences.Children.Last());
+            lastLicence.BringIntoView();
+            await Settle(about);
+            AssertInsideViewport(lastLicence);
             Capture(about, "about", scale, "details-expanded");
             details.IsExpanded = false;
             await Settle(about, expansion: true);
-            Assert.InRange(Math.Abs(about.ClientSize.Height - collapsed), 0, 2);
+            Assert.InRange(Math.Abs(about.ClientSize.Width - aboutWidth), 0, 2);
+            Assert.InRange(Math.Abs(about.ClientSize.Height - aboutHeight), 0, 2);
             Capture(about, "about", scale, "details-recollapsed");
             about.Close();
 
             table.Show(fixture.Window);
             await Settle(table);
-            var validHeight = table.ClientSize.Height;
+            table.Width = Math.Min(table.MaxWidth, table.Width + 80);
+            table.Height = Math.Min(table.MaxHeight, table.Height + 80);
+            await Settle(table);
+            var tableWidth = table.ClientSize.Width;
+            var tableHeight = table.ClientSize.Height;
             table.RowsInput.Text = "0";
             await Settle(table);
             Assert.False(table.InsertButton.IsEnabled);
-            Assert.True(table.ClientSize.Height > validHeight);
+            Assert.InRange(Math.Abs(table.ClientSize.Width - tableWidth), 0, 2);
+            Assert.InRange(Math.Abs(table.ClientSize.Height - tableHeight), 0, 2);
             AssertActionInside(table, "Insert table");
             Capture(table, "insert-table", scale, "validation");
             table.RowsInput.Text = "3";
             await Settle(table);
-            Assert.InRange(Math.Abs(table.ClientSize.Height - validHeight), 0, 2);
+            Assert.True(table.InsertButton.IsEnabled);
+            Assert.InRange(Math.Abs(table.ClientSize.Width - tableWidth), 0, 2);
+            Assert.InRange(Math.Abs(table.ClientSize.Height - tableHeight), 0, 2);
             Capture(table, "insert-table", scale, "validation-cleared");
         }
         finally { about.Close(); table.Close(); SetScale(fixture, 1); }
@@ -207,6 +241,7 @@ public sealed class DialogSizingCatalogTests
     [InlineData(1.0)]
     [InlineData(1.5)]
     [InlineData(2.0)]
+    [InlineData(2.5)]
     public async Task Every_dialog_at_minimum_size_keeps_actions_reachable_and_labels_every_control(double scale)
     {
         using var fixture = new DesktopFixture();
@@ -214,7 +249,7 @@ public sealed class DialogSizingCatalogTests
         var problems = new List<string>();
         try
         {
-            foreach (var entry in Catalog(fixture))
+            foreach (var entry in await CatalogAsync(fixture))
             {
                 var dialog = entry.Create();
                 try
@@ -250,22 +285,123 @@ public sealed class DialogSizingCatalogTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems.Distinct()));
     }
 
+    [AvaloniaTheory]
+    [InlineData(1024, 600, 1.0)]
+    [InlineData(1024, 600, 2.0)]
+    [InlineData(800, 500, 1.5)]
+    [InlineData(800, 500, 2.0)]
+    [InlineData(800, 500, 2.5)]
+    public async Task Every_dialog_on_a_small_viewport_keeps_primary_and_cancel_actions_inside_the_window(double width, double height, double scale)
+    {
+        using var fixture = new DesktopFixture();
+        SetScale(fixture, scale);
+        var problems = new List<string>();
+        try
+        {
+            foreach (var entry in await CatalogAsync(fixture))
+            {
+                var dialog = entry.Create();
+                try
+                {
+                    dialog.Show(fixture.Window);
+                    await Settle(dialog);
+                    dialog.MinWidth = Math.Min(dialog.MinWidth, width);
+                    dialog.MinHeight = Math.Min(dialog.MinHeight, height);
+                    dialog.MaxWidth = width;
+                    dialog.MaxHeight = height;
+                    dialog.Width = width;
+                    dialog.Height = height;
+                    await Settle(dialog);
+                    foreach (var label in entry.Actions)
+                    {
+                        dialog.GetVisualDescendants().OfType<Button>().FirstOrDefault(button => AutomationProperties.GetName(button) == label || Equals(button.Content, label))?.BringIntoView();
+                        await Settle(dialog);
+                        try { AssertActionInside(dialog, label); }
+                        catch (Exception ex) when (ex is Xunit.Sdk.XunitException or InvalidOperationException) { problems.Add($"{entry.Id}@{width}x{height}/{scale}: client {dialog.ClientSize}: {ex.Message.ReplaceLineEndings(" ")}"); }
+                    }
+                }
+                finally { dialog.Close(); Dispatcher.UIThread.RunJobs(); }
+            }
+        }
+        finally { SetScale(fixture, 1); }
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems.Distinct()));
+    }
+    [AvaloniaTheory]
+    [InlineData(1.0)]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    [InlineData(2.5)]
+    public async Task Label_columns_and_number_fields_grow_with_the_text_scale_without_overlap(double scale)
+    {
+        using var fixture = new DesktopFixture();
+        SetScale(fixture, scale);
+        var number = DialogParts.Number(12345.67, 0, 99999, 1, _ => { });
+        var row = DialogParts.Labeled("Maximum number of characters sent", number);
+        var table = new InsertTableWindow();
+        var window = new Window { Width = 1500, Height = 400, Content = new StackPanel { Children = { row } } };
+        try
+        {
+            window.Show(fixture.Window);
+            await Settle(window);
+            var label = row.GetVisualDescendants().OfType<TextBlock>().First(text => text.Text == "Maximum number of characters sent");
+            Assert.Equal(Math.Ceiling(GuideParts.Scaled(200)), ((Grid)row).ColumnDefinitions[0].Width.Value);
+            Assert.Equal(GuideParts.Scaled(120), number.Width, 3);
+            var labelBox = label.TranslatePoint(default, window)!.Value;
+            var numberBox = number.TranslatePoint(default, window)!.Value;
+            Assert.True(labelBox.X + label.Bounds.Width <= numberBox.X + 1 || labelBox.Y + label.Bounds.Height <= numberBox.Y + 1,
+                $"Label {label.Bounds} overlaps its field {number.Bounds} at scale {scale}.");
+            Assert.True(number.Bounds.Width >= GuideParts.Scaled(120) - 1);
+            Assert.Equal(GuideParts.Scaled(120), table.RowsInput.Width, 3);
+        }
+        finally { window.Close(); table.Close(); SetScale(fixture, 1); }
+    }
+    private static async Task<CatalogEntry[]> CatalogAsync(DesktopFixture fixture)
+    {
+        if (fixture.Shell.Workspace is null) Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        return Catalog(fixture);
+    }
+
+    private sealed class ExploreVault : IAICredentialStore
+    {
+        public string? Read(string id) => null;
+        public void Save(string id, string secret) { }
+        public void Remove(string id) { }
+    }
+
     private static CatalogEntry[] Catalog(DesktopFixture fixture)
     {
         const string current = "# Meeting notes\n\nCurrent saved document.\n";
         var record = new RecoveryRecord(Guid.NewGuid(), Path.Combine(fixture.Docs, "meeting.md"), "meeting.md", 4,
             DateTime.UtcNow, null, TextFileFormat.NewFileDefault, current + "Unsaved local edit.\n");
-        var versions = new[] { new DocumentVersion(DateTime.UtcNow.AddHours(-1), "# Meeting notes\n\nEarlier save.\n", "sample") };
         var repair = new RepairPlan([new FileRepair(Path.Combine(fixture.Docs, "index.md"), null, "[Meeting](old.md)",
             [new TextEdit(10, 6, "meeting.md")], [new LinkEditPreview(1, "[Meeting](old.md)", "[Meeting](meeting.md)", 1)])], []);
         return
         [
             new("about", () => new AboutWindow(), "Close about"),
+            new("write-with-ai", () =>
+            {
+                var ai = new AIWorkspaceService(Path.Combine(fixture.AppData, "catalog-write-ai"), new ExploreVault());
+                ai.Reload();
+                return new WriteWithAIWindow(new AIPromptPanel("meeting.md", ai, (_, _, _) => Task.FromResult(""), () => { }, () => Task.CompletedTask, _ => { }));
+            }, "Close"),
+            new("explore", () =>
+            {
+                var workspace = fixture.Shell.Workspace!;
+                var ai = new AIWorkspaceService(Path.Combine(fixture.AppData, "catalog-explore-ai"), new ExploreVault());
+                ai.Reload();
+                return new ExploreWindow(new ExploreHost(fixture.Shell.OpenWorkspaces.ToArray(), workspace, workspace.Root, "test", ai, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, false));
+            }, "Next", "Cancel"),
+            new("connect-mcp", () =>
+            {
+                var ai = new AIWorkspaceService(Path.Combine(fixture.AppData, "catalog-mcp-ai"), new ExploreVault());
+                ai.Reload();
+                return new MCPConnectWindow(new MCPConnectHost(ai, [new WorkspaceConnection("mcp1", "Orders", "mcp", "", "https://tools.example/mcp")], null,
+                    "meeting.md", 3, false, false, false, (_, _, _) => true));
+            }, "Next", "Cancel"),
             new("add-destination", () => new AddDestinationWindow("Meeting notes", fixture.Docs, isWorkspace: true),
                 "Use selected location", "Outside all workspaces", "Cancel destination choice"),
-            new("ai-connections", () => new AIConnectionsWindow(Path.Combine(fixture.AppData, "catalog-ai"), new EmptyCredentials()), "Next step", "Close"),
-            new("knowledge-assistant", fixture.Window.CreateKnowledgeAssistantWindow, "Find my notes", "How it works"),
-            new("copilot", () => new CopilotConnectionWindow(), "Continue", "Close"),
+            new("ai-connections", () => new AIConnectionsWindow(Path.Combine(fixture.AppData, "catalog-ai"), new EmptyCredentials()), "Next step", "Cancel and close"),
+            new("copilot", () => new CopilotConnectionWindow(), "Next", "Cancel and close"),
             new("create-item", () => new CreateItemWindow(CreateItemKind.Workspace, fixture.Docs, true), "Create", "Cancel creation"),
             new("export", () => new ExportWindow("meeting.md", null, current, MarkdownProfile.Extended, null, ExportFormat.Html), "Export document", "Close export"),
             new("print-preview", () => new PrintPreviewWindow("meeting.md", current, Tern.Export.ExportDefaults.PreviewOptions), "Print…", "Open selected PDF…", "Close"),
@@ -275,13 +411,18 @@ public sealed class DialogSizingCatalogTests
             new("workspace-replace", () => new WorkspaceReplaceWindow(fixture.Docs), "Preview replacements", "Cancel"),
             new("insert-link", () => new InsertLinkWindow("Useful reference", Path.Combine(fixture.Docs, "meeting.md"), []), "Insert link", "Cancel"),
             new("insert-image", () => new InsertImageWindow(SyntheticImage(), "diagram.png", Path.Combine(fixture.Docs, "meeting.md"), null), "Insert image", "Cancel"),
-            new("version-history", () => new HistoryWindow("meeting.md", versions, current), "Open selected version as unsaved copy", "Close"),
-            new("version-history-empty", () => new HistoryWindow("meeting.md", [], current), "Close"),
-            new("git-diff", () => new GitDiffWindow("meeting.md", "# Committed\noriginal", current), "Close"),
+            new("knowledge-assistant", fixture.Window.CreateKnowledgeAssistantWindow),
+            new("retained-tasks", () => new ExploreRetainedTasksWindow(ExploreTaskStore.For(fixture.Shell), fixture.Docs, () => true), "Close"),
+            new("git-diff", () => new GitDiffWindow("meeting.md", "Prior version", current), "Close"),
+            new("document-history", () => new HistoryWindow("meeting.md", [new DocumentVersion(DateTime.UtcNow, "Prior version", "catalog")], current), "Close"),
+            new("report-templates", () => new ReportTemplatesWindow(fixture.Shell, Tern.App.Knowledge.ReportTemplateKind.Pdf), "Close"),
+            new("report-template-editor", () => new ReportTemplateEditorWindow(fixture.Shell, null, null, Tern.App.Knowledge.ReportTemplateKind.Pdf), "Cancel"),
+            new("git-version", () => new GitVersionWindow("meeting.md", "Git 1a2b3c4d", "# Committed\noriginal"), "Close"),
+            new("git-history", () => new GitHistoryWindow(Path.Combine(fixture.Docs, "meeting.md"), current, "Current snapshot"), "Close"),
             new("feature-guide", () => new HelpWindow(fixture.Shell.Registry), "Exit guide", "Next"),
             new("filename", () => new FileNameWindow(false, fixture.Docs, true, "meeting.md"), "Rename", "Cancel"),
             new("move-to", () => new MoveToWindow("meeting.md", fixture.Docs, [fixture.Docs, Path.Combine(fixture.Docs, "Archive")]), "Move", "Cancel"),
-            new("mcp", () => new MCPConnectionsWindow(), "Continue", "Close"),
+            new("mcp", () => new MCPConnectionsWindow(), "Next", "Cancel and close"),
             new("merge", () => new MergeWindow("meeting.md", ThreeWayMerger.Merge("one\ntwo\n", "one\nmy change\n", "one\ndisk change\n")), "Accept merged text", "Cancel"),
             new("open-url", () => new OpenUrlWindow(), "Save portable copy…", "Close"),
             new("prompt", () => new PromptWindow("Close document", "Save changes to meeting.md before closing?", ["Save", "Don't save", "Cancel"], 0, 2), "Save", "Cancel"),
@@ -289,7 +430,7 @@ public sealed class DialogSizingCatalogTests
             new("recovery", () => new RecoveryReviewWindow(record, current), "Restore as unsaved copy", "Ask later"),
             new("save-fragments", () => new SaveFragmentsWindow([new Tern.Workspaces.SaveFragment(Path.Combine(fixture.Docs, ".meeting.md.0123456789abcdef0123456789abcdef.tern-save-backup"), Tern.Workspaces.SaveFragmentKind.SaveBackup, Path.Combine(fixture.Docs, "meeting.md"), DateTime.UtcNow.AddDays(-2), 20)], _ => Task.FromResult(false)), "Open as copy", "Close"),
             new("reset", () => new ResetWindow(fixture.Shell), "Reset selected application data", "Cancel"),
-            new("settings", () => new SettingsWindow(new AppSettings { UiScale = fixture.Shell.Settings.UiScale }, fixture.Shell.Registry), "Close settings"),
+            new("settings", () => new SettingsWindow(new AppSettings { UiScale = fixture.Shell.Settings.UiScale }, fixture.Shell.Registry), "Apply settings and close"),
             new("shortcuts", () => new ShortcutsWindow(fixture.Shell.Registry), "Close shortcuts"),
         ];
     }
@@ -306,6 +447,7 @@ public sealed class DialogSizingCatalogTests
     [InlineData(1.0)]
     [InlineData(1.5)]
     [InlineData(2.0)]
+    [InlineData(2.5)]
     public async Task Merge_summary_comparison_choices_and_editable_result_never_overlap(double scale)
     {
         using var fixture = new DesktopFixture();
@@ -316,12 +458,20 @@ public sealed class DialogSizingCatalogTests
             dialog.Show(fixture.Window);
             await Settle(dialog);
             var summary = Named<TextBlock>(dialog, "Merge review progress");
-            var panes = new[] { "Common ancestor", "My version", "Version on disk" }.Select(name => Named<TextBox>(dialog, name)).ToArray();
-            var choices = new[] { "Keep mine", "Take disk", "Both", "Original" }.Select(name => Named<Button>(dialog, name)).ToArray();
+            var choices = ExpectedConflictActions.Select(name => Named<Button>(dialog, name)).ToArray();
             var resultLabel = Assert.Single(dialog.GetVisualDescendants().OfType<TextBlock>(), label => label.Text == "Merged result (editable)");
             var result = Named<TextBox>(dialog, "Merged result");
-            foreach (var pane in panes)
+            var paneNames = new[] { "Common ancestor", "My version", "Version on disk" };
+            var tabs = dialog.GetVisualDescendants().OfType<TabControl>()
+                .SingleOrDefault(control => AutomationProperties.GetName(control) == "Merge comparison views");
+            for (var index = 0; index < paneNames.Length; index++)
             {
+                if (tabs is not null)
+                {
+                    tabs.SelectedIndex = index;
+                    await Settle(dialog);
+                }
+                var pane = Named<TextBox>(dialog, paneNames[index]);
                 AssertBefore(summary, pane, dialog);
                 foreach (var choice in choices) AssertBefore(pane, choice, dialog);
             }

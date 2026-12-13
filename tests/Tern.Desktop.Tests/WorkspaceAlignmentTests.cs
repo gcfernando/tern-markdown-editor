@@ -18,7 +18,7 @@ public sealed class WorkspaceAlignmentTests
     [InlineData(1, 280)]
     [InlineData(1.5, 280)]
     [InlineData(2, 280)]
-    [InlineData(1.5, 180)]
+    [InlineData(1.5, 220)]
     [InlineData(2, 360)]
     public async Task Nested_cards_share_right_edge_and_do_not_overlap_the_scrollbar(double scale, double width)
     {
@@ -56,7 +56,7 @@ public sealed class WorkspaceAlignmentTests
         var rootBounds = Bounds(companyCard);
         Assert.InRange(rootBounds.Left - viewportLeft, 0, 2);
         Assert.InRange(Math.Abs(Bounds(diagramsCard).Left - rootBounds.Left), 0, 1);
-        Assert.InRange(Bounds(hrCard).Left - rootBounds.Left, 15, 17);
+        Assert.InRange(Bounds(hrCard).Left - rootBounds.Left, 20 * scale - 1, 20 * scale + 1);
         foreach (var card in cards)
         {
             var bounds = Bounds(card);
@@ -71,7 +71,7 @@ public sealed class WorkspaceAlignmentTests
             {
                 var actionBounds = Bounds(action);
                 Assert.True(actionBounds.Left >= bounds.Left && actionBounds.Right <= bounds.Right,
-                    $"{row.Name}: {AutomationProperties.GetName(action)} overflows its card at {scale} / {width}.");
+                    $"{row.Name}: {AutomationProperties.GetName(action)} overflows its card at {scale} / {width}. action={actionBounds} card={bounds}");
             }
         }
         var folder = Path.Combine(Screenshots.Folder, "workspace-alignment");

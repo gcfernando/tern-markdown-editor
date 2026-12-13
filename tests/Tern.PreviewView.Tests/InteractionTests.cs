@@ -224,6 +224,35 @@ public class InteractionTests
         window.Close();
     }
 
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shift_activation_requests_a_separate_tab_without_changing_the_link(bool keyboard)
+    {
+        var (window, view) = Harness.Show(Harness.Build("[link](https://example.com/target)"));
+        var paragraph = Assert.Single(Harness.All<RichTextBlock>(view));
+        var seen = new List<LinkActivatedEventArgs>();
+        view.LinkActivated += (_, e) => seen.Add(e);
+        if (keyboard)
+        {
+            Assert.True(paragraph.Focus(NavigationMethod.Tab));
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.Shift);
+        }
+        else
+        {
+            var point = LinkCenter(window, paragraph, 0);
+            window.MouseMove(point);
+            window.MouseDown(point, MouseButton.Left, RawInputModifiers.Shift);
+            window.MouseUp(point, MouseButton.Left, RawInputModifiers.Shift);
+        }
+        Harness.Pump(window);
+        var activation = Assert.Single(seen);
+        Assert.True(activation.OpenInNewTab);
+        Assert.Equal("https://example.com/target", activation.Destination);
+        Assert.IsType<ExternalLink>(activation.Resolution);
+        window.Close();
+    }
+
     [AvaloniaFact]
     public void CtrlClickingABlock_RaisesSourceLineActivated()
     {

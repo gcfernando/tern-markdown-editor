@@ -40,6 +40,106 @@ public class DocumentTabTests
     private static Task<DocumentTab> Open(string path) => DocumentTab.OpenAsync(path, Files, MarkdownProfile.Extended);
 
     [Fact]
+    public async Task Typing_notifies_document_identity_only_when_identity_changes()
+    {
+        using var dir = new TempDir();
+        using var tab = DocumentTab.CreateUntitled(Files, MarkdownProfile.Gfm);
+        var changes = new List<string?>();
+        tab.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+
+        tab.ApplyEdits([TextEdit.Insert(0, "edit ")]);
+        tab.ApplyEdits([TextEdit.Insert(0, "another ")]);
+        Assert.Contains(nameof(DocumentTab.IsDirty), changes);
+        Assert.DoesNotContain(nameof(DocumentTab.FilePath), changes);
+        Assert.DoesNotContain(nameof(DocumentTab.IsUntitled), changes);
+        Assert.DoesNotContain(nameof(DocumentTab.IsReadOnly), changes);
+        Assert.DoesNotContain(nameof(DocumentTab.CanRename), changes);
+
+        changes.Clear();
+        Assert.IsType<SaveSucceeded>(await tab.SaveAsAsync(dir.File("saved.md"), false));
+        Assert.Contains(nameof(DocumentTab.FilePath), changes);
+        Assert.Contains(nameof(DocumentTab.IsUntitled), changes);
+        changes.Clear();
+        tab.Session.SetReadOnly(true);
+        Assert.Contains(nameof(DocumentTab.IsReadOnly), changes);
+        Assert.DoesNotContain(nameof(DocumentTab.FilePath), changes);
+    }
+
+    [Fact]
+    public async Task Editing_and_changing_format_during_encoding_saves_only_the_captured_revision()
+    {
+        using var dir = new TempDir();
+        var path = dir.File("captured.md");
+        await File.WriteAllTextAsync(path, "original");
+        var files = new DocumentFileService();
+        using var tab = await DocumentTab.OpenAsync(path, files, MarkdownProfile.Extended);
+        tab.ApplyEdits([TextEdit.Insert(0, "saved ")]);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        files.EncodeForTest = (text, format) =>
+        {
+            entered.TrySetResult();
+            release.Wait();
+            return TextFileCodec.Encode(text, format);
+        };
+        try
+        {
+            var save = tab.SaveAsync();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            tab.ApplyEdits([TextEdit.Insert(tab.CurrentText.Length, " newer")]);
+            tab.Session.ChangeFormat(tab.Session.Format with { Encoding = TextEncodingKind.Utf16LittleEndian, HasBom = true });
+            release.Set();
+            Assert.IsType<SaveSucceeded>(await save);
+            Assert.Equal(Encoding.UTF8.GetBytes("saved original"), await File.ReadAllBytesAsync(path));
+            Assert.Equal("saved original newer", tab.CurrentText);
+            Assert.Equal(TextEncodingKind.Utf16LittleEndian, tab.Session.Format.Encoding);
+            Assert.True(tab.Session.Format.HasBom);
+            Assert.True(tab.IsDirty);
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task Canceling_encoding_after_attachment_copy_removes_only_new_destination_resources()
+    {
+        using var dir = new TempDir();
+        var sourceDirectory = dir.File("source");
+        var targetDirectory = dir.File("target");
+        Directory.CreateDirectory(sourceDirectory);
+        var source = Path.Combine(sourceDirectory, "note.md");
+        var attachment = Path.Combine(sourceDirectory, "image.png");
+        await File.WriteAllTextAsync(source, "![image](image.png)");
+        await File.WriteAllTextAsync(attachment, "original attachment");
+        var files = new DocumentFileService();
+        using var tab = await DocumentTab.OpenAsync(source, files, MarkdownProfile.Extended);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        files.EncodeForTest = (text, format) =>
+        {
+            entered.TrySetResult();
+            release.Wait();
+            return TextFileCodec.Encode(text, format);
+        };
+        try
+        {
+            var target = Path.Combine(targetDirectory, "copy.md");
+            var save = tab.SaveAsAsync(target, false, cancellationToken: cancellation.Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal("original attachment", await File.ReadAllTextAsync(Path.Combine(targetDirectory, "image.png")));
+            cancellation.Cancel();
+            release.Set();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => save);
+            Assert.False(File.Exists(target));
+            Assert.False(File.Exists(Path.Combine(targetDirectory, "image.png")));
+            Assert.Equal("original attachment", await File.ReadAllTextAsync(attachment));
+            Assert.Equal("![image](image.png)", await File.ReadAllTextAsync(source));
+            Assert.Equal(source, tab.FilePath);
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
     public async Task Open_edit_save_round_trips_bytes_and_clears_dirty()
     {
         using var dir = new TempDir();
@@ -518,6 +618,54 @@ public class SettingsStoreTests
         Assert.Equal(2, store.Load().Version);
     }
 
+    [Theory]
+    [InlineData("\"not an object\"")]
+    [InlineData("{\"Version\":1,\"ExplicitIds\":[\"format.bold\",false]}")]
+    [InlineData("{\"Version\":2,\"ExplicitIds\":[\"format.bold\"],\"FutureField\":{\"value\":42}}")]
+    public void Unknown_or_malformed_shortcut_metadata_is_preserved_without_losing_other_settings(string metadata)
+    {
+        using var dir = new TempDir();
+        var paths = Tern.App.Shell.AppPaths.Under(dir.Path);
+        Directory.CreateDirectory(paths.SettingsDirectory);
+        var store = new SettingsStore(paths.SettingsDirectory);
+        File.WriteAllText(store.FilePath,
+            """{"Theme":"Paper","EditorFontSize":19,"KeyBindings":{"format.bold":"Ctrl+F9"},"ShortcutBindingMetadata":"""
+            + metadata + "}");
+        using var shell = new Tern.App.Shell.ShellViewModel(paths, new ScriptedDialogs(), new RecordingLauncher());
+        Assert.Equal(ThemeChoice.Paper, shell.Settings.Theme);
+        Assert.Equal(19, shell.Settings.EditorFontSize);
+        Assert.Equal("Ctrl+F9", shell.Registry.GetGesture(Tern.App.Commands.CommandIds.Bold));
+        Assert.Contains(Tern.App.Commands.CommandIds.Bold, shell.Registry.UnknownProvenanceIds);
+        Assert.Contains("metadata", shell.Banner?.Text, StringComparison.OrdinalIgnoreCase);
+        shell.Settings.WordWrap = false;
+        Assert.True(shell.SaveSettings());
+        var saved = JsonNode.Parse(File.ReadAllText(store.FilePath))!;
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(metadata), saved["ShortcutBindingMetadata"]));
+        Assert.False(store.Load().WordWrap);
+        Assert.Empty(Directory.GetFiles(paths.SettingsDirectory, "*.corrupt"));
+    }
+
+    [Fact]
+    public void Known_shortcut_metadata_preserves_extra_fields_when_explicit_choices_are_updated()
+    {
+        using var dir = new TempDir();
+        var paths = Tern.App.Shell.AppPaths.Under(dir.Path);
+        Directory.CreateDirectory(paths.SettingsDirectory);
+        var store = new SettingsStore(paths.SettingsDirectory);
+        File.WriteAllText(store.FilePath,
+            """{"KeyBindings":{"format.bold":"Ctrl+F9"},"ShortcutBindingMetadata":{"Version":1,"ExplicitIds":["format.bold"],"Extra":{"source":"kept"}}}""");
+        using var shell = new Tern.App.Shell.ShellViewModel(paths, new ScriptedDialogs(), new RecordingLauncher());
+        Assert.Contains(Tern.App.Commands.CommandIds.Bold, shell.Registry.ExplicitOverrideIds);
+        shell.Registry.ClearBinding(Tern.App.Commands.CommandIds.Save);
+        Assert.True(shell.SaveSettings());
+        var saved = JsonNode.Parse(File.ReadAllText(store.FilePath))!;
+        Assert.Equal("kept", saved["ShortcutBindingMetadata"]!["Extra"]!["source"]!.GetValue<string>());
+        using var reopened = new Tern.App.Shell.ShellViewModel(paths, new ScriptedDialogs(), new RecordingLauncher());
+        Assert.Contains(Tern.App.Commands.CommandIds.Bold, reopened.Registry.ExplicitOverrideIds);
+        Assert.Contains(Tern.App.Commands.CommandIds.Save, reopened.Registry.ExplicitOverrideIds);
+        Assert.Null(reopened.Registry.GetGesture(Tern.App.Commands.CommandIds.Save));
+    }
+
     [Fact]
     public void Shell_shows_one_warning_for_recovery_and_does_not_repeat_it_after_dismissal()
     {
@@ -530,7 +678,7 @@ public class SettingsStoreTests
         Assert.Equal(ThemeChoice.Paper, shell.Settings.Theme);
         Assert.Equal(Tern.App.Shell.StatusSeverity.Warning, shell.Banner?.Severity);
         Assert.Contains("Settings were restored from backup", shell.Banner?.Text);
-        Assert.Single(shell.Activities.Items.Where(item => item.Phase.Contains("Settings were restored from backup")));
+        Assert.Single(shell.Activities.Items, item => item.Phase.Contains("Settings were restored from backup"));
         shell.DismissBanner();
         Assert.True(shell.SaveSettings());
         Assert.Null(shell.Banner);

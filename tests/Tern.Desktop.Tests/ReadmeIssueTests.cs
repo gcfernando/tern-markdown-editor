@@ -57,14 +57,14 @@ public sealed class ReadmeIssueTests
         using var f = new DesktopFixture();
         f.Shell.Settings.Theme = theme; f.Shell.Settings.UiScale = scale; f.Window.ApplyTheme(); f.Window.ApplySettings();
         using var tutor = new HelpTutorView(f.Window.AIWorkspace, f.Shell.Registry, () => Task.CompletedTask, null, null, _ => { }, null);
-        var window = new Window { Content = tutor, Width = 1000, Height = 900 }; window.Show(f.Window); Pump(window);
+        var window = new Window { Content = tutor, Width = 1000, Height = 1500 }; window.Show(f.Window); Pump(window);
         try
         {
             var copy = tutor.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Copy conversation"));
             Assert.False(copy.IsEnabled); Assert.True(tutor.Question.MinHeight >= 150);
             Assert.True(tutor.Connections.TranslatePoint(default, window)!.Value.Y < tutor.Question.TranslatePoint(default, window)!.Value.Y);
             Assert.True(copy.TranslatePoint(default, window)!.Value.Y < tutor.Question.TranslatePoint(default, window)!.Value.Y);
-            Assert.True(await tutor.Transcript.ShowAsync("## Steps\n\n**Important**\n\n1. First\n2. Second\n\n```sql\nSELECT 1;\n```", TestContext.Current.CancellationToken, () => true)); Pump(window);
+            Assert.True(await tutor.Transcript.ShowAsync("## Steps\n\n**Important**\n\n1. First\n2. Second\n\n```sql\nSELECT 1;\n```", () => true, TestContext.Current.CancellationToken)); Pump(window);
             Assert.True(copy.IsEnabled);
             Assert.Contains(tutor.Transcript.Preview.Document!.Blocks, b => b is HeadingNode);
             Assert.Contains(tutor.Transcript.Preview.Document.Blocks, b => b is CodeBlockNode);
@@ -94,7 +94,7 @@ public sealed class ReadmeIssueTests
         {
             var output = Path.Combine(f.Docs, "badge.pdf");
             Assert.True(await window.ExportAsync(output)); Assert.Empty(window.Warnings);
-            using var pdf = PdfSharp.Pdf.IO.PdfReader.Open(output, PdfSharp.Pdf.IO.PdfDocumentOpenMode.ReadOnly);
+            using var pdf = PdfSharp.Pdf.IO.PdfReader.Open(output, PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
             var objects = pdf.Pages[0].Elements.GetDictionary("/Resources")!.Elements.GetDictionary("/XObject")!;
             Assert.Contains(objects.Elements.Keys, key => objects.Elements.GetDictionary(key)?.Elements.GetName("/Subtype") == "/Image");
             Capture(window, "svg-pdf-complete");
@@ -126,7 +126,7 @@ public sealed class ReadmeIssueTests
             for (var i = 0; i < 200 && !tutor.Transcript.IsVisible; i++) { await Task.Delay(10); Pump(help); }
             Assert.True(tutor.Transcript.IsVisible);
             Assert.Contains("offline answer", tutor.Transcript.Text);
-            Assert.Contains(help.GetVisualDescendants().OfType<TextBlock>(), t => t.Text?.StartsWith("Answered from the installed guides.") == true);
+            Assert.Contains(help.GetVisualDescendants().OfType<TextBlock>(), t => t.Text?.StartsWith("Answered from the installed guides.", StringComparison.Ordinal) == true);
             Capture(help, "offline-help-answer");
         }
         finally { help.Close(); }
@@ -155,6 +155,6 @@ public sealed class ReadmeIssueTests
     {
         var folder = Path.Combine(Screenshots.Folder, "readme-ui-fix"); Directory.CreateDirectory(folder);
         using var bitmap = window.CaptureRenderedFrame(); Assert.NotNull(bitmap);
-        using var stream = File.Create(Path.Combine(folder, name + ".png")); bitmap.Save(stream);
+        using var stream = File.Create(Path.Combine(folder, name + ".png")); bitmap.Save(stream, new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
     }
 }

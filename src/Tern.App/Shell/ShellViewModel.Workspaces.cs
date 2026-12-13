@@ -231,8 +231,23 @@ public sealed partial class ShellViewModel
         var text = (paused ? reason : "Index problem: " + reason.Replace("Indexing problem: ", string.Empty)) + " (" + workspace.Name + ")";
         SetStatus(text, StatusSeverity.Error);
         ShowBanner(text, StatusSeverity.Error, problem.Details,
-            new BannerAction("Rescan", () => workspace.RequestRescan()),
-            new BannerAction("Rebuild", () => _ = RebuildWorkspaceIndexAsync(workspace)));
+            WorkspaceNoticeAction("Rescan", workspace, static current => current.RequestRescan()),
+            WorkspaceNoticeAction("Rebuild", workspace, current => _ = RebuildWorkspaceIndexAsync(current)));
+    }
+
+    private BannerAction WorkspaceNoticeAction(string label, WorkspaceSession workspace, Action<WorkspaceSession> action)
+    {
+        var owner = new WeakReference<WorkspaceSession>(workspace);
+        return new BannerAction(label, () =>
+        {
+            if (_disposed) return;
+            if (!owner.TryGetTarget(out var current) || !OpenWorkspaces.Contains(current))
+            {
+                SetStatus("This workspace is no longer open. Reopen it before using this action.", StatusSeverity.Info);
+                return;
+            }
+            action(current);
+        });
     }
 
     private async Task RebuildWorkspaceIndexAsync(WorkspaceSession workspace)
@@ -243,11 +258,22 @@ public sealed partial class ShellViewModel
             try
             {
                 var progress = new Progress<Search.IndexProgress>(p => operation.Report("Indexing workspace", p.Processed, p.Total));
-                await Task.Run(() => workspace.RebuildSearchAsync(progress)).ConfigureAwait(true);
+                var summary = await Task.Run(() => workspace.RebuildSearchAsync(progress)).ConfigureAwait(true);
+                if (summary.Failed > 0)
+                {
+                    var message = summary.WasPublished
+                        ? $"Search was rebuilt, but {summary.Failed} document(s) could not be indexed. Rescan to retry."
+                        : $"Search was not rebuilt; the previous index was kept because {summary.Failed} document(s) could not be read. Rescan to retry.";
+                    operation.Complete(message, warning: true, outcome: summary.WasPublished ? "Search index rebuilt with incomplete coverage" : "Previous search index kept");
+                    SetStatus(message, StatusSeverity.Warning);
+                    return;
+                }
                 workspace.RequestRescan();
                 DismissBanner();
                 SetStatus("This workspace's search index was rebuilt. Documents and other indexes were kept.", StatusSeverity.Info);
             }
+            catch (OperationCanceledException) when (_disposed || !OpenWorkspaces.Contains(workspace))
+            { operation.Cancel(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             { operation.Fail(ex.Message); }
         }

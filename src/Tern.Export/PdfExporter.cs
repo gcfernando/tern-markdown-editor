@@ -51,6 +51,7 @@ public static class PdfExporter
             renderer.AddPageNumbers();
         }
 
+        renderer.AddPageDecorations();
         renderer.AddLinkAnnotations();
         var pageCount = renderer.PageCount;
         using var stream = new CancellableMemoryStream(cancellationToken);
@@ -79,9 +80,9 @@ public static class PdfExporter
             throw new ArgumentOutOfRangeException(nameof(options), "Margins must not be negative.");
         }
 
-        if (margins.Bottom < 28 && options.PageNumbers)
+        if (options.PageNumbers && (options.PageNumberPlacement >= 3 ? margins.Top : margins.Bottom) < 28)
         {
-            throw new ArgumentOutOfRangeException(nameof(options), "The bottom margin must be at least 28 points to leave room for page numbers.");
+            throw new ArgumentOutOfRangeException(nameof(options), "The margin next to the page number must be at least 28 points to leave room for it.");
         }
 
         var width = PdfRenderer.PageWidth(options.PageSize) - margins.Left - margins.Right;

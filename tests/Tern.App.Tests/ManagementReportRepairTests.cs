@@ -5,6 +5,8 @@ namespace Tern.App.Tests;
 
 public sealed class ManagementReportRepairTests
 {
+    private static readonly int[] EvidenceIds = [1];
+
     private const string Quote = "The requested budget is €2,400.";
     private const string WrongQuote = "The requested budget is EUR2,400.";
     private const string Note = "## Budget — 2027-01-02\n" + Quote + "\n";
@@ -12,7 +14,7 @@ public sealed class ManagementReportRepairTests
     private static string Reply(string quote, int sourceId = 1, int line = 0) => JsonSerializer.Serialize(new
     {
         title = "Budget review", headline = "Consider the proposed budget", recommendation = "Review the proposed budget.",
-        findings = new[] { new { title = "Requested budget", kind = "Fact", detail = Quote, evidenceIds = new[] { 1 } } },
+        findings = new[] { new { title = "Requested budget", kind = "Fact", detail = Quote, evidenceIds = EvidenceIds } },
         evidence = new[] { new { id = 1, fact = Quote, sourceId, quote, line } },
     });
     private static string Plan(int start = 2, int end = 2, int sourceId = 1, int evidenceId = 1) => JsonSerializer.Serialize(new
@@ -251,7 +253,7 @@ public sealed class ManagementReportRepairTests
         var payload = JsonSerializer.Serialize(new
         {
             headline = "Budget [EU] [E1]", recommendation = "Review [Estimate] [e2].",
-            findings = new[] { new { title = "Cost [E1]", kind = "Fact", detail = Quote + " [E1, E2] [EU] [Estimate]", evidenceIds = new[] { 1 } } },
+            findings = new[] { new { title = "Cost [E1]", kind = "Fact", detail = Quote + " [E1, E2] [EU] [Estimate]", evidenceIds = EvidenceIds } },
             evidence = new[] { new { id = 1, sourceId = 1, fact = "Requested cash [E1]", quote = quoted, line = 0 } },
         });
         var report = KnowledgeReportBuilder.Read(payload, "Q", [(Source, note)], "", DateTimeOffset.UnixEpoch).Report;

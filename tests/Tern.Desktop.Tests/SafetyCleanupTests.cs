@@ -107,8 +107,17 @@ public sealed class SafetyCleanupTests
         Assert.Equal(TextEncodingKind.Utf16LittleEndian, encoding.Kind);
         Assert.False(encoding.HasBom);
         Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
-        Assert.Equal("v" + typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion,
-            f.Window.VersionLabel.Text);
+        var productVersion = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+        Assert.Equal("1.0.7", productVersion);
+        Assert.Equal("v" + productVersion, f.Window.VersionLabel.Text);
+        var about = new AboutWindow();
+        about.Show(f.Window);
+        try
+        {
+            Assert.Contains(about.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "Version " + productVersion);
+            Assert.DoesNotContain('+', f.Window.VersionLabel.Text!);
+        }
+        finally { about.Close(); }
     }
 
     [Fact]
@@ -130,7 +139,7 @@ public sealed class SafetyCleanupTests
         WindowsFileAssociations.RemoveRegistration(@"C:\Synthetic\Tern.exe", (key, name) =>
         {
             var entry = key + "|" + name;
-            Assert.True(original.Contains(entry));
+            Assert.Contains(entry, original);
             Assert.True(entries.Remove(entry));
             removed.Add(entry);
         }, key => candidates.Add(key));

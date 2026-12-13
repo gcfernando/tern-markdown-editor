@@ -24,11 +24,12 @@ public sealed class ShortcutConsistencyTests
         Assert.False(f.Window.IsOverlayOpen);
         Press(f.Window, Key.F10, KeyModifiers.Control | KeyModifiers.Alt);
         Pump(f);
-        Assert.True(f.Window.IsOverlayOpen);
-        var prompt = Assert.Single(f.Window.OverlayLayer.Children.OfType<Tern.Desktop.Views.AIPromptPanel>());
-        Assert.Contains(prompt.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Ctrl+Alt+F10");
-        Press(f.Window, Key.F10, KeyModifiers.Control | KeyModifiers.Alt);
-        Assert.False(f.Window.IsOverlayOpen);
+        Assert.NotNull(f.Window.WritingPanel);
+        var prompt = f.Window.WritingPanel!;
+        Assert.Contains(prompt.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Shortcut Ctrl+Alt+F10");
+        Press((Window)TopLevel.GetTopLevel(prompt)!, Key.F10, KeyModifiers.Control | KeyModifiers.Alt);
+        Pump(f);
+        Assert.Null(f.Window.WritingPanel);
     }
 
     [AvaloniaFact]
@@ -58,15 +59,44 @@ public sealed class ShortcutConsistencyTests
     }
 
     [AvaloniaFact]
+    public void Accepted_key_names_match_the_names_emitted_by_Avalonia()
+    {
+        foreach (var name in Enum.GetNames<Key>())
+        {
+            if (!Gesture.TryParse("Ctrl+Alt+" + name, out var saved)) continue;
+            Assert.True(Enum.TryParse<Key>(saved.Key, out var key), saved.Key);
+            Assert.True(Gesture.TryParse("Ctrl+Alt+" + key, out var raised), name);
+            Assert.Equal(saved, raised);
+            Assert.NotNull(Tern.Desktop.Views.MainWindow.DesktopGesture(saved.ToString()));
+        }
+    }
+
+    [AvaloniaFact]
+    public void Oem_aliases_dispatch_the_same_shortcut()
+    {
+        using var f = new DesktopFixture();
+        f.Shell.NewDocument("Note");
+        Assert.True(f.Shell.Registry.SetBinding(CommandIds.ToggleReference, "Ctrl+OemTilde").Succeeded);
+        Assert.False(f.Window.ReferencePane.IsVisible);
+        Press(f.Window, Key.Oem3, KeyModifiers.Control);
+        Assert.True(f.Window.ReferencePane.IsVisible);
+    }
+
+    [AvaloniaFact]
     public void Menu_number_keys_match_the_keys_used_by_the_keyboard_handler()
     {
         using var f = new DesktopFixture();
         foreach (var menu in f.Window.ApplicationMenu.GetLogicalDescendants().OfType<MenuItem>())
         {
             if (menu.Tag is not string id || !f.Shell.Registry.TryGet(id, out _)) continue;
-            Assert.True(Gesture.TryParse(f.Shell.Registry.GetGesture(id), out var expected));
-            Assert.NotNull(menu.InputGesture);
-            Assert.Equal(Enum.Parse<Key>(expected.Key), menu.InputGesture.Key);
+            var text = f.Shell.Registry.GetGesture(id);
+            if (text is null) Assert.Null(menu.InputGesture);
+            else
+            {
+                Assert.True(Gesture.TryParse(text, out var expected));
+                Assert.NotNull(menu.InputGesture);
+                Assert.Equal(Enum.Parse<Key>(expected.Key), menu.InputGesture.Key);
+            }
         }
         var reference = f.Window.ApplicationMenu.GetLogicalDescendants().OfType<MenuItem>()
             .Single(m => Equals(m.Tag, CommandIds.ToggleReference));
@@ -144,10 +174,10 @@ public sealed class ShortcutConsistencyTests
         f.Shell.Registry.SetBinding(CommandIds.ToggleReference, "Ctrl+F6");
         Press(f.Window, Key.F6, KeyModifiers.Control);
         Assert.True(f.Window.ReferencePane.IsVisible);
-        f.Shell.Registry.SetBinding(CommandIds.ToggleReference, "Ctrl+Escape");
+        Assert.True(f.Shell.Registry.SetBinding(CommandIds.ToggleReference, "Ctrl+Alt+Escape").Succeeded);
         Press(f.Window, Key.F8, KeyModifiers.None);
         Assert.True(f.Window.IsFocusMode);
-        Press(f.Window, Key.Escape, KeyModifiers.Control);
+        Press(f.Window, Key.Escape, KeyModifiers.Control | KeyModifiers.Alt);
         Assert.True(f.Window.IsFocusMode);
         Assert.False(f.Window.ReferencePane.IsVisible);
         Press(f.Window, Key.Escape, KeyModifiers.None);

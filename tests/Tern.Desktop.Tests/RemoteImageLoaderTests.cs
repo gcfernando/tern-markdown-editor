@@ -37,6 +37,197 @@ public sealed class RemoteImageLoaderTests
         Assert.Equal(2, calls);
         Assert.Empty(Directory.GetFileSystemEntries(directory.Path));
     }
+
+    [Fact]
+    public async Task Fresh_bytes_are_isolated_by_document_session_and_cannot_be_mutated_by_a_consumer()
+    {
+        var calls = 0;
+        using var loader = new RemoteImageLoader(new Handler((request, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            Assert.Null(request.Headers.CacheControl);
+            return Task.FromResult(FreshImage(Png));
+        }), PublicDns);
+        using var first = loader.OpenSession("approved-document");
+        using var second = loader.OpenSession("approved-document");
+        const string url = "https://images.example/photo#one";
+        var bytes = (await first.LoadAsync(url, CancellationToken.None))!;
+        bytes[0] = 0;
+        Assert.Equal(Png, await first.LoadAsync("https://images.example/photo#two", CancellationToken.None));
+        Assert.Equal(Png, await second.LoadAsync(url, CancellationToken.None));
+        Assert.Equal(2, calls);
+        Assert.Equal(2, loader.CachedEntryCount);
+        first.Dispose();
+        Assert.Equal(1, loader.CachedEntryCount);
+        Assert.Null(await first.LoadAsync(url, CancellationToken.None));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task Concurrent_fresh_requests_coalesce_and_canceling_one_consumer_keeps_the_other()
+    {
+        var calls = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var loader = new RemoteImageLoader(new Handler(async (_, token) =>
+        {
+            Interlocked.Increment(ref calls);
+            started.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return FreshImage(Png);
+        }), PublicDns);
+        using var session = loader.OpenSession("document");
+        using var canceled = new CancellationTokenSource();
+        var first = session.LoadAsync("https://images.example/shared", canceled.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken);
+        var second = session.LoadAsync("https://images.example/shared", CancellationToken.None);
+        canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        release.SetResult();
+        Assert.Equal(Png, await second.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(1, calls);
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/shared", CancellationToken.None));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task No_store_responses_are_neither_cached_nor_shared_with_other_waiters()
+    {
+        var calls = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var loader = new RemoteImageLoader(new Handler(async (request, token) =>
+        {
+            var call = Interlocked.Increment(ref calls);
+            if (call == 1) { started.TrySetResult(); await release.Task.WaitAsync(token); }
+            else if (call == 2) Assert.True(request.Headers.CacheControl!.NoStore);
+            var response = FreshImage(Png);
+            response.Headers.CacheControl!.NoStore = true;
+            return response;
+        }), PublicDns);
+        using var session = loader.OpenSession("document");
+        var first = session.LoadAsync("https://images.example/private", CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken);
+        var second = session.LoadAsync("https://images.example/private", CancellationToken.None);
+        release.SetResult();
+        Assert.Equal(Png, await first.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(Png, await second.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(2, calls);
+        Assert.Equal(0, loader.CachedEntryCount);
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/private", CancellationToken.None));
+        Assert.Equal(3, calls);
+    }
+
+    [Theory]
+    [InlineData("no-cache")]
+    [InlineData("vary")]
+    [InlineData("no-freshness")]
+    [InlineData("stale")]
+    public async Task Responses_without_explicit_reusable_freshness_are_refetched(string policy)
+    {
+        var calls = 0;
+        using var loader = new RemoteImageLoader(new Handler((_, _) =>
+        {
+            calls++;
+            var response = FreshImage(Png);
+            if (policy == "no-cache") response.Headers.CacheControl!.NoCache = true;
+            if (policy == "vary") response.Headers.Vary.Add("Accept-Language");
+            if (policy == "no-freshness") response.Headers.CacheControl = null;
+            if (policy == "stale") response.Headers.Age = TimeSpan.FromMinutes(10);
+            return Task.FromResult(response);
+        }), PublicDns);
+        using var session = loader.OpenSession("document");
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/image", CancellationToken.None));
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/image", CancellationToken.None));
+        Assert.Equal(2, calls);
+        Assert.Equal(0, loader.CachedEntryCount);
+    }
+
+    [Fact]
+    public async Task Redirects_and_failures_are_not_remembered_and_can_be_retried()
+    {
+        var calls = 0;
+        var fail = true;
+        using var loader = new RemoteImageLoader(new Handler((request, _) =>
+        {
+            calls++;
+            if (fail) { fail = false; return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)); }
+            return Task.FromResult(request.RequestUri!.AbsolutePath == "/redirect" ? Redirect("/image") : FreshImage(Png));
+        }), PublicDns);
+        using var session = loader.OpenSession("document");
+        Assert.Null(await session.LoadAsync("https://images.example/redirect", CancellationToken.None));
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/redirect", CancellationToken.None));
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/redirect", CancellationToken.None));
+        Assert.Equal(5, calls);
+        Assert.Equal(0, loader.CachedEntryCount);
+    }
+
+    [Fact]
+    public async Task Revocation_cancels_pending_requests_clears_bytes_and_prevents_reuse()
+    {
+        var allowed = 1;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var interrupted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var loader = new RemoteImageLoader(new Handler(async (request, token) =>
+        {
+            Interlocked.Increment(ref calls);
+            if (request.RequestUri!.AbsolutePath == "/slow")
+            {
+                started.TrySetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+                catch (OperationCanceledException) { interrupted.TrySetResult(); throw; }
+            }
+            return FreshImage(Png);
+        }), PublicDns) { AccessAllowed = _ => Volatile.Read(ref allowed) == 1 };
+        using var session = loader.OpenSession("document");
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/image", CancellationToken.None));
+        Assert.True(loader.CachedByteCount > 0);
+        var pending = session.LoadAsync("https://images.example/slow", CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken);
+        Volatile.Write(ref allowed, 0);
+        loader.RevokeDisallowed();
+        await interrupted.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Null(await pending.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(0, loader.CachedByteCount);
+        Assert.Equal(0, loader.CachedEntryCount);
+        Assert.Equal(0, loader.SharedRequestCount);
+        Volatile.Write(ref allowed, 1);
+        Assert.Null(await session.LoadAsync("https://images.example/image", CancellationToken.None));
+        Assert.Equal(2, calls);
+        using var reopened = loader.OpenSession("document");
+        Assert.Equal(Png, await reopened.LoadAsync("https://images.example/image", CancellationToken.None));
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task Cached_entries_obey_freshness_and_aggregate_entry_and_byte_limits()
+    {
+        var calls = 0;
+        var payload = Encoding.UTF8.GetBytes("<svg width='1' height='1'><!--" + new string('x', 900_000) + "--></svg>");
+        using var loader = new RemoteImageLoader(new Handler((request, _) =>
+        {
+            calls++;
+            var response = FreshImage(request.RequestUri!.AbsolutePath.StartsWith("/large", StringComparison.Ordinal) ? payload : Png);
+            if (request.RequestUri.AbsolutePath == "/short") response.Headers.CacheControl!.MaxAge = TimeSpan.FromSeconds(1);
+            return Task.FromResult(response);
+        }), PublicDns);
+        using var session = loader.OpenSession("document");
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/short", CancellationToken.None));
+        await Task.Delay(1200, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(Png, await session.LoadAsync("https://images.example/short", CancellationToken.None));
+        Assert.Equal(2, calls);
+        for (var index = 0; index < 130; index++)
+            Assert.NotNull(await session.LoadAsync("https://images.example/small" + index, CancellationToken.None));
+        Assert.Equal(RemoteImageLoader.MaxCachedEntries, loader.CachedEntryCount);
+        for (var index = 0; index < 40; index++)
+            Assert.NotNull(await session.LoadAsync("https://images.example/large" + index, CancellationToken.None));
+        Assert.InRange(loader.CachedByteCount, 1, RemoteImageLoader.MaxCachedBytes);
+        Assert.InRange(loader.CachedEntryCount, 1, RemoteImageLoader.MaxCachedEntries);
+        session.Dispose();
+        Assert.Equal(0, loader.CachedByteCount);
+        Assert.Equal(0, loader.CachedEntryCount);
+    }
     [Fact]
     public async Task Relative_redirect_to_a_real_svg_returns_original_validated_bytes()
     {
@@ -297,6 +488,12 @@ public sealed class RemoteImageLoaderTests
     }
 
     private static HttpResponseMessage Image(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+    private static HttpResponseMessage FreshImage(byte[] bytes)
+    {
+        var response = Image(bytes);
+        response.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { MaxAge = TimeSpan.FromMinutes(5) };
+        return response;
+    }
     private static HttpResponseMessage Redirect(string location)
     {
         var response = new HttpResponseMessage(HttpStatusCode.Redirect);

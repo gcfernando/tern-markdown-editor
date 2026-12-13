@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using PdfSharp.Drawing;
 using PdfSharp.Pdf;
@@ -19,7 +20,7 @@ internal sealed class PdfRenderer : IDisposable
 
     private static readonly XColor Ink = XColor.FromArgb(31, 35, 40);
     private static readonly XColor Muted = XColor.FromArgb(89, 99, 110);
-    private static readonly XColor LinkColor = XColor.FromArgb(9, 105, 218);
+    private static readonly XColor DefaultLink = XColor.FromArgb(9, 105, 218);
     private static readonly XColor Rule = XColor.FromArgb(209, 217, 224);
     private static readonly XColor Soft = XColor.FromArgb(246, 248, 250);
     private static readonly XColor CodeBackground = XColor.FromArgb(238, 241, 244);
@@ -41,6 +42,7 @@ internal sealed class PdfRenderer : IDisposable
     private readonly List<(int Level, PdfOutline Outline)> _outlineStack = [];
     private readonly List<Bar> _bars = [];
     private readonly Dictionary<EmbeddedImage, PdfImage?> _imageCache = [];
+    private readonly Dictionary<string, (byte[] Source, PdfImage Image)> _svgCache = new(StringComparer.Ordinal);
     private long _rasterizedBytes;
 
     private XGraphics? _gfx;
@@ -49,6 +51,8 @@ internal sealed class PdfRenderer : IDisposable
     private double _pageHeight;
     private double _top;
     private double _bottom;
+    private readonly double _topGap;
+    private readonly double _bottomGap;
     private double _x;
     private double _width;
     private double _y;
@@ -56,6 +60,13 @@ internal sealed class PdfRenderer : IDisposable
     private double _size;
     private double _blockGap;
     private XColor _color = Ink;
+    private readonly XColor _ink;
+    private readonly XColor _heading;
+    private readonly XColor _link;
+    private readonly XColor _ruleColor;
+    private readonly XColor? _pageFill;
+    private readonly XColor? _headerFill;
+    private readonly XColor? _footerFill;
     private int _listDepth;
     private Action? _repeatHeader;
     private bool _repeating;
@@ -69,7 +80,19 @@ internal sealed class PdfRenderer : IDisposable
         _images = images;
         _warnings = warnings;
         _cancellationToken = cancellationToken;
-        _typography = new PdfTypography(cancellationToken);
+        _typography = new PdfTypography(options.SerifFont, cancellationToken);
+        _ink = ParseColour(options.TextColor) ?? Ink;
+        _color = _ink;
+        _heading = ParseColour(options.HeadingColor) ?? _ink;
+        var accent = ParseColour(options.AccentColor);
+        _link = accent ?? DefaultLink;
+        _ruleColor = accent ?? Rule;
+        _pageFill = ParseColour(options.PageBackground);
+        _headerFill = ParseColour(options.HeaderBackground);
+        _footerFill = ParseColour(options.FooterBackground);
+        var hasLogo = options.LogoBytes is { Length: > 0 };
+        _topGap = _headerFill is not null || !string.IsNullOrWhiteSpace(options.HeaderText) || (hasLogo && options.LogoPosition < 3) ? BandGap : 0;
+        _bottomGap = _footerFill is not null || !string.IsNullOrWhiteSpace(options.FooterText) || (hasLogo && options.LogoPosition == 3) ? BandGap : 0;
         _painter = new PdfDiagramPainter(_typography);
         _size = options.BaseFontSize;
         _blockGap = _size * 0.7;
@@ -80,9 +103,27 @@ internal sealed class PdfRenderer : IDisposable
     /// <summary>The number of pages created so far.</summary>
     public int PageCount => _pages.Count;
 
-    public static double PageWidth(PdfPageSize size) => size == PdfPageSize.Letter ? 612 : 595.276;
+    public static double PageWidth(PdfPageSize size) => size switch { PdfPageSize.Letter => 612, PdfPageSize.A5 => 419.528, _ => 595.276 };
 
-    public static double PageHeight(PdfPageSize size) => size == PdfPageSize.Letter ? 792 : 841.89;
+    public static double PageHeight(PdfPageSize size) => size switch { PdfPageSize.Letter => 792, PdfPageSize.A5 => 595.276, _ => 841.89 };
+
+    /// <summary>Reads #RGB or #RRGGBB; anything else means "use the default".</summary>
+    internal static XColor? ParseColour(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text[0] != '#') return null;
+        var hex = text.AsSpan(1);
+        if (hex.Length == 3)
+            hex = new string([hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]]);
+        if (hex.Length != 6 || !int.TryParse(hex, System.Globalization.NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var rgb)) return null;
+        return XColor.FromArgb((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+    }
+
+    private static XColor Contrast(XColor? background, XColor fallback)
+    {
+        if (background is not { } fill) return fallback;
+        var luminance = (0.299 * fill.R) + (0.587 * fill.G) + (0.114 * fill.B);
+        return luminance < 140 ? XColor.FromArgb(255, 255, 255) : fallback;
+    }
 
     /// <summary>Lays out the whole document. Returns false when the page limit cut it short.</summary>
     public bool Render(PreviewDocument document)
@@ -112,20 +153,118 @@ internal sealed class PdfRenderer : IDisposable
         }
     }
 
-    /// <summary>Draws "n / N" in the bottom margin of every page.</summary>
+    /// <summary>Draws the page number on every page in the chosen text style and place.</summary>
     public void AddPageNumbers()
     {
         var font = _typography.Font(default, 9);
-        var brush = new XSolidBrush(Muted);
         for (var i = 0; i < _pages.Count; i++)
         {
             _cancellationToken.ThrowIfCancellationRequested();
             using var gfx = XGraphics.FromPdfPage(_pages[i], XGraphicsPdfPageOptions.Append);
-            var y = _pageHeight - (_options.Margins.Bottom / 2);
-            gfx.DrawString($"{(i + 1).ToString(CultureInfo.InvariantCulture)} / {_pages.Count.ToString(CultureInfo.InvariantCulture)}", font, brush, new XPoint(_pageWidth / 2, y), XStringFormats.Center);
+            var number = (i + 1).ToString(CultureInfo.InvariantCulture);
+            var total = _pages.Count.ToString(CultureInfo.InvariantCulture);
+            var text = _options.PageNumberStyle switch
+            {
+                0 => number,
+                1 => $"Page {number} of {total}",
+                3 => $"- {number} -",
+                _ => $"{number} / {total}",
+            };
+            var placement = _options.PageNumberPlacement;
+            if (placement == 0 && _options.LogoPosition == 3 && _options.LogoBytes is { Length: > 0 }) placement = 1;
+            var onTop = placement >= 3;
+            var column = placement % 3;
+            var band = onTop ? _options.Margins.Top : _options.Margins.Bottom;
+            var y = onTop ? band / 2 : _pageHeight - (band / 2);
+            var fill = onTop ? _headerFill : _footerFill;
+            var brush = new XSolidBrush(Contrast(fill ?? _pageFill, Muted));
+            var (x, format) = column switch
+            {
+                1 => (_pageWidth - _options.Margins.Right, XStringFormats.CenterRight),
+                2 => (_options.Margins.Left, XStringFormats.CenterLeft),
+                _ => (_pageWidth / 2, XStringFormats.Center),
+            };
+            if (placement is 1 or 4) (x, format) = (_pageWidth - _options.Margins.Right, XStringFormats.CenterRight);
+            else if (placement is 2 or 5) (x, format) = (_options.Margins.Left, XStringFormats.CenterLeft);
+            gfx.DrawString(text, font, brush, new XPoint(x, y), format);
         }
     }
 
+    /// <summary>Draws the template logo, header and footer on every page, filling {{page}} and {{pages}}.</summary>
+    public void AddPageDecorations()
+    {
+        var header = _options.HeaderText?.Trim();
+        var footer = _options.FooterText?.Trim();
+        var hasLogo = _options.LogoBytes is { Length: > 0 };
+        if (string.IsNullOrEmpty(header) && string.IsNullOrEmpty(footer) && !hasLogo) return;
+        var font = _typography.Font(default, 9);
+        var headerBrush = new XSolidBrush(Contrast(_headerFill ?? _pageFill, _heading));
+        var footerBrush = new XSolidBrush(Contrast(_footerFill ?? _pageFill, Muted));
+        XImage? logo = null;
+        if (hasLogo)
+        {
+            try { logo = XImage.FromStream(new MemoryStream(_options.LogoBytes!)); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _warnings.Add("The template logo could not be read, so it was left out.");
+            }
+        }
+        try
+        {
+            var count = _pages.Count.ToString(CultureInfo.InvariantCulture);
+            var logoPosition = _options.LogoPosition;
+            var numberAtBottomCentre = _options.PageNumbers && _options.PageNumberPlacement == 0;
+            for (var i = 0; i < _pages.Count; i++)
+            {
+                _cancellationToken.ThrowIfCancellationRequested();
+                using var gfx = XGraphics.FromPdfPage(_pages[i], XGraphicsPdfPageOptions.Append);
+                var number = (i + 1).ToString(CultureInfo.InvariantCulture);
+                string Fill(string text) => text.Replace("{{page}}", number, StringComparison.Ordinal).Replace("{{pages}}", count, StringComparison.Ordinal);
+                var topBand = _options.Margins.Top;
+                var textY = topBand / 2;
+                var topLogo = false;
+                if (logo is not null && logo.PixelWidth > 0 && logo.PixelHeight > 0)
+                {
+                    var bandHeight = logoPosition == 3 ? _options.Margins.Bottom : topBand;
+                    var maxHeight = logoPosition == 4 ? 64 : Math.Max(12, Math.Min(48, bandHeight - 8));
+                    var scale = Math.Min(maxHeight / logo.PixelHeight, 160d / logo.PixelWidth);
+                    var width = logo.PixelWidth * scale;
+                    var height = logo.PixelHeight * scale;
+                    double left, top;
+                    switch (logoPosition)
+                    {
+                        case 3:
+                            left = (_pageWidth - width) / 2;
+                            top = _pageHeight - _options.Margins.Bottom + ((_options.Margins.Bottom - height) / 2);
+                            break;
+                        case 4:
+                            left = Math.Clamp(_options.LogoXMillimetres * 72 / 25.4, 0, Math.Max(0, _pageWidth - width));
+                            top = Math.Clamp(_options.LogoYMillimetres * 72 / 25.4, 0, Math.Max(0, _pageHeight - height));
+                            break;
+                        default:
+                            left = logoPosition switch { 1 => (_pageWidth - width) / 2, 2 => _pageWidth - _options.Margins.Right - width, _ => _options.Margins.Left };
+                            top = Math.Max(4, (topBand - height) / 2);
+                            topLogo = true;
+                            textY = Math.Min(topBand - 6, (topBand + height) / 2 + 8);
+                            break;
+                    }
+                    gfx.DrawImage(logo, left, top, width, height);
+                }
+                if (!string.IsNullOrEmpty(header) && !topLogo)
+                    gfx.DrawString(Fill(header), font, headerBrush, new XPoint(_pageWidth / 2, textY), XStringFormats.Center);
+                else if (!string.IsNullOrEmpty(header))
+                    gfx.DrawString(Fill(header), font, headerBrush, new XPoint(_pageWidth / 2, _options.Margins.Top - 4), XStringFormats.BottomCenter);
+                if (!string.IsNullOrEmpty(footer))
+                {
+                    var bottomLogo = logo is not null && logoPosition == 3;
+                    var y = _pageHeight - (_options.Margins.Bottom / 2) + (numberAtBottomCentre && !bottomLogo ? 12 : 0);
+                    gfx.DrawString(Fill(footer), font, footerBrush,
+                        bottomLogo ? new XPoint(_options.Margins.Left, y) : new XPoint(_pageWidth / 2, y), bottomLogo ? XStringFormats.CenterLeft : XStringFormats.Center);
+                }
+            }
+        }
+        finally { logo?.Dispose(); }
+    }
     /// <summary>Adds clickable annotations for external links and links to headings.</summary>
     public void AddLinkAnnotations()
     {
@@ -149,7 +288,7 @@ internal sealed class PdfRenderer : IDisposable
     public void Dispose()
     {
         _gfx?.Dispose();
-        foreach (var image in _imageCache.Values)
+        foreach (var image in _imageCache.Values.Distinct())
         {
             image?.Image.Dispose();
         }
@@ -157,7 +296,10 @@ internal sealed class PdfRenderer : IDisposable
         _typography.Dispose();
     }
 
-    private double ContentHeight => _pageHeight - _options.Margins.Top - _options.Margins.Bottom;
+    /// <summary>Space kept between a header or footer band and the body text.</summary>
+    private const double BandGap = 28;
+
+    private double ContentHeight => _pageHeight - _options.Margins.Top - _options.Margins.Bottom - _topGap - _bottomGap;
 
     private double LineHeight => _size * PdfTypography.LineSpacing;
 
@@ -177,12 +319,15 @@ internal sealed class PdfRenderer : IDisposable
         }
 
         _page = _document.AddPage();
-        _page.Size = _options.PageSize == PdfPageSize.Letter ? PdfSharp.PageSize.Letter : PdfSharp.PageSize.A4;
+        _page.Size = _options.PageSize switch { PdfPageSize.Letter => PdfSharp.PageSize.Letter, PdfPageSize.A5 => PdfSharp.PageSize.A5, _ => PdfSharp.PageSize.A4 };
         _pageWidth = _page.Width.Point;
         _pageHeight = _page.Height.Point;
-        _top = _options.Margins.Top;
-        _bottom = _pageHeight - _options.Margins.Bottom;
+        _top = _options.Margins.Top + _topGap;
+        _bottom = _pageHeight - _options.Margins.Bottom - _bottomGap;
         _gfx = XGraphics.FromPdfPage(_page);
+        if (_pageFill is { } fill) _gfx.DrawRectangle(new XSolidBrush(fill), 0, 0, _pageWidth, _pageHeight);
+        if (_headerFill is { } top) _gfx.DrawRectangle(new XSolidBrush(top), 0, 0, _pageWidth, _options.Margins.Top);
+        if (_footerFill is { } bottom) _gfx.DrawRectangle(new XSolidBrush(bottom), 0, _pageHeight - _options.Margins.Bottom, _pageWidth, _options.Margins.Bottom);
         _pages.Add(_page);
         _y = _top;
         _gap = 0;
@@ -272,6 +417,9 @@ internal sealed class PdfRenderer : IDisposable
             case HeadingNode heading:
                 Heading(heading);
                 break;
+            case ParagraphNode paragraph when IsPageBreak(paragraph):
+                NewPage();
+                break;
             case ParagraphNode paragraph:
                 Paragraph(paragraph.Inlines, _size, _color, TableAlignment.None);
                 _gap = _blockGap;
@@ -290,7 +438,7 @@ internal sealed class PdfRenderer : IDisposable
                 break;
             case ThematicBreakNode:
                 Begin(10);
-                _gfx!.DrawLine(new XPen(Rule, 1), _x, _y + 5, _x + _width, _y + 5);
+                _gfx!.DrawLine(new XPen(_ruleColor, 1), _x, _y + 5, _x + _width, _y + 5);
                 _y += 10;
                 _gap = _blockGap;
                 break;
@@ -335,16 +483,19 @@ internal sealed class PdfRenderer : IDisposable
         _gap = Math.Max(_gap, size * 0.8);
         Begin(lines[0].Height + (3 * LineHeight));
         RecordHeading(heading, level);
-        var color = level == 6 ? Muted : _color;
+        var color = level == 6 ? Muted : _color == _ink ? _heading : _color;
         DrawLines(lines, color, TableAlignment.None);
         if (level <= 2)
         {
-            _gfx!.DrawLine(new XPen(Rule, 0.8), _x, _y + 2, _x + _width, _y + 2);
+            _gfx!.DrawLine(new XPen(_ruleColor, 0.8), _x, _y + 2, _x + _width, _y + 2);
             _y += 5;
         }
 
         _gap = size * 0.4;
     }
+
+    private static bool IsPageBreak(ParagraphNode paragraph) =>
+        string.Concat(paragraph.Inlines.OfType<TextNode>().Select(text => text.Text)).Trim() == "[[page-break]]" && paragraph.Inlines.All(item => item is TextNode);
 
     private void RecordHeading(HeadingNode heading, int level)
     {
@@ -448,7 +599,7 @@ internal sealed class PdfRenderer : IDisposable
                 gfx.DrawRectangle(new XSolidBrush(CodeBackground), runX - 1, drawY - (size * 0.95), runWidth + 2, size * 1.25);
             }
 
-            var textColor = style.Link > 0 ? LinkColor : color;
+            var textColor = style.Link > 0 ? _link : color;
             var brush = new XSolidBrush(textColor);
             gfx.DrawString(run.ToString(), item.Font!, brush, new XPoint(runX, drawY), XStringFormats.BaseLineLeft);
             if (style.Strike)
@@ -586,7 +737,7 @@ internal sealed class PdfRenderer : IDisposable
             AlertKind.Important => XColor.FromArgb(130, 80, 223),
             AlertKind.Warning => XColor.FromArgb(154, 103, 0),
             AlertKind.Caution => ErrorColor,
-            _ => LinkColor,
+            _ => _link,
         };
         var savedX = _x;
         var savedWidth = _width;
@@ -1252,9 +1403,20 @@ internal sealed class PdfRenderer : IDisposable
         PdfImage? loaded = null;
         var bytes = embedded.Data;
         var supported = embedded.MediaType is "image/png" or "image/jpeg";
-        if (embedded.MediaType == "image/svg+xml" && _options.SvgImageBytes is { } rasterize)
+        string? svgHash = null;
+        if (embedded.MediaType == "image/svg+xml"
+            && (_options.SvgImageBytesWithCancellation is not null || _options.SvgImageBytes is not null))
         {
-            var png = rasterize(bytes);
+            svgHash = Convert.ToHexString(SHA256.HashData(bytes));
+            if (_svgCache.TryGetValue(svgHash, out var previous) && bytes.AsSpan().SequenceEqual(previous.Source))
+            {
+                _imageCache[embedded] = previous.Image;
+                return previous.Image;
+            }
+
+            var png = _options.SvgImageBytesWithCancellation is { } cancellable
+                ? cancellable(bytes, _cancellationToken)
+                : _options.SvgImageBytes!(bytes);
             if (png is not null && png.Length <= _options.MaxImageBytes && png.Length <= _options.MaxTotalImageBytes - _rasterizedBytes
                 && png.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
             { bytes = png; supported = true; _rasterizedBytes += png.Length; }
@@ -1267,6 +1429,7 @@ internal sealed class PdfRenderer : IDisposable
                 loaded = new PdfImage(image, image.PointWidth, image.PointHeight);
                 if (loaded.Width <= 0 || loaded.Height <= 0)
                 {
+                    image.Dispose();
                     loaded = null;
                 }
             }
@@ -1281,6 +1444,8 @@ internal sealed class PdfRenderer : IDisposable
         }
 
         _imageCache[embedded] = loaded;
+        if (svgHash is not null && loaded is not null)
+            _svgCache.TryAdd(svgHash, (embedded.Data, loaded));
         return loaded;
     }
 

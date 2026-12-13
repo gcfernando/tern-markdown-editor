@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using Avalonia.Threading;
+using Tern.Desktop.Services;
 using Tern.Desktop.Themes;
 
 namespace Tern.Desktop.Views;
@@ -22,23 +23,31 @@ internal static class DialogParts
         return flyout;
     }
 
+    private static int _fitContentHeightCount;
+    private static int _normalizeActionsCount;
+    internal static int FitContentHeightCount => Volatile.Read(ref _fitContentHeightCount);
+    internal static int NormalizeActionsCount => Volatile.Read(ref _normalizeActionsCount);
+
     /// <summary>Keep setup steps in one stable viewport, sized like the settings window that opened them.</summary>
-    public static void SetupWizard(Window window, string title, DialogGuidance guidanceKey)
+    public static void SetupWizard(Window window, string title, DialogGuidance guidanceKey, DialogSizeFamily? sizeFamily = null)
     {
         window.Classes.Add("ai-connection-wizard");
-        Setup(window, title, 940, 760, guidanceKey, stableViewport: true);
+        Setup(window, title, 940, 760, guidanceKey, stableViewport: true, sizeFamily: sizeFamily);
     }
 
-    public static void Setup(Window window, string title, double width, double height, DialogGuidance guidanceKey, bool stableViewport = false, bool guidance = true)
+    public static void Setup(Window window, string title, double width, double height, DialogGuidance guidanceKey,
+        bool stableViewport = false, bool guidance = true, bool fitContentOnFirstOpen = false,
+        DialogSizeFamily? sizeFamily = null)
     {
         window.Title = title;
-        window.Width = width;
-        window.Height = height;
+        var textScale = Math.Max(1, GuideParts.Scaled(14) / 14);
+        window.Width = width * textScale;
+        window.Height = height * textScale;
         window.CanResize = true;
-        window.CanMaximize = false;
+        window.CanMaximize = true;
         window.CanMinimize = false;
-        window.MinWidth = Math.Min(width, 360);
-        window.MinHeight = Math.Min(height, 240);
+        window.MinWidth = Math.Min(width, 360) * Math.Min(textScale, 1.6);
+        window.MinHeight = Math.Min(height, 240) * textScale;
         window.ShowInTaskbar = false;
         window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
         window.Icon = DialogStyle.AppIcon();
@@ -46,46 +55,11 @@ internal static class DialogParts
         AutomationProperties.SetName(window, title);
         window.Classes.Add("tern-dialog");
         KeyboardNavigation.SetTabNavigation(window, KeyboardNavigationMode.Cycle);
-        var observed = new HashSet<Control>();
-        var pending = false;
-        var fitting = false;
-        var opened = false;
         var closed = false;
-        void QueueFit()
+        var screenPolicy = new DialogScreenPolicy(window);
+        void NormalizeActions()
         {
-            if (!opened || closed || pending || fitting) return;
-            pending = true;
-            Dispatcher.UIThread.Post(() =>
-            {
-                pending = false;
-                if (closed) return;
-                fitting = true;
-                try
-                {
-                    ObserveContent();
-                    // Expanding help/details may use the available screen. Ordinary
-                    // forms and editors retain their own, separately chosen viewport.
-                    var expanded = observed.OfType<Expander>().Any(expander => expander.IsEffectivelyVisible && expander.IsExpanded);
-                    var textScale = Math.Max(1, GuideParts.Scaled(14) / 14);
-                    if (!stableViewport)
-                        FitContentHeight(window, expanded ? window.MaxHeight : height * textScale);
-                    KeepInWorkingArea(window);
-                }
-                finally { fitting = false; }
-            }, DispatcherPriority.Loaded);
-        }
-        void ContentChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
-        {
-            if (e.Property.Name is not ("Text" or "IsVisible" or "IsExpanded" or "Content" or "ItemsSource" or "FontSize" or "SelectedItem"))
-                return;
-            // A virtualized list recycles its rows whenever it is measured, including by
-            // the fit itself. Rows live in the list's bounded viewport and never size the dialog.
-            if (sender is Control control && control.FindAncestorOfType<VirtualizingPanel>() is not null)
-                return;
-            QueueFit();
-        }
-        void ObserveContent()
-        {
+            Interlocked.Increment(ref _normalizeActionsCount);
             if (window.Content is not Control content) return;
             var controls = content.GetVisualDescendants().OfType<Control>().Prepend(content).ToArray();
             var primary = controls.OfType<DialogActions>().LastOrDefault()?.Primary;
@@ -98,20 +72,12 @@ internal static class DialogParts
                     button.IsDefault = false;
                 }
             }
-            // Scrollbars react to the fit itself; observing them would requeue it forever.
-            foreach (var control in controls.Where(control => control is not ScrollBar && control.FindAncestorOfType<ScrollBar>() is null))
-                if (observed.Add(control)) control.PropertyChanged += ContentChanged;
-        }
-        void LayoutUpdated(object? sender, EventArgs e)
-        {
-            var previous = observed.Count;
-            ObserveContent();
-            if (observed.Count != previous) QueueFit();
         }
         window.Opened += (_, _) =>
         {
-            opened = true;
-            if (guidance) GuidanceStrip.Install(window, guidanceKey);
+            window.CanMaximize = window.CanResize;
+            window.CanMinimize = false;
+            var strip = guidance ? GuidanceStrip.Install(window, guidanceKey) : null;
             if (stableViewport && window.Owner is Window owner &&
                 (owner is SettingsWindow || owner.Classes.Contains("ai-connection-wizard")))
             {
@@ -119,32 +85,29 @@ internal static class DialogParts
                 window.Height = owner.Height;
                 window.Position = owner.Position;
             }
-            FitWorkingArea(window);
-            ObserveContent();
-            // Wait until native decorations and control templates have a real size.
-            // Measuring once inside Opened can retain the initial empty viewport.
-            QueueFit();
-            window.LayoutUpdated += LayoutUpdated;
+            screenPolicy.Start();
             if (window.Content is Control animatedContent) Tern.Desktop.Services.MotionPolicy.Enter(animatedContent);
             Dispatcher.UIThread.Post(() =>
             {
+                if (closed) return;
+                NormalizeActions();
+                if (fitContentOnFirstOpen)
+                {
+                    FitContentHeight(window, height * textScale, strip);
+                    KeepInWorkingArea(window);
+                }
                 if (!closed && (window.FocusManager?.GetFocusedElement() is not Control focused || ReferenceEquals(focused, window))
                     && window.Content is Control content)
                     FocusFirst(content);
             }, DispatcherPriority.Loaded);
         };
-        window.SizeChanged += (_, e) =>
+        window.SizeChanged += (_, _) =>
         {
-            if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 0.5) QueueFit();
-            if (opened && !closed) KeepInWorkingArea(window);
+            if (window.IsVisible && !closed && !screenPolicy.IsApplying && window.WindowState == WindowState.Normal)
+                KeepInWorkingArea(window);
         };
-        window.Closed += (_, _) =>
-        {
-            closed = true;
-            window.LayoutUpdated -= LayoutUpdated;
-            foreach (var control in observed) control.PropertyChanged -= ContentChanged;
-            observed.Clear();
-        };
+        window.Closed += (_, _) => { closed = true; screenPolicy.Dispose(); };
+        if (sizeFamily is { } family) DialogGeometry.Attach(window, family, screenPolicy);
     }
 
     internal static void FocusPage(Control page, Control? fallback = null) => Dispatcher.UIThread.Post(() =>
@@ -163,8 +126,9 @@ internal static class DialogParts
     }
 
     /// <summary>Fit short forms to their content while keeping long views in a bounded scrollable viewport.</summary>
-    internal static void FitContentHeight(Window window, double preferredHeight)
+    internal static void FitContentHeight(Window window, double preferredHeight, GuidanceStrip? strip = null)
     {
+        Interlocked.Increment(ref _fitContentHeightCount);
         if (window.Content is not Control content) return;
         var width = window.ClientSize.Width > 0 ? window.ClientSize.Width : window.Width;
         // Measure without scrollbar gutters. A bar left visible by the previous size
@@ -172,61 +136,199 @@ internal static class DialogParts
         var autoViewers = content.GetVisualDescendants().OfType<ScrollViewer>()
             .Where(viewer => viewer.VerticalScrollBarVisibility == ScrollBarVisibility.Auto
                 && !viewer.GetVisualAncestors().OfType<TextBox>().Any()).ToArray();
-        foreach (var viewer in autoViewers) viewer.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
-        content.Measure(new Size(width, double.PositiveInfinity));
-        var naturalHeight = Math.Ceiling(content.DesiredSize.Height);
-        foreach (var viewer in autoViewers) viewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        // The probe must not become the live measure for a star-row dialog. If
-        // the bounded Height stays unchanged (for example after validation),
-        // there is otherwise no resize to restore the finite viewport and the
-        // footer can be arranged below the client area.
-        content.InvalidateMeasure();
-        if (!double.IsFinite(naturalHeight) || naturalHeight <= 0) return;
         // TextBox templates have their own ScrollViewer; they do not make the
         // containing form scrollable or protect its action buttons from clipping.
         var scrollable = content is ScrollViewer || content.GetVisualDescendants().OfType<ScrollViewer>()
             .Any(viewer => !viewer.GetVisualAncestors().OfType<TextBox>().Any());
         var ceiling = scrollable ? Math.Min(preferredHeight, window.MaxHeight) : window.MaxHeight;
+        double MeasureHeight()
+        {
+            foreach (var viewer in autoViewers) viewer.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+            try
+            {
+                content.Measure(new Size(width, double.PositiveInfinity));
+                return Math.Ceiling(content.DesiredSize.Height);
+            }
+            finally
+            {
+                foreach (var viewer in autoViewers) viewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                content.InvalidateMeasure();
+            }
+        }
+
+        var naturalHeight = MeasureHeight();
+        if (!double.IsFinite(naturalHeight) || naturalHeight <= 0) return;
+        var height = Math.Min(naturalHeight, ceiling);
+        if (strip is not null)
+        {
+            // Choose the guidance layout before requesting the only native resize.
+            strip.UpdateCompact(new Size(width, height));
+            window.UpdateLayout();
+            naturalHeight = MeasureHeight();
+            if (!double.IsFinite(naturalHeight) || naturalHeight <= 0) return;
+            height = Math.Min(naturalHeight, ceiling);
+        }
         // Large editors and long lists still keep a bounded, scrollable viewport.
         // A small form must not inherit a minimum intended for a larger dialog.
-        var height = Math.Min(naturalHeight, ceiling);
         window.MinHeight = scrollable ? Math.Min(window.MinHeight, height) : height;
         window.Height = height;
     }
 
-    private static void FitWorkingArea(Window window)
+    internal static void KeepInWorkingArea(Window window, DialogScreen? destination = null)
     {
-        if (window.Screens.ScreenFromWindow(window) is not { } screen) return;
-        var width = Math.Max(1, screen.WorkingArea.Width / screen.Scaling - 32);
-        var height = Math.Max(1, screen.WorkingArea.Height / screen.Scaling - 48);
-        window.MinWidth = Math.Min(window.MinWidth, width);
-        window.MinHeight = Math.Min(window.MinHeight, height);
-        window.MaxWidth = Math.Min(window.MaxWidth, width);
-        window.MaxHeight = Math.Min(window.MaxHeight, height);
-        window.Width = Math.Clamp(window.Width, window.MinWidth, window.MaxWidth);
-        window.Height = Math.Clamp(window.Height, window.MinHeight, window.MaxHeight);
-    }
-
-    private static void KeepInWorkingArea(Window window)
-    {
-        if (window.Screens.ScreenFromWindow(window) is not { } screen) return;
+        if (destination is null)
+        {
+            var screen = window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary;
+            if (screen is null) return;
+            destination = new DialogScreen(screen.Bounds, screen.WorkingArea, screen.Scaling);
+        }
         // Height is client size. Include the native title/borders when deciding
         // whether growth would push the actions below the taskbar or screen.
         var decoration = window.FrameSize is { } frame
             ? new Size(Math.Max(0, frame.Width - window.ClientSize.Width), Math.Max(0, frame.Height - window.ClientSize.Height))
             : new Size(0, 32);
-        var area = screen.WorkingArea;
-        var width = (int)Math.Ceiling((window.Width + decoration.Width) * screen.Scaling);
-        var height = (int)Math.Ceiling((window.Height + decoration.Height) * screen.Scaling);
-        var left = Math.Clamp(window.Position.X, area.X + 8, Math.Max(area.X + 8, area.Right - width - 8));
-        var top = Math.Clamp(window.Position.Y, area.Y + 8, Math.Max(area.Y + 8, area.Bottom - height - 8));
-        if (left != window.Position.X || top != window.Position.Y) window.Position = new PixelPoint(left, top);
+        var frameSize = new Size(window.Width + decoration.Width, window.Height + decoration.Height);
+        var position = FitPosition(window.Position, destination.Value.WorkArea, frameSize, destination.Value.Scale);
+        if (position != window.Position) window.Position = position;
     }
+
+    internal readonly record struct DialogLimits(double MinWidth, double MinHeight, double MaxWidth, double MaxHeight);
+    internal readonly record struct DialogScreen(PixelRect Bounds, PixelRect WorkArea, double Scale);
+
+    internal static DialogLimits FitLimits(DialogLimits intrinsic, PixelRect workArea, double scale, Size decoration)
+    {
+        var width = Math.Max(1, workArea.Width / scale - Math.Max(32, decoration.Width + 16));
+        var height = Math.Max(1, workArea.Height / scale - Math.Max(48, decoration.Height + 16));
+        var maxWidth = Math.Min(intrinsic.MaxWidth, width);
+        var maxHeight = Math.Min(intrinsic.MaxHeight, height);
+        return new DialogLimits(Math.Min(intrinsic.MinWidth, maxWidth), Math.Min(intrinsic.MinHeight, maxHeight),
+            maxWidth, maxHeight);
+    }
+
+    internal static PixelPoint FitPosition(PixelPoint position, PixelRect workArea, Size frame, double scale)
+    {
+        var width = (int)Math.Ceiling(frame.Width * scale);
+        var height = (int)Math.Ceiling(frame.Height * scale);
+        var left = Math.Clamp(position.X, workArea.X + 8, Math.Max(workArea.X + 8, workArea.Right - width - 8));
+        var top = Math.Clamp(position.Y, workArea.Y + 8, Math.Max(workArea.Y + 8, workArea.Bottom - height - 8));
+        return new PixelPoint(left, top);
+    }
+
+    internal sealed class DialogScreenPolicy(Window window, Func<DialogScreen?>? screenProvider = null) : IDisposable
+    {
+        private Screens? _screens;
+        private DialogScreen? _lastScreen;
+        private DialogLimits _intrinsic;
+        private DialogLimits _applied;
+        private bool _queued;
+        private bool _force;
+        private bool _disposed;
+        public bool IsApplying { get; private set; }
+
+        public void Start()
+        {
+            if (_screens is null)
+            {
+                _intrinsic = _applied = CurrentLimits();
+                _screens = window.Screens;
+                _screens.Changed += ScreensChanged;
+                window.PositionChanged += PositionChanged;
+                window.ScalingChanged += ScalingChanged;
+                window.PropertyChanged += WindowPropertyChanged;
+            }
+            Update(force: true);
+        }
+
+        private DialogLimits CurrentLimits() => new(window.MinWidth, window.MinHeight, window.MaxWidth, window.MaxHeight);
+
+        private void Update(bool force)
+        {
+            if (_disposed || IsApplying || !window.IsVisible || window.WindowState != WindowState.Normal || _screens is null) return;
+            DialogScreen? state;
+            if (screenProvider is not null) state = screenProvider();
+            else
+            {
+                var screen = _screens.ScreenFromWindow(window) ?? _screens.Primary;
+                state = screen is null ? null : new DialogScreen(screen.Bounds, screen.WorkingArea, screen.Scaling);
+            }
+            if (state is not { } currentScreen || !double.IsFinite(currentScreen.Scale) || currentScreen.Scale <= 0) return;
+            if (!force && state == _lastScreen) return;
+
+            var current = CurrentLimits();
+            _intrinsic = new DialogLimits(
+                current.MinWidth != _applied.MinWidth ? current.MinWidth : _intrinsic.MinWidth,
+                current.MinHeight != _applied.MinHeight ? current.MinHeight : _intrinsic.MinHeight,
+                current.MaxWidth != _applied.MaxWidth ? current.MaxWidth : _intrinsic.MaxWidth,
+                current.MaxHeight != _applied.MaxHeight ? current.MaxHeight : _intrinsic.MaxHeight);
+            var decoration = window.FrameSize is { } frame
+                ? new Size(Math.Max(0, frame.Width - window.ClientSize.Width), Math.Max(0, frame.Height - window.ClientSize.Height))
+                : new Size(0, 32);
+            var limits = FitLimits(_intrinsic, currentScreen.WorkArea, currentScreen.Scale, decoration);
+            IsApplying = true;
+            try
+            {
+                if (limits.MinWidth < window.MinWidth) window.MinWidth = limits.MinWidth;
+                if (limits.MinHeight < window.MinHeight) window.MinHeight = limits.MinHeight;
+                if (limits.MaxWidth > window.MaxWidth) window.MaxWidth = limits.MaxWidth;
+                if (limits.MaxHeight > window.MaxHeight) window.MaxHeight = limits.MaxHeight;
+                if (limits.MaxWidth < window.MaxWidth) window.MaxWidth = limits.MaxWidth;
+                if (limits.MaxHeight < window.MaxHeight) window.MaxHeight = limits.MaxHeight;
+                if (limits.MinWidth > window.MinWidth) window.MinWidth = limits.MinWidth;
+                if (limits.MinHeight > window.MinHeight) window.MinHeight = limits.MinHeight;
+                window.Width = Math.Clamp(window.Width, limits.MinWidth, limits.MaxWidth);
+                window.Height = Math.Clamp(window.Height, limits.MinHeight, limits.MaxHeight);
+                _applied = limits;
+                _lastScreen = state;
+                KeepInWorkingArea(window, currentScreen);
+            }
+            finally { IsApplying = false; }
+        }
+
+        private void Queue(bool force)
+        {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                Dispatcher.UIThread.Post(() => Queue(force), DispatcherPriority.Background);
+                return;
+            }
+            if (_disposed) return;
+            _force |= force;
+            if (_queued) return;
+            _queued = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                _queued = false;
+                var update = _force;
+                _force = false;
+                Update(update);
+            }, DispatcherPriority.Background);
+        }
+
+        private void PositionChanged(object? sender, PixelPointEventArgs e) => Queue(force: false);
+        private void ScalingChanged(object? sender, EventArgs e) => Queue(force: true);
+        private void ScreensChanged(object? sender, EventArgs e) => Queue(force: true);
+        private void WindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+        {
+            if (e.Property == Window.WindowStateProperty && window.WindowState == WindowState.Normal)
+                Queue(force: true);
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            if (_screens is not null) _screens.Changed -= ScreensChanged;
+            window.PositionChanged -= PositionChanged;
+            window.ScalingChanged -= ScalingChanged;
+            window.PropertyChanged -= WindowPropertyChanged;
+        }
+    }
+
+    private static string LabelColumn() => Math.Ceiling(GuideParts.Scaled(200)).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     public static Control Labeled(string label, Control control)
     {
         AutomationProperties.SetName(control, label);
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("200,*"), Margin = new Thickness(0, 3) };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions($"{LabelColumn()},*"), Margin = new Thickness(0, 3) };
         var text = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         grid.Children.Add(text);
         grid.Children.Add(control);
@@ -235,7 +337,7 @@ internal static class DialogParts
         grid.SizeChanged += (_, _) =>
         {
             var stacked = grid.Bounds.Width < GuideParts.Scaled(480);
-            grid.ColumnDefinitions = new ColumnDefinitions(stacked ? "*" : "200,*");
+            grid.ColumnDefinitions = new ColumnDefinitions(stacked ? "*" : $"{LabelColumn()},*");
             grid.RowDefinitions = new RowDefinitions(stacked ? "Auto,Auto" : "Auto");
             Grid.SetColumn(control, stacked ? 0 : 1); Grid.SetRow(control, stacked ? 1 : 0);
             control.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -253,7 +355,7 @@ internal static class DialogParts
 
     public static NumericUpDown Number(double value, double min, double max, double step, Action<double> set)
     {
-        var box = new NumericUpDown { Value = (decimal)value, Minimum = min == 0 ? 0 : (decimal)min, Maximum = (decimal)max, Increment = (decimal)step, Width = 120, FormatString = "0.##" };
+        var box = new NumericUpDown { Value = (decimal)value, Minimum = min == 0 ? 0 : (decimal)min, Maximum = (decimal)max, Increment = (decimal)step, Width = GuideParts.Scaled(120), FormatString = "0.##" };
         box.ValueChanged += (_, e) =>
         {
             if (e.NewValue is { } v)

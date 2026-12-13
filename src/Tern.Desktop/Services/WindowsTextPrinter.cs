@@ -29,7 +29,7 @@ internal static partial class WindowsTextPrinter
             if (result < 0) Marshal.ThrowExceptionForHR(result);
             if (dialog.Result != 1) return false;
             progress?.Invoke(new("Preparing the selected Windows printer job"));
-            await Task.Run(() => PrintPdfAsync(dialog.DeviceContext, title, pdf, cancellationToken, progress), cancellationToken);
+            await Task.Run(() => PrintPdfAsync(dialog.DeviceContext, title, pdf, progress, cancellationToken), cancellationToken);
             return true;
         }
         finally
@@ -39,6 +39,12 @@ internal static partial class WindowsTextPrinter
             if (dialog.DeviceNames != 0) GlobalFree(dialog.DeviceNames);
         }
     }
+
+    [DllImport("winspool.drv", EntryPoint = "GetDefaultPrinterW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetDefaultPrinter([Out] char[]? buffer, ref int length);
+    [LibraryImport("gdi32.dll", EntryPoint = "CreateDCW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial nint CreateDC(string driver, string device, string? port, nint mode);
 
     /// <summary>The Windows default printer, or null when none is installed.</summary>
     public static string? DefaultPrinterName()
@@ -51,17 +57,17 @@ internal static partial class WindowsTextPrinter
     }
 
     /// <summary>Sends a PDF straight to the default printer, without a dialog. The user asked for this by choosing Print.</summary>
-    public static async Task PrintPdfToDefaultAsync(string title, byte[] pdf, CancellationToken cancellationToken)
+    public static async Task PrintPdfToPrinterAsync(string printer, string title, byte[] pdf, CancellationToken cancellationToken)
     {
-        var printer = DefaultPrinterName() ?? throw new InvalidOperationException("No printer is installed. Add one in Windows Settings.");
+        cancellationToken.ThrowIfCancellationRequested();
         var dc = CreateDC("WINSPOOL", printer, null, 0);
         if (dc == 0) throw new InvalidOperationException($"Windows could not open the printer {printer}. Check that it is available.");
-        try { await Task.Run(() => PrintPdfAsync(dc, title, pdf, cancellationToken, null), cancellationToken); }
+        try { await Task.Run(() => PrintPdfAsync(dc, title, pdf, null, cancellationToken), cancellationToken); }
         finally { if (DeleteDC(dc) == 0) System.Diagnostics.Trace.TraceWarning("Could not release printer device context."); }
     }
 
-    private static async Task PrintPdfAsync(nint dc, string title, byte[] data, CancellationToken cancellationToken,
-        Action<PrinterProgress>? progress)
+    private static async Task PrintPdfAsync(nint dc, string title, byte[] data, Action<PrinterProgress>? progress,
+        CancellationToken cancellationToken)
     {
         var width = GetDeviceCaps(dc, 8);
         var height = GetDeviceCaps(dc, 10);
@@ -162,11 +168,6 @@ internal static partial class WindowsTextPrinter
     private static partial int StretchDIBits(nint dc, int x, int y, int width, int height,
         int sourceX, int sourceY, int sourceWidth, int sourceHeight, nint pixels, ref BitmapInfo info, uint usage, uint operation);
 
-    [DllImport("winspool.drv", EntryPoint = "GetDefaultPrinterW", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetDefaultPrinter([Out] char[]? buffer, ref int length);
-    [LibraryImport("gdi32.dll", EntryPoint = "CreateDCW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    private static partial nint CreateDC(string driver, string device, string? port, nint mode);
     [LibraryImport("comdlg32.dll", EntryPoint = "PrintDlgExW")]
     private static partial int PrintDlgEx(ref PrintDialog dialog);
     [LibraryImport("kernel32.dll")]

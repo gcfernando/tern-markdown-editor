@@ -3,6 +3,8 @@ using Avalonia.Headless;
 using Tern.Desktop.Tests;
 
 [assembly: AvaloniaTestApplication(typeof(TestAppBuilder))]
+// Desktop fixtures share Avalonia's process-wide render loop and Tern's current configuration.
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
 
 namespace Tern.Desktop.Tests;
 

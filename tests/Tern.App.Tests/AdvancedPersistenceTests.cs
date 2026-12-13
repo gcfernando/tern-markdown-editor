@@ -174,4 +174,40 @@ public sealed class AdvancedPersistenceTests
         Assert.Empty(Directory.GetFiles(f.Shell.Paths.IndexDirectory, "*", SearchOption.AllDirectories));
         Assert.NotEmpty(await f.Shell.HistoryStore.ReadAsync(outside));
     }
+
+    [Fact]
+    public async Task Making_a_workspace_private_removes_abandoned_rebuild_indexes()
+    {
+        using var f = new ShellFixture();
+        await f.WriteAsync("private.md", "private original");
+        Assert.True(await f.Shell.OpenWorkspaceAsync(f.Docs));
+        var database = Path.Combine(f.Shell.Paths.IndexDirectory, Tern.App.Shell.WorkspaceSession.IndexFileName(f.Docs));
+        var candidate = database + ".rebuild-" + Guid.NewGuid().ToString("N");
+        await File.WriteAllTextAsync(candidate, "old index content");
+        await File.WriteAllTextAsync(candidate + "-wal", "old index journal");
+
+        Assert.True(await f.Shell.SetWorkspacePrivateAsync(f.Shell.Workspace!, true));
+
+        Assert.True(f.Shell.Workspace!.IsPrivate);
+        Assert.False(File.Exists(candidate));
+        Assert.False(File.Exists(candidate + "-wal"));
+    }
+
+    [Fact]
+    public async Task Private_workspace_reports_an_index_candidate_it_cannot_remove()
+    {
+        using var f = new ShellFixture();
+        await f.WriteAsync("private.md", "private original");
+        Assert.True(await f.Shell.OpenWorkspaceAsync(f.Docs));
+        var database = Path.Combine(f.Shell.Paths.IndexDirectory, Tern.App.Shell.WorkspaceSession.IndexFileName(f.Docs));
+        var candidate = database + ".rebuild-" + Guid.NewGuid().ToString("N");
+        await File.WriteAllTextAsync(candidate, "old index content");
+        using var locked = new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        Assert.False(await f.Shell.SetWorkspacePrivateAsync(f.Shell.Workspace!, true));
+
+        Assert.True(Tern.Workspaces.WorkspaceDefinition.Load(f.Docs)!.Private);
+        Assert.True(File.Exists(candidate));
+        Assert.Contains("cleanup is incomplete", f.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
 }

@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Tern.Recovery\Tern.Recovery.csproj" />
+    <ProjectReference Include="..\..\src\Tern.Search\Tern.Search.csproj" />
+  </ItemGroup>
+</Project>

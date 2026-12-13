@@ -17,7 +17,7 @@ public sealed class WorkflowPolishTests
         Assert.Equal("Keep the writing", await File.ReadAllTextAsync(f.Dialogs.SavePath));
         Assert.False(tab.IsDirty);
         Assert.Equal(StatusSeverity.Error, f.Shell.Banner!.Severity);
-        var saved = Assert.Single(f.Shell.Activities.Items, item => item.Phase.StartsWith("Saved to "));
+        var saved = Assert.Single(f.Shell.Activities.Items, item => item.Phase.StartsWith("Saved to ", StringComparison.Ordinal));
         Assert.Single(saved.Actions).Invoke();
         Assert.Equal([f.Dialogs.SavePath], f.Launcher.Revealed);
     }

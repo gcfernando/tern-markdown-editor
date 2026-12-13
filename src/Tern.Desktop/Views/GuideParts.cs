@@ -11,16 +11,20 @@ namespace Tern.Desktop.Views;
 internal static class GuideParts
 {
     public static IObservable<object?> Font(string name) =>
-        Application.Current!.GetResourceObservable("Tern.FontSize." + name);
+        AppResourceFeed.Observe("Tern.FontSize." + name);
 
     public static IObservable<object?> LineHeight(string name) =>
-        Application.Current!.GetResourceObservable("Tern.LineHeight." + name);
+        AppResourceFeed.Observe("Tern.LineHeight." + name);
 
     public static IObservable<object?> Space(int size) =>
-        Application.Current!.GetResourceObservable("Tern.Space." + size);
+        AppResourceFeed.Observe("Tern.Space." + size);
+
+    /// <summary>A Tern.Pad.* density resource (Panel, Dialog, Card, Item).</summary>
+    public static IObservable<object?> Pad(string name) =>
+        AppResourceFeed.Observe("Tern.Pad." + name);
 
     public static IObservable<object?> Radius(string name) =>
-        Application.Current!.GetResourceObservable("Tern.Radius." + name);
+        AppResourceFeed.Observe("Tern.Radius." + name);
 
     public static double SpaceValue(int size) =>
         (double)Application.Current!.Resources["Tern.Space." + size]!;
@@ -48,14 +52,14 @@ internal static class GuideParts
     public static Border Card(Control content) => new()
     {
         BorderThickness = new Thickness(1), Child = content,
-        [!Border.PaddingProperty] = content.GetResourceObservable("Tern.Inset.16").ToBinding(),
+        [!Border.PaddingProperty] = content.GetResourceObservable("Tern.Pad.Card").ToBinding(),
         [!Border.CornerRadiusProperty] = content.GetResourceObservable("Tern.Radius.Card").ToBinding(),
         [!Border.BackgroundProperty] = content.GetResourceObservable(ThemeManager.Surface).ToBinding(),
         [!Border.BorderBrushProperty] = content.GetResourceObservable(ThemeManager.Border).ToBinding(),
     };
     public static StackPanel Vertical(params Control[] controls)
     {
-        var panel = new StackPanel { [!StackPanel.SpacingProperty] = Application.Current!.GetResourceObservable("Tern.Space.12").ToBinding() };
+        var panel = new StackPanel { [!StackPanel.SpacingProperty] = AppResourceFeed.Observe("Tern.Gap.Control").ToBinding() };
         foreach (var control in controls) panel.Children.Add(control);
         return panel;
     }
@@ -63,7 +67,7 @@ internal static class GuideParts
     /// <summary>Equal-width progress items; labels wrap rather than pushing dialog actions off screen.</summary>
     public static Grid ConnectionSteps(int activeStep, params string[] labels)
     {
-        var grid = new Grid { [!Grid.ColumnSpacingProperty] = Application.Current!.GetResourceObservable("Tern.Space.8").ToBinding() };
+        var grid = new Grid { [!Grid.ColumnSpacingProperty] = AppResourceFeed.Observe("Tern.Space.8").ToBinding() };
         AutomationProperties.SetName(grid, "Connection setup progress");
         for (var i = 0; i < labels.Length; i++)
         {
@@ -72,8 +76,8 @@ internal static class GuideParts
             text.FontWeight = i == activeStep ? FontWeight.SemiBold : FontWeight.Normal;
             var item = new Border
             {
-                [!Border.PaddingProperty] = Application.Current!.GetResourceObservable("Tern.Inset.8").ToBinding(),
-                [!Border.CornerRadiusProperty] = Application.Current!.GetResourceObservable("Tern.Radius.Control").ToBinding(),
+                [!Border.PaddingProperty] = AppResourceFeed.Observe("Tern.Inset.8").ToBinding(),
+                [!Border.CornerRadiusProperty] = AppResourceFeed.Observe("Tern.Radius.Control").ToBinding(),
                 BorderThickness = new Thickness(0, 0, 0, 2), Child = text,
                 Classes = { "connection-step" }
             };
@@ -93,34 +97,48 @@ internal static class GuideParts
     public static WrapPanel ButtonRow(params Button[] buttons)
     {
         var panel = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, [!WrapPanel.ItemSpacingProperty] = GuideParts.Space(8).ToBinding(), [!WrapPanel.LineSpacingProperty] = GuideParts.Space(8).ToBinding() };
-        foreach (var button in buttons) { button.MinHeight = 34; button.MinWidth = 88; panel.Children.Add(button); }
+        foreach (var button in buttons) { button.Classes.Add("dialog-action"); panel.Children.Add(button); }
         return panel;
     }
 
-    /// <summary>A frame whose window cannot be made so short that the footer buttons are cut off.</summary>
+    /// <summary>A frame with a stable minimum space for its body and action footer.</summary>
     public static Grid FrameWithReachableFooter(Window window, Control header, Control body, Control footer, double minimumBody = 96)
     {
-        var frame = Frame(header, body, footer);
-        var smallest = window.MinHeight;
-        void Fit()
-        {
-            var needed = header.Bounds.Height + footer.Bounds.Height + frame.RowSpacing * 2 + frame.Margin.Top + frame.Margin.Bottom + Scaled(minimumBody);
-            if (window.Screens?.ScreenFromWindow(window) is { } screen) needed = Math.Min(needed, screen.WorkingArea.Height / screen.Scaling);
-            window.MinHeight = Math.Max(smallest, needed);
-            if (window.Height < window.MinHeight) window.Height = window.MinHeight;
-        }
-        header.SizeChanged += (_, _) => Fit();
-        footer.SizeChanged += (_, _) => Fit();
-        return frame;
+        window.MinHeight = Math.Max(window.MinHeight, Scaled(minimumBody + 224));
+        return Frame(header, body, footer);
     }
 
     public static Grid Frame(Control header, Control body, Control footer)
     {
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Children = { header, body, footer },
-            [!Grid.MarginProperty] = Application.Current!.GetResourceObservable("Tern.Inset.24").ToBinding(),
-            [!Grid.RowSpacingProperty] = Application.Current!.GetResourceObservable("Tern.Space.16").ToBinding() };
+        var headerViewport = new ScrollViewer
+        {
+            Content = header,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+        };
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Children = { headerViewport, body, footer },
+            [!Grid.MarginProperty] = AppResourceFeed.Observe("Tern.Pad.Dialog").ToBinding(),
+            [!Grid.RowSpacingProperty] = AppResourceFeed.Observe("Tern.Gap.Section").ToBinding() };
         Grid.SetRow(body, 1);
         Grid.SetRow(footer, 2);
+        void BoundHeader()
+        {
+            if (grid.Bounds.Height <= 0) return;
+            var extra = grid.Children.Where(child => Grid.GetRow(child) >= 3 && child.IsVisible)
+                .Sum(child => child.Bounds.Height + child.Margin.Top + child.Margin.Bottom);
+            var available = Math.Max(0, grid.Bounds.Height - footer.Bounds.Height - footer.Margin.Top - footer.Margin.Bottom
+                - extra - grid.RowSpacing * (grid.RowDefinitions.Count - 1));
+            var max = Math.Max(0, Math.Min(available - Math.Min(Scaled(64), available / 2), available * .5));
+            if (Math.Abs(headerViewport.MaxHeight - max) > .5) headerViewport.MaxHeight = max;
+        }
+        grid.SizeChanged += (_, _) => BoundHeader();
+        footer.SizeChanged += (_, _) => BoundHeader();
+        grid.Children.CollectionChanged += (_, e) =>
+        {
+            if (e.NewItems is not null)
+                foreach (Control child in e.NewItems) child.SizeChanged += (_, _) => BoundHeader();
+            BoundHeader();
+        };
         return grid;
     }
 }

@@ -16,6 +16,7 @@ public sealed class RecoveryScheduler : IDisposable
     private readonly TimeSpan _idleDelay;
     private readonly TimeSpan _maximumWait;
     private readonly SynchronizationContext? _context = SynchronizationContext.Current;
+    private readonly int _ownerThreadId = Environment.CurrentManagedThreadId;
     private readonly Dictionary<Guid, Tracked> _tracked = [];
     private readonly Lock _gate = new();
 
@@ -69,7 +70,7 @@ public sealed class RecoveryScheduler : IDisposable
 
         if (retire)
         {
-            _store.Retire(session.Id);
+            RetireOrWarn(session.Id);
         }
     }
 
@@ -89,6 +90,59 @@ public sealed class RecoveryScheduler : IDisposable
         }
 
         return succeeded;
+    }
+
+    /// <summary>Captures on the owner thread and writes immutable crash checkpoints without posting back to that thread.</summary>
+    public bool TryFlushCapturedForCrash(TimeSpan timeout)
+    {
+        if (timeout <= TimeSpan.Zero || Environment.CurrentManagedThreadId != _ownerThreadId) return false;
+        var elapsed = Stopwatch.StartNew();
+        Tracked[] tracked;
+        lock (_gate) tracked = [.. _tracked.Values];
+        var records = new List<(Tracked Tracked, RecoveryRecord Record)>();
+        var allDirtyRecordsAvailable = true;
+        foreach (var item in tracked)
+        {
+            if (!item.Active || !item.Session.IsDirty) continue;
+            if (item.AllowCheckpoint?.Invoke() == false)
+            {
+                allDirtyRecordsAvailable = false;
+                continue;
+            }
+            if (CaptureRecord(item.Session, item.IsExternalDraft?.Invoke() == true && item.Session.FilePath is null,
+                item.SourceUrl?.Invoke(), item.RecoveredFromPath?.Invoke()) is { } record)
+                records.Add((item, record));
+            else allDirtyRecordsAvailable = false;
+        }
+
+        var remaining = timeout - elapsed.Elapsed;
+        if (remaining <= TimeSpan.Zero) return false;
+        using var cancellation = new CancellationTokenSource(remaining);
+        var write = Task.Run(async () =>
+        {
+            foreach (var (item, record) in records)
+            {
+                await item.WriteGate.WaitAsync(cancellation.Token).ConfigureAwait(false);
+                try
+                {
+                    await _store.WriteCheckpointAsync(record, cancellation.Token).ConfigureAwait(false);
+                }
+                finally { item.WriteGate.Release(); }
+            }
+            return true;
+        });
+        try
+        {
+            if (!write.Wait(remaining))
+            {
+                cancellation.Cancel();
+                _ = write.ContinueWith(completed => _ = completed.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                return false;
+            }
+            return allDirtyRecordsAvailable && write.GetAwaiter().GetResult();
+        }
+        catch (AggregateException) { return false; }
     }
 
     /// <summary>Explicitly retries protection for the intended tracked session, using its latest snapshot.</summary>

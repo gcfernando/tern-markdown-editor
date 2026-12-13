@@ -21,12 +21,12 @@ public sealed class FolderWorkspaceContractTests
     }
 
     [Fact]
-    public void Partial_reset_explains_completed_categories_when_session_storage_fails()
+    public async Task Partial_reset_explains_completed_categories_when_session_storage_fails()
     {
         using var fixture = new ShellFixture();
         fixture.Shell.Settings.EditorFontSize = 24;
         Directory.CreateDirectory(Path.Combine(fixture.Shell.Paths.StateDirectory, SessionStore.FileName));
-        Assert.False(fixture.Shell.ResetApplication(new ResetOptions(RecentHistory: false, Preferences: true, SessionState: true)));
+        Assert.False(await fixture.Shell.ResetApplicationAsync(new ResetOptions(RecentHistory: false, Preferences: true, SessionState: true)));
         Assert.Equal(new Tern.App.Settings.AppSettings().EditorFontSize, fixture.Shell.Settings.EditorFontSize);
         Assert.Contains("Could not reset session state", fixture.Shell.StatusMessage, StringComparison.Ordinal);
         Assert.Contains("Already reset: preferences", fixture.Shell.StatusMessage, StringComparison.Ordinal);
@@ -71,6 +71,37 @@ public sealed class FolderWorkspaceContractTests
         Assert.True(promoted.HasContentIndex);
         Assert.Single(promoted.Search("quokka").Hits);
         Assert.False(DocumentCommandPolicy.CanExecute(CommandIds.PromoteFolder, fixture.Shell.GetCommandContext()));
+    }
+
+    [Fact]
+    public async Task Promotion_waits_for_workspace_participants_and_preserves_the_folder_when_they_decline()
+    {
+        using var fixture = new ShellFixture();
+        var note = await fixture.WriteAsync("notes/a.md", "Keep this note");
+        Assert.True(await fixture.Shell.OpenFolderAsync(fixture.Docs));
+        var original = Assert.Single(fixture.Shell.OpenWorkspaces);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Shell.WorkspaceClosing += async workspace =>
+        {
+            Assert.Same(original, workspace);
+            asked.TrySetResult();
+            return await answer.Task;
+        };
+        var promotion = fixture.Shell.PromoteFolderAsync(fixture.Docs);
+        try
+        {
+            await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Same(original, Assert.Single(fixture.Shell.OpenWorkspaces));
+            Assert.False(promotion.IsCompleted);
+        }
+        finally { answer.TrySetResult(false); }
+
+        Assert.False(await promotion.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Same(original, Assert.Single(fixture.Shell.OpenWorkspaces));
+        Assert.False(original.IsNamedWorkspace);
+        Assert.False(File.Exists(Path.Combine(fixture.Docs, WorkspaceDefinition.FileName)));
+        Assert.Equal("Keep this note", await File.ReadAllTextAsync(note));
     }
 
     [Fact]
@@ -157,10 +188,10 @@ public sealed class FolderWorkspaceContractTests
     }
 
     [Fact]
-    public void Empty_reset_is_rejected_and_unknown_remote_cache_content_is_preserved()
+    public async Task Empty_reset_is_rejected_and_unknown_remote_cache_content_is_preserved()
     {
         using var fixture = new ShellFixture();
-        Assert.False(fixture.Shell.ResetApplication(new ResetOptions(RecentHistory: false)));
+        Assert.False(await fixture.Shell.ResetApplicationAsync(new ResetOptions(RecentHistory: false)));
         var cache = Path.Combine(fixture.Shell.Paths.StateDirectory, "remote-cache");
         var hash = new string('a', 64);
         var managed = Path.Combine(cache, hash + "-" + new string('b', 32));
@@ -169,7 +200,7 @@ public sealed class FolderWorkspaceContractTests
         File.WriteAllText(Path.Combine(cache, hash + ".current"), Path.GetFileName(managed));
         var user = Path.Combine(cache, "keep-me.md");
         File.WriteAllText(user, "user content");
-        Assert.True(fixture.Shell.ResetApplication(new ResetOptions(RecentHistory: false, RemoteCache: true)));
+        Assert.True(await fixture.Shell.ResetApplicationAsync(new ResetOptions(RecentHistory: false, RemoteCache: true)));
         Assert.False(Directory.Exists(managed));
         Assert.False(File.Exists(Path.Combine(cache, hash + ".current")));
         Assert.Equal("user content", File.ReadAllText(user));
@@ -182,7 +213,7 @@ public sealed class FolderWorkspaceContractTests
         var note = await fixture.WriteAsync("keep.md", "keep");
         await fixture.Shell.OpenFileAsync(note);
         await fixture.Shell.OpenFolderAsync(fixture.Docs);
-        Assert.False(fixture.Shell.ResetApplication(new ResetOptions(RecentHistory: true, Caches: true)));
+        Assert.False(await fixture.Shell.ResetApplicationAsync(new ResetOptions(RecentHistory: true, Caches: true)));
         Assert.Single(fixture.Shell.Recent.Files);
         Assert.Contains("Nothing was reset", fixture.Shell.StatusMessage, StringComparison.Ordinal);
         Assert.Equal("keep", await File.ReadAllTextAsync(note));
@@ -197,7 +228,7 @@ public sealed class FolderWorkspaceContractTests
         var path = Path.Combine(cache, "document.md");
         await File.WriteAllTextAsync(path, "cached");
         await fixture.Shell.OpenFileAsync(path);
-        Assert.False(fixture.Shell.ResetApplication(new ResetOptions(RemoteCache: true)));
+        Assert.False(await fixture.Shell.ResetApplicationAsync(new ResetOptions(RemoteCache: true)));
         Assert.Single(fixture.Shell.Recent.Files);
         Assert.Equal("cached", await File.ReadAllTextAsync(path));
     }

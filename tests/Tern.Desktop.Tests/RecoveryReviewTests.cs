@@ -1,14 +1,17 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
-using Avalonia.Controls.Documents;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Tern.Desktop.Services;
 using Tern.Desktop.Views;
+using Tern.App.Shell;
 using Tern.Domain.Text;
+using Tern.Filesystem;
 using Tern.Recovery;
 
 namespace Tern.Desktop.Tests;
@@ -23,27 +26,6 @@ public sealed class RecoveryReviewTests
         Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == name);
 
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-
-    [AvaloniaTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void History_explains_large_document_retention_even_without_saved_versions(bool hasVersions)
-    {
-        var window = new HistoryWindow("large.md",
-            hasVersions ? [new DocumentVersion(DateTime.UtcNow, "old", "test")] : [],
-            "current", byteBudget: 64 * 1024 * 1024);
-        try
-        {
-            window.Show();
-            window.UpdateLayout();
-            var notice = Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(),
-                t => t.Text?.StartsWith("History budget:", StringComparison.Ordinal) == true);
-            Assert.Contains("64 MiB", notice.Text);
-            Assert.Contains("history is unavailable", notice.Text);
-            Assert.Contains("Recovery checkpoints are separate", notice.Text);
-        }
-        finally { window.Close(); }
-    }
 
     private static async Task<T> Appears<T>(Window owner, Window? previous = null) where T : Window
     {
@@ -136,6 +118,7 @@ public sealed class RecoveryReviewTests
             for (var i = 0; i < 100 && diff.RightSource.Length == 0; i++) { await Task.Delay(20); Dispatcher.UIThread.RunJobs(); }
             Named(window, "Compare the selected leftover file with its note").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             for (var i = 0; i < 100 && diff.LeftSource != "same\nnote line\n"; i++) { await Task.Delay(20); Dispatcher.UIThread.RunJobs(); }
+            await diff.ComparisonWork.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(1, diff.ChangeCount);
             Assert.Equal("same\nnote line\n", diff.LeftSource);
             Named(window, "Open the selected leftover file as an unsaved copy");
@@ -145,47 +128,49 @@ public sealed class RecoveryReviewTests
     }
 
     [AvaloniaFact]
-    public void Recovery_review_counts_changes_navigates_them_and_offers_history_and_replace_only_when_possible()
+    public async Task Recovery_review_counts_changes_navigates_them_and_offers_history_and_replace_only_when_possible()
     {
         var plain = new RecoveryReviewWindow(Record("a\nB\nc\nd\nE\n"), "a\nb\nc\nd\ne\n");
-        var rich = new RecoveryReviewWindow(Record("a\nB\n"), "a\nb\n", true, originalOpen: true, hasHistory: true);
+        var rich = new RecoveryReviewWindow(Record("a\nB\n"), "a\nb\n", true, originalOpen: true);
         try
         {
             plain.Show();
             plain.UpdateLayout();
             var diff = Assert.Single(plain.GetVisualDescendants().OfType<DiffView>());
+            await diff.ComparisonWork.WaitAsync(TimeSpan.FromSeconds(10));
+            plain.UpdateLayout();
             Assert.Equal(2, diff.ChangeCount);
             Assert.Contains("2 changes", diff.SummaryText);
             diff.Step(1);
             Assert.StartsWith("Change 1 of 2", diff.SummaryText);
             diff.Step(1);
             Assert.StartsWith("Change 2 of 2", diff.SummaryText);
-            Assert.DoesNotContain(plain.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) is "Show history…" or "Replace open original…");
+            Assert.DoesNotContain(plain.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) is "Replace open original…");
             rich.Show();
             rich.UpdateLayout();
-            Named(rich, "Show history…");
             Named(rich, "Replace open original…");
+            Assert.Contains(rich.GetVisualDescendants().OfType<TextBlock>(), text =>
+                text.Text?.Contains("Replace open original changes its unsaved text", StringComparison.Ordinal) == true);
         }
         finally { plain.Close(); rich.Close(); }
     }
 
     [AvaloniaFact]
-    public void Recovery_review_highlights_only_lines_that_differ()
+    public async Task Recovery_review_highlights_only_lines_that_differ()
     {
         var window = new RecoveryReviewWindow(Record("same\nnew line\nend\n"), "same\nold line\nend\n");
         try
         {
             window.Show();
             window.UpdateLayout();
-            var panes = window.GetVisualDescendants().OfType<SelectableTextBlock>().ToArray();
-            Assert.Equal(2, panes.Length);
+            var diff = Assert.Single(window.GetVisualDescendants().OfType<DiffView>());
+            await diff.ComparisonWork.WaitAsync(TimeSpan.FromSeconds(10));
+            window.UpdateLayout();
+            var panes = new[] { diff.LeftPane, diff.RightPane };
             foreach (var pane in panes)
             {
-                var runs = pane.Inlines!.OfType<Run>().ToArray();
-                Assert.Equal(3, runs.Length);
-                Assert.Null(runs[0].Background);
-                Assert.NotNull(runs[1].Background);
-                Assert.Null(runs[2].Background);
+                var renderer = Assert.Single(pane.TextArea.TextView.BackgroundRenderers.OfType<DiffView.DiffLineRenderer>());
+                Assert.Equal([false, true, false], renderer.Changed);
             }
         }
         finally { window.Close(); }
@@ -233,6 +218,119 @@ public sealed class RecoveryReviewTests
             Assert.Equal(RecoveryReviewWindow.AskLaterChoice, await pending.WaitAsync(TimeSpan.FromSeconds(5)));
         }
         finally { owner.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Startup_recovery_replace_preserves_disk_and_retains_a_different_format_checkpoint(bool differentFormat)
+    {
+        using var fixture = new DesktopFixture();
+        var path = await fixture.WriteAsync("recovery-target.md", "saved text");
+        var tab = (await fixture.Shell.OpenFileAsync(path))!;
+        var format = differentFormat
+            ? tab.Session.Format with { Encoding = TextEncodingKind.Utf16BigEndian, HasBom = true }
+            : tab.Session.Format;
+        var record = new RecoveryRecord(Guid.NewGuid(), path, "recovery-target.md", 7, DateTime.UtcNow, null, format, "recovered text");
+        await fixture.Shell.RecoveryStore.WriteCheckpointAsync(record);
+        await MakeAbandonedAsync(fixture.Shell.RecoveryStore, record.SessionId);
+        Assert.Contains(fixture.Shell.FindRecoverable().Entries, entry => entry.Record.SessionId == record.SessionId);
+
+        var pending = Startup.OfferRecoveryAsync(fixture.Window, fixture.Shell);
+        var review = await Appears<RecoveryReviewWindow>(fixture.Window);
+        Click(Named(review, "Replace open original…"));
+        await pending.WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.Equal("recovered text", tab.CurrentText);
+        Assert.Equal("saved text", await File.ReadAllTextAsync(path));
+        var scan = fixture.Shell.RecoveryStore.Scan();
+        var activity = Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == "Reviewing recovery checkpoint");
+        if (differentFormat)
+        {
+            Assert.Contains(scan.Entries, entry => entry.Record.SessionId == record.SessionId && entry.Record.Format == format);
+            Assert.Equal(ActivitySeverity.Warning, activity.Severity);
+            Assert.Contains("format", fixture.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            Assert.DoesNotContain(scan.Entries, entry => entry.Record.SessionId == record.SessionId);
+            Assert.Contains(scan.Entries, entry => entry.Record.SessionId == tab.Session.Id && entry.Record.Text == record.Text);
+            Assert.Equal(ActivitySeverity.Success, activity.Severity);
+        }
+
+        fixture.Window.EditorControl.Document.UndoStack.Undo();
+        Assert.Equal("saved text", tab.CurrentText);
+    }
+
+    [AvaloniaFact]
+    public async Task Startup_reports_a_confirmed_discard_that_cannot_remove_the_checkpoint()
+    {
+        using var fixture = new DesktopFixture();
+        var path = await fixture.WriteAsync("discard-target.md", "saved text");
+        var record = new RecoveryRecord(Guid.NewGuid(), path, "discard-target.md", 7, DateTime.UtcNow, null,
+            TextFileFormat.NewFileDefault, "recovered text");
+        await fixture.Shell.RecoveryStore.WriteCheckpointAsync(record);
+        await MakeAbandonedAsync(fixture.Shell.RecoveryStore, record.SessionId);
+        var checkpoint = Assert.Single(Directory.EnumerateFiles(fixture.Shell.RecoveryStore.DirectoryPath, $"{record.SessionId:N}.*.tern-recovery"));
+
+        var pending = Startup.OfferRecoveryAsync(fixture.Window, fixture.Shell);
+        var review = await Appears<RecoveryReviewWindow>(fixture.Window);
+        Click(Named(review, "Discard checkpoint"));
+        var confirm = await Appears<PromptWindow>(fixture.Window);
+        using (var locked = new FileStream(checkpoint, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Click(Named(confirm, "Discard recovered text"));
+            await pending.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+
+        Assert.Equal("saved text", await File.ReadAllTextAsync(path));
+        Assert.Contains(fixture.Shell.RecoveryStore.Scan().Entries, entry => entry.Record.SessionId == record.SessionId);
+        Assert.Equal(ActivityState.Failed,
+            Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == "Reviewing recovery checkpoint").State);
+        Assert.Equal(StatusSeverity.Warning, fixture.Shell.StatusSeverity);
+        Assert.Contains("could not be removed", fixture.Shell.StatusMessage);
+    }
+
+    [AvaloniaFact]
+    public async Task Startup_keeps_a_newer_checkpoint_when_discard_confirmation_is_stale()
+    {
+        using var fixture = new DesktopFixture();
+        var path = await fixture.WriteAsync("discard-target.md", "saved text");
+        var record = new RecoveryRecord(Guid.NewGuid(), path, "discard-target.md", 7, DateTime.UtcNow, null,
+            TextFileFormat.NewFileDefault, "reviewed text");
+        await fixture.Shell.RecoveryStore.WriteCheckpointAsync(record);
+        await MakeAbandonedAsync(fixture.Shell.RecoveryStore, record.SessionId);
+
+        var pending = Startup.OfferRecoveryAsync(fixture.Window, fixture.Shell);
+        var review = await Appears<RecoveryReviewWindow>(fixture.Window);
+        var newer = record with { Revision = 8, SavedAtUtc = DateTime.UtcNow.AddSeconds(1), Text = "newer recovered text" };
+        await fixture.Shell.RecoveryStore.WriteCheckpointAsync(newer);
+        Click(Named(review, "Discard checkpoint"));
+        var confirm = await Appears<PromptWindow>(fixture.Window);
+        Click(Named(confirm, "Discard recovered text"));
+        await pending.WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.Equal("saved text", await File.ReadAllTextAsync(path));
+        Assert.Contains(fixture.Shell.RecoveryStore.Scan().Entries, entry => entry.Record == newer);
+        Assert.Equal(ActivityState.Failed,
+            Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == "Reviewing recovery checkpoint").State);
+        Assert.Contains("changed", fixture.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task MakeAbandonedAsync(RecoveryStore store, Guid sessionId)
+    {
+        var path = Assert.Single(Directory.EnumerateFiles(store.DirectoryPath, $"{sessionId:N}.*.tern-recovery"));
+        var bytes = UserDataProtection.Unprotect(await File.ReadAllBytesAsync(path));
+        var headerLength = BitConverter.ToInt32(bytes, 8);
+        var header = JsonNode.Parse(bytes.AsSpan(12, headerLength))!.AsObject();
+        header["OwnerStartTicks"] = 0;
+        var updatedHeader = JsonSerializer.SerializeToUtf8Bytes(header);
+        var updated = new byte[12 + updatedHeader.Length + bytes.Length - 12 - headerLength];
+        bytes.AsSpan(0, 8).CopyTo(updated);
+        BitConverter.GetBytes(updatedHeader.Length).CopyTo(updated, 8);
+        updatedHeader.CopyTo(updated, 12);
+        bytes.AsSpan(12 + headerLength).CopyTo(updated.AsSpan(12 + updatedHeader.Length));
+        await File.WriteAllBytesAsync(path, UserDataProtection.Protect(updated));
     }
 
     private static async Task<(string Valid, string Bad)> SeedAsync(DesktopFixture fixture)

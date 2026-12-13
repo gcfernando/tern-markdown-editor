@@ -1,5 +1,8 @@
+using System.Security.Cryptography;
+using System.Text;
 using Tern.App.Shell;
 using Tern.Domain.Text;
+using Tern.Filesystem;
 using Tern.Recovery;
 using Tern.Workspaces;
 
@@ -111,6 +114,53 @@ public sealed class FileRelocationTests
     }
 
     [Fact]
+    public async Task Folder_rename_preserves_pending_tab_identity_and_plans_links_from_real_disk_text()
+    {
+        using var fixture = new ShellFixture();
+        var first = new List<string>();
+        for (var index = 0; index < ShellViewModel.EagerRestoredTabLimit; index++)
+            first.Add(await fixture.WriteAsync($"opening-{index}.md", "# Opening\n"));
+        var source = await fixture.WriteAsync("links.md", "[note](Notes/note.md)\n");
+        var note = await fixture.WriteAsync("Notes/note.md", "# Note\n");
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("# Note\n")));
+        var states = first.Select(path => new TabState(path, 0, 0))
+            .Concat([new TabState(source, 2, 8), new TabState(note, 3, 10) { DiskSha256 = hash }]).ToArray();
+        fixture.Shell.Dispose();
+        Assert.True(new SessionStore(fixture.Shell.Paths.StateDirectory).Save(new SessionSnapshot(fixture.Docs,
+            states, first[0], null, new Dictionary<string, FileViewState>()) { OpenWorkspaceRoots = [fixture.Docs] }));
+        using var restored = new ShellViewModel(fixture.Shell.Paths, new ScriptedDialogs(), new RecordingLauncher());
+        await restored.RestoreSessionAsync();
+        var pendingSource = restored.Tabs[^2];
+        var pendingNote = restored.Tabs[^1];
+        Assert.True(pendingSource.IsContentPending);
+        Assert.True(pendingNote.IsContentPending);
+
+        Assert.True(await restored.RenameFolderAsync(Path.Combine(fixture.Docs, "Notes"), "Journal"), restored.StatusMessage);
+        var moved = Path.Combine(fixture.Docs, "Journal", "note.md");
+        Assert.Equal(moved, pendingNote.FilePath);
+        Assert.True(pendingNote.IsContentPending);
+        Assert.Equal(new FileViewState(3, 10), restored.GetViewState(pendingNote));
+        var persisted = new SessionStore(restored.Paths.StateDirectory).Load();
+        Assert.Equal(hash, Assert.Single(persisted.Tabs, tab => WorkspacePaths.PathsEqual(tab.Path, moved)).DiskSha256);
+        var plan = Assert.IsType<RepairPlan>(restored.LastRenameRepairPlan);
+        var repair = Assert.Single(plan.Files, file => WorkspacePaths.PathsEqual(file.Path, source));
+        Assert.Equal("[note](Notes/note.md)\n", repair.OriginalText);
+        Assert.Contains("Journal/note.md", repair.ResultText, StringComparison.Ordinal);
+        var refused = await restored.ApplyRenameRepairsAsync(plan);
+        Assert.False(refused.Succeeded);
+        Assert.Equal("[note](Notes/note.md)\n", await File.ReadAllTextAsync(source));
+
+        Assert.True(await restored.LoadRestoredTabAsync(pendingSource));
+        Assert.True((await restored.ApplyRenameRepairsAsync(plan)).Succeeded);
+        Assert.Contains("Journal/note.md", pendingSource.CurrentText, StringComparison.Ordinal);
+        Assert.True(pendingSource.IsDirty);
+        Assert.Equal("[note](Notes/note.md)\n", await File.ReadAllTextAsync(source));
+        Assert.True(await restored.LoadRestoredTabAsync(pendingNote));
+        Assert.Equal("# Note\n", pendingNote.CurrentText);
+        Assert.Equal("# Note\n", await File.ReadAllTextAsync(moved));
+    }
+
+    [Fact]
     public async Task Moving_or_renaming_never_overwrites_and_refuses_open_workspace_roots()
     {
         using var fixture = new ShellFixture();
@@ -130,6 +180,325 @@ public sealed class FileRelocationTests
         Assert.True(Directory.Exists(outside));
         Assert.False(await fixture.Shell.RenameFolderAsync(fixture.Docs, "renamed"), fixture.Shell.StatusMessage);
         Assert.True(Directory.Exists(fixture.Docs));
+    }
+
+    [Theory]
+    [InlineData("rename")]
+    [InlineData("move")]
+    [InlineData("duplicate")]
+    public async Task Folder_operations_can_be_canceled_while_preparing_without_changing_files(string operation)
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# A\n");
+        var destination = Path.Combine(fixture.Docs, "destination");
+        Directory.CreateDirectory(destination);
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Shell.BeforeFileTreePlanEntry = async (_, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+        };
+        var pending = operation switch
+        {
+            "rename" => fixture.Shell.RenameFolderAsync(folder, "New"),
+            "move" => fixture.Shell.MovePathAsync(folder, destination),
+            _ => fixture.Shell.DuplicatePathAsync(folder),
+        };
+        try
+        {
+            Assert.Same(entered.Task, await Task.WhenAny(entered.Task, pending).WaitAsync(TimeSpan.FromSeconds(10)));
+            var activity = Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == (operation switch
+            {
+                "rename" => "Renaming Library folder",
+                "move" => "Moving Library item",
+                _ => "Duplicating Library item",
+            }));
+            Assert.True(activity.CanCancel);
+            Assert.IsType<Action>(activity.Cancel)();
+            Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(ActivityState.Canceled, Assert.Single(fixture.Shell.Activities.Items, item => item.Id == activity.Id).State);
+            Assert.Equal("# A\n", await File.ReadAllTextAsync(file));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "New")));
+            Assert.False(Directory.Exists(Path.Combine(destination, "Old")));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "Old copy")));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
+    public async Task Canceling_a_queued_folder_operation_completes_promptly_without_breaking_serialization()
+    {
+        using var fixture = new ShellFixture();
+        var firstFolder = Path.Combine(fixture.Docs, "First");
+        var secondFolder = Path.Combine(fixture.Docs, "Second");
+        await fixture.WriteAsync("First/a.md", "first");
+        var secondFile = await fixture.WriteAsync("Second/b.md", "second");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Shell.BeforeFileTreePlanEntry = async (path, token) =>
+        {
+            if (WorkspacePaths.PathsEqual(path, firstFolder))
+            {
+                firstEntered.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }
+            if (WorkspacePaths.PathsEqual(path, secondFolder)) thirdEntered.TrySetResult();
+        };
+        var first = fixture.Shell.DuplicatePathAsync(firstFolder);
+        Task<bool>? second = null;
+        Task<bool>? third = null;
+        try
+        {
+            await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            second = fixture.Shell.DuplicatePathAsync(secondFolder);
+            var queued = Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == "Duplicating Library item" && item.Identity == secondFolder);
+            Assert.Equal(ActivityState.Queued, queued.State);
+            Assert.True(queued.CanCancel);
+            Assert.IsType<Action>(queued.Cancel)();
+            Assert.False(await second.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.True(fixture.Shell.IsBusy);
+            third = fixture.Shell.DuplicatePathAsync(secondFolder);
+            await Task.Delay(150);
+            Assert.False(thirdEntered.Task.IsCompleted);
+            Assert.False(third.IsCompleted);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "Second copy")));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await first.WaitAsync(TimeSpan.FromSeconds(10));
+            if (second is not null) await second.WaitAsync(TimeSpan.FromSeconds(10));
+            if (third is not null) await third.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.True(await first.WaitAsync(TimeSpan.FromSeconds(10)), fixture.Shell.StatusMessage);
+        if (second is not null) Assert.False(await second.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.NotNull(third);
+        Assert.True(await third.WaitAsync(TimeSpan.FromSeconds(10)), fixture.Shell.StatusMessage);
+        Assert.Equal("second", await File.ReadAllTextAsync(secondFile));
+        Assert.Equal("second", await File.ReadAllTextAsync(Path.Combine(fixture.Docs, "Second copy", "b.md")));
+    }
+
+    [Theory]
+    [InlineData("rename", false)]
+    [InlineData("move", false)]
+    [InlineData("rename", true)]
+    [InlineData("move", true)]
+    public async Task Folder_relocation_refuses_disk_or_open_edit_changes_during_link_planning(string operation, bool editOpenTab)
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# Before\n");
+        var destination = Path.Combine(fixture.Docs, "destination");
+        Directory.CreateDirectory(destination);
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        var tab = (await fixture.Shell.OpenFileAsync(file))!;
+        var lastWrite = File.GetLastWriteTimeUtc(file);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Shell.BeforeRenamePlanning = () => { entered.TrySetResult(); return release.Task; };
+        var pending = operation == "rename"
+            ? fixture.Shell.RenameFolderAsync(folder, "New")
+            : fixture.Shell.MovePathAsync(folder, destination);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (editOpenTab) tab.ApplyEdits([TextEdit.Insert(0, "new edit ")]);
+            else
+            {
+                await File.WriteAllTextAsync(file, "# After!\n");
+                File.SetLastWriteTimeUtc(file, lastWrite);
+            }
+        }
+        finally { release.TrySetResult(); }
+
+        Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(File.Exists(file));
+        Assert.Contains(tab, fixture.Shell.Tabs);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "New")));
+        Assert.False(Directory.Exists(Path.Combine(destination, "Old")));
+        if (editOpenTab) Assert.StartsWith("new edit ", tab.CurrentText);
+        else Assert.Equal("# After!\n", await File.ReadAllTextAsync(file));
+    }
+
+    [Theory]
+    [InlineData("rename")]
+    [InlineData("move")]
+    [InlineData("duplicate")]
+    public async Task Folder_operations_refuse_an_incomplete_plan_at_the_entry_limit(string operation)
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# A\n");
+        Directory.CreateDirectory(Path.Combine(folder, "empty"));
+        var destination = Path.Combine(fixture.Docs, "destination");
+        Directory.CreateDirectory(destination);
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        fixture.Shell.FolderPlanEntryLimit = 2;
+
+        var result = operation switch
+        {
+            "rename" => await fixture.Shell.RenameFolderAsync(folder, "New"),
+            "move" => await fixture.Shell.MovePathAsync(folder, destination),
+            _ => await fixture.Shell.DuplicatePathAsync(folder),
+        };
+
+        Assert.False(result);
+        Assert.Contains("incomplete", fixture.Shell.StatusMessage);
+        Assert.Equal("# A\n", await File.ReadAllTextAsync(file));
+        Assert.True(Directory.Exists(Path.Combine(folder, "empty")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "New")));
+        Assert.False(Directory.Exists(Path.Combine(destination, "Old")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "Old copy")));
+    }
+
+    [Fact]
+    public async Task Folder_relocation_can_cancel_during_blocked_link_planning()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# A\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Shell.BeforeRenamePlanning = () => { entered.TrySetResult(); return release.Task; };
+        var pending = fixture.Shell.RenameFolderAsync(folder, "New");
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var activity = Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == "Renaming Library folder");
+            Assert.True(activity.CanCancel);
+            Assert.IsType<Action>(activity.Cancel)();
+            Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(File.Exists(file));
+            Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "New")));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
+    public async Task Folder_duplicate_refuses_content_changed_during_final_scanning()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# Before\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        var visits = 0;
+        var lastWrite = File.GetLastWriteTimeUtc(file);
+        fixture.Shell.BeforeFileTreePlanEntry = (path, _) =>
+        {
+            if (WorkspacePaths.PathsEqual(path, file) && Interlocked.Increment(ref visits) == 2)
+            {
+                File.WriteAllText(file, "# After!\n");
+                File.SetLastWriteTimeUtc(file, lastWrite);
+            }
+            return Task.CompletedTask;
+        };
+
+        Assert.False(await fixture.Shell.DuplicatePathAsync(folder));
+        Assert.Equal(2, visits);
+        Assert.Equal("# After!\n", await File.ReadAllTextAsync(file));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "Old copy")));
+    }
+
+    [Theory]
+    [InlineData("rename")]
+    [InlineData("move")]
+    [InlineData("duplicate")]
+    [InlineData("recycle")]
+    public async Task Folder_operations_refuse_a_replaced_file_even_with_identical_bytes_and_timestamps(string operation)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# Same\n");
+        var destination = Path.Combine(fixture.Docs, "destination");
+        Directory.CreateDirectory(destination);
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        var before = Assert.IsType<FileContentStamp>(FileIdentity.TryGetContentStamp(file));
+        var created = File.GetCreationTimeUtc(file);
+        var written = File.GetLastWriteTimeUtc(file);
+        var folderWritten = Directory.GetLastWriteTimeUtc(folder);
+        var replacements = 0;
+        void Replace()
+        {
+            replacements++;
+            var other = Path.Combine(folder, "replacement.tmp");
+            File.WriteAllText(other, "# Same\n");
+            File.SetCreationTimeUtc(other, created);
+            File.SetLastWriteTimeUtc(other, written);
+            File.Move(other, file, overwrite: true);
+            Directory.SetLastWriteTimeUtc(folder, folderWritten);
+            Assert.Equal(created, File.GetCreationTimeUtc(file));
+            Assert.Equal(written, File.GetLastWriteTimeUtc(file));
+            Assert.Equal(folderWritten, Directory.GetLastWriteTimeUtc(folder));
+            Assert.NotEqual(before.FileId, Assert.IsType<FileContentStamp>(FileIdentity.TryGetContentStamp(file)).FileId);
+        }
+
+        fixture.Dialogs.DeleteFolderChoice = true;
+        fixture.Dialogs.OnFolderDeleteConfirmation = Replace;
+        fixture.Shell.BeforeRenamePlanning = () => { Replace(); return Task.CompletedTask; };
+        var visits = 0;
+        fixture.Shell.BeforeFileTreePlanEntry = (path, _) =>
+        {
+            if (operation == "duplicate" && WorkspacePaths.PathsEqual(path, file) && Interlocked.Increment(ref visits) == 2) Replace();
+            return Task.CompletedTask;
+        };
+        var recycle = new FolderRecycle(fixture.Root.File("fake-recycle"));
+        var result = operation switch
+        {
+            "rename" => await fixture.Shell.RenameFolderAsync(folder, "New"),
+            "move" => await fixture.Shell.MovePathAsync(folder, destination),
+            "duplicate" => await fixture.Shell.DuplicatePathAsync(folder),
+            _ => await fixture.Shell.DeleteFolderAsync(folder, recycle),
+        };
+
+        Assert.Equal(1, replacements);
+        Assert.False(result);
+        Assert.Equal("# Same\n", await File.ReadAllTextAsync(file));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "New")));
+        Assert.False(Directory.Exists(Path.Combine(destination, "Old")));
+        Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "Old copy")));
+        Assert.Equal(0, recycle.Calls);
+    }
+
+    [Fact]
+    public async Task Folder_duplicate_reports_links_it_did_not_copy()
+    {
+        using var outside = new TempDir();
+        var outsideFile = outside.File("outside.md");
+        await File.WriteAllTextAsync(outsideFile, "outside");
+        using (var fixture = new ShellFixture())
+        {
+            var folder = Path.Combine(fixture.Docs, "Old");
+            await fixture.WriteAsync("Old/a.md", "# A\n");
+            WorkspaceWorkingContextTests.CreateDirectoryLink(Path.Combine(folder, "linked"), outside.Path);
+            Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+
+            Assert.True(await fixture.Shell.DuplicatePathAsync(folder), fixture.Shell.StatusMessage);
+
+            Assert.Equal(StatusSeverity.Warning, fixture.Shell.StatusSeverity);
+            Assert.Contains("linked", fixture.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+            var activity = Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == "Duplicating Library item");
+            Assert.Equal(ActivitySeverity.Warning, activity.Severity);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "Old copy", "linked")));
+            Assert.Equal("# A\n", await File.ReadAllTextAsync(Path.Combine(fixture.Docs, "Old copy", "a.md")));
+            Directory.Delete(Path.Combine(folder, "linked"));
+        }
+        Assert.Equal("outside", await File.ReadAllTextAsync(outsideFile));
     }
 
     [Fact]
@@ -173,8 +542,10 @@ public sealed class FileRelocationTests
         Assert.Equal(1, fixture.Dialogs.LastFolderFileCount);
         Assert.False(Directory.Exists(Path.Combine(fixture.Docs, "Old")));
         Assert.DoesNotContain(tab, fixture.Shell.Tabs);
-        Assert.Empty(fixture.Shell.Recent.Files.Where(e => e.Path.Contains("Old", StringComparison.OrdinalIgnoreCase)));
+        Assert.DoesNotContain(fixture.Shell.Recent.Files, e => e.Path.Contains("Old", StringComparison.OrdinalIgnoreCase));
         Assert.Empty(await fixture.Shell.HistoryStore.ReadAsync(a));
+        Assert.True(fixture.Shell.HistoryStore.HasTrashedHistory(a));
+        Assert.Contains(RecycleMessages.HistoryNotice, fixture.Shell.StatusMessage);
         Assert.True(File.Exists(Path.Combine(fixture.Docs, "keep.md")));
     }
 
@@ -192,6 +563,206 @@ public sealed class FileRelocationTests
 
         Assert.Contains(tab, fixture.Shell.Tabs);
         Assert.True(File.Exists(a));
+    }
+
+    [Fact]
+    public async Task Folder_recycle_aborts_if_contents_change_during_confirmation()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var original = await fixture.WriteAsync("Old/a.md", "# A\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        fixture.Dialogs.DeleteFolderChoice = true;
+        fixture.Dialogs.OnFolderDeleteConfirmation = () => File.WriteAllText(Path.Combine(folder, "new.md"), "# New\n");
+        var recycle = new FolderRecycle(fixture.Root.File("fake-recycle"));
+
+        Assert.False(await fixture.Shell.DeleteFolderAsync(folder, recycle));
+
+        Assert.Equal(0, recycle.Calls);
+        Assert.True(File.Exists(original));
+        Assert.True(File.Exists(Path.Combine(folder, "new.md")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Folder_recycle_refuses_a_file_changed_during_confirmation(bool open)
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# Before\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        var tab = open ? await fixture.Shell.OpenFileAsync(file) : null;
+        fixture.Dialogs.DeleteFolderChoice = true;
+        var lastWrite = File.GetLastWriteTimeUtc(file);
+        fixture.Dialogs.OnFolderDeleteConfirmation = () =>
+        {
+            File.WriteAllText(file, "# After!\n");
+            File.SetLastWriteTimeUtc(file, lastWrite);
+        };
+        var recycle = new FolderRecycle(fixture.Root.File("fake-recycle"));
+
+        Assert.False(await fixture.Shell.DeleteFolderAsync(folder, recycle));
+
+        Assert.Equal(0, recycle.Calls);
+        Assert.Equal("# After!\n", await File.ReadAllTextAsync(file));
+        if (tab is not null) Assert.Contains(tab, fixture.Shell.Tabs);
+    }
+
+    [Fact]
+    public async Task Folder_recycle_refuses_an_empty_directory_added_during_confirmation()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# A\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        fixture.Dialogs.DeleteFolderChoice = true;
+        fixture.Dialogs.OnFolderDeleteConfirmation = () => Directory.CreateDirectory(Path.Combine(folder, "new-empty-folder"));
+        var recycle = new FolderRecycle(fixture.Root.File("fake-recycle"));
+
+        Assert.False(await fixture.Shell.DeleteFolderAsync(folder, recycle));
+
+        Assert.Equal(0, recycle.Calls);
+        Assert.True(File.Exists(file));
+        Assert.True(Directory.Exists(Path.Combine(folder, "new-empty-folder")));
+    }
+
+    [Fact]
+    public async Task Folder_recycle_refuses_an_incomplete_plan_at_the_entry_limit()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# A\n");
+        Directory.CreateDirectory(Path.Combine(folder, "empty"));
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        fixture.Shell.FolderPlanEntryLimit = 2;
+        fixture.Dialogs.DeleteFolderChoice = true;
+        var recycle = new FolderRecycle(fixture.Root.File("fake-recycle"));
+
+        Assert.False(await fixture.Shell.DeleteFolderAsync(folder, recycle));
+
+        Assert.Equal(0, recycle.Calls);
+        Assert.Equal(0, fixture.Dialogs.LastFolderFileCount);
+        Assert.True(File.Exists(file));
+        Assert.True(Directory.Exists(Path.Combine(folder, "empty")));
+        Assert.Contains("could not be fully reviewed", fixture.Shell.StatusMessage);
+    }
+
+    [Fact]
+    public async Task Folder_recycle_allows_a_complete_plan_exactly_at_the_entry_limit()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        await fixture.WriteAsync("Old/a.md", "# A\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        fixture.Shell.FolderPlanEntryLimit = 2;
+        fixture.Dialogs.DeleteFolderChoice = true;
+        var recycle = new FolderRecycle(fixture.Root.File("fake-recycle"));
+
+        Assert.True(await fixture.Shell.DeleteFolderAsync(folder, recycle), fixture.Shell.StatusMessage);
+        Assert.Equal(1, fixture.Dialogs.LastFolderFileCount);
+        Assert.Equal(1, recycle.Calls);
+    }
+
+    [Fact]
+    public async Task Folder_recycle_refuses_a_directory_changed_during_final_scanning()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# A\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        fixture.Dialogs.DeleteFolderChoice = true;
+        var visits = 0;
+        var lastWrite = Directory.GetLastWriteTimeUtc(folder);
+        fixture.Shell.BeforeFileTreePlanEntry = (path, _) =>
+        {
+            if (WorkspacePaths.PathsEqual(path, file) && Interlocked.Increment(ref visits) == 2)
+            {
+                File.WriteAllText(Path.Combine(folder, "new.md"), "# New\n");
+                Directory.SetLastWriteTimeUtc(folder, lastWrite);
+            }
+            return Task.CompletedTask;
+        };
+        var recycle = new FolderRecycle(fixture.Root.File("fake-recycle"));
+
+        Assert.False(await fixture.Shell.DeleteFolderAsync(folder, recycle));
+
+        Assert.Equal(0, recycle.Calls);
+        Assert.Equal(2, visits);
+        Assert.True(File.Exists(file));
+        Assert.True(File.Exists(Path.Combine(folder, "new.md")));
+    }
+
+    [Fact]
+    public async Task Folder_recycle_can_be_canceled_during_slow_preparation_without_changing_files()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# A\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        fixture.Dialogs.DeleteFolderChoice = true;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Shell.BeforeFileTreePlanEntry = async (_, token) =>
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        };
+        var recycle = new FolderRecycle(fixture.Root.File("fake-recycle"));
+        var pending = fixture.Shell.DeleteFolderAsync(folder, recycle);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var activity = Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == "Recycling Library folder");
+        Assert.True(activity.CanCancel);
+        Assert.NotNull(activity.Cancel);
+        activity.Cancel();
+        Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(ActivityState.Canceled, Assert.Single(fixture.Shell.Activities.Items, item => item.Id == activity.Id).State);
+        Assert.Equal(0, recycle.Calls);
+        Assert.Equal("# A\n", await File.ReadAllTextAsync(file));
+    }
+
+    [Fact]
+    public async Task Folder_recycle_disables_preparation_cancellation_before_the_recycle_operation()
+    {
+        using var fixture = new ShellFixture();
+        var folder = Path.Combine(fixture.Docs, "Old");
+        var file = await fixture.WriteAsync("Old/a.md", "# A\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        fixture.Dialogs.DeleteFolderChoice = true;
+        var planning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continuePlanning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstEntry = 0;
+        fixture.Shell.BeforeFileTreePlanEntry = async (_, token) =>
+        {
+            if (Interlocked.Exchange(ref firstEntry, 1) != 0) return;
+            planning.TrySetResult();
+            await continuePlanning.Task.WaitAsync(token);
+        };
+        var enteredRecycle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueRecycle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recycle = new DelayedFolderRecycle(fixture.Root.File("fake-recycle"), enteredRecycle, continueRecycle);
+        var pending = fixture.Shell.DeleteFolderAsync(folder, recycle);
+        try
+        {
+            await planning.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var before = Assert.Single(fixture.Shell.Activities.Items, item => item.Kind == "Recycling Library folder");
+            var staleCancel = Assert.IsType<Action>(before.Cancel);
+            continuePlanning.TrySetResult();
+            await enteredRecycle.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var during = Assert.Single(fixture.Shell.Activities.Items, item => item.Id == before.Id);
+            Assert.False(during.CanCancel);
+            Assert.Null(during.Cancel);
+            staleCancel();
+        }
+        finally
+        {
+            continuePlanning.TrySetResult();
+            continueRecycle.TrySetResult();
+        }
+
+        Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(5)), fixture.Shell.StatusMessage);
+        Assert.False(File.Exists(file));
+        Assert.Equal("# A\n", await File.ReadAllTextAsync(recycle.Destination));
     }
 
     [Fact]
@@ -224,6 +795,18 @@ public sealed class FileRelocationTests
             Directory.CreateDirectory(directory);
             Directory.Move(path, Path.Combine(directory, Guid.NewGuid().ToString("N")));
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class DelayedFolderRecycle(string directory, TaskCompletionSource entered, TaskCompletionSource release) : ILocalFileDeletion
+    {
+        public string Destination { get; } = Path.Combine(directory, "a.md");
+
+        public async Task MoveToRecycleBinAsync(string path)
+        {
+            entered.TrySetResult();
+            await release.Task;
+            Directory.Move(path, directory);
         }
     }
 }

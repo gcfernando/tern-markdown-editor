@@ -15,6 +15,11 @@ namespace Tern.PreviewView;
 /// <summary>Builds the Avalonia controls for preview nodes. A failure in one block never escapes; it becomes a placeholder.</summary>
 internal sealed class BlockFactory
 {
+    internal const int MaximumTableColumns = 128;
+    internal const int MaximumTableCellsPerPart = 512;
+    internal const int MaximumInlineSourceLength = 200_000;
+    internal const int MaximumHtmlPieces = 2_048;
+    internal const int MaximumHtmlLength = 200_000;
     /// <summary>Source line of a control relative to its top-level block, so reused controls keep correct lines after edits above them.</summary>
     public static readonly AttachedProperty<int> RelativeLineProperty =
         AvaloniaProperty.RegisterAttached<BlockFactory, Control, int>("RelativeLine", -1);
@@ -23,17 +28,20 @@ internal sealed class BlockFactory
 
     private readonly double _fontSize;
     private readonly FontFamily _mono;
-    private readonly Action<LinkTarget> _linkInvoked;
+    private readonly Action<LinkTarget, bool> _linkInvoked;
     private readonly Func<string, CancellationToken, Task<byte[]?>>? _remoteImageLoader;
+    private readonly Func<double> _viewportHeight;
     private readonly List<WeakReference<ImageView>> _images = [];
     private int _listDepth;
     private int _sourceBaseOffset;
 
-    public BlockFactory(double fontSize, Action<LinkTarget> linkInvoked, Func<string, CancellationToken, Task<byte[]?>>? remoteImageLoader = null)
+    public BlockFactory(double fontSize, Action<LinkTarget, bool> linkInvoked, Func<string, CancellationToken, Task<byte[]?>>? remoteImageLoader = null,
+        Func<double>? viewportHeight = null)
     {
         _fontSize = fontSize;
         _linkInvoked = linkInvoked;
         _remoteImageLoader = remoteImageLoader;
+        _viewportHeight = viewportHeight ?? (() => 700);
         _mono = new FontFamily("Cascadia Mono, Consolas, DejaVu Sans Mono, Menlo, monospace");
     }
 
@@ -110,17 +118,17 @@ internal sealed class BlockFactory
     private Control Create(BlockNode node, int baseLine) => node switch
     {
         HeadingNode heading => Heading(heading),
-        ParagraphNode paragraph => Text(paragraph.Inlines, InlineFormat.Default),
+        ParagraphNode paragraph => Paragraph(paragraph, baseLine),
         ListNode list => List(list, baseLine),
         BlockQuoteNode quote => Quote(quote, baseLine),
-        AlertNode alert => new AlertBlock(alert.Kind, Stack(alert.Blocks, baseLine, 8), _fontSize),
+        AlertNode alert => new AlertBlock(alert.Kind, Stack(alert.Blocks, baseLine, 8, alert.Source), _fontSize),
         CodeBlockNode code => SearchableCode(code),
         ThematicBreakNode => Rule(),
-        TableNode table => Table(table),
+        TableNode table => Table(table, baseLine),
         FootnoteSectionNode section => Footnotes(section, baseLine),
         MathBlockNode math => MathBlock(math),
         DiagramNode diagram => Diagram(diagram),
-        HtmlSafeBlockNode html => new HtmlBlockRenderer(NewText, _fontSize, _mono, html.Links, html.Images, CreateImage).Render(html.Pieces),
+        HtmlSafeBlockNode html => Html(html, baseLine),
         DetailsNode details => Details(details, baseLine),
         FrontMatterNode front => FrontMatter(front),
         DefinitionListNode definitions => Definitions(definitions, baseLine),
@@ -130,7 +138,7 @@ internal sealed class BlockFactory
     private RichTextBlock NewText()
     {
         var block = new RichTextBlock { FontSize = _fontSize, LineHeight = _fontSize * 1.5 };
-        block.LinkInvoked += (_, e) => _linkInvoked(e.Target);
+        block.LinkInvoked += (_, e) => _linkInvoked(e.Target, e.OpenInNewTab);
         return block;
     }
 
@@ -143,7 +151,7 @@ internal sealed class BlockFactory
         return view;
     }
 
-    private Control ErrorBlock(BlockNode node, Exception ex)
+    private Border ErrorBlock(BlockNode node, Exception ex)
     {
         var text = new SelectableTextBlock
         {
@@ -163,6 +171,46 @@ internal sealed class BlockFactory
         var block = NewText();
         FillInlines(block, inlines, format);
         return block;
+    }
+
+    private Control Paragraph(ParagraphNode paragraph, int baseLine)
+    {
+        if (paragraph.ReadingParts is not { Count: > 0 } parts)
+            return Text(paragraph.Inlines, InlineFormat.Default);
+
+        var sourceBaseOffset = _sourceBaseOffset;
+        var depth = _listDepth;
+        return new PagedBlockView("paragraph", paragraph.Source, baseLine, sourceBaseOffset,
+            parts.Count, () => 1, index => parts[index].Source,
+            (first, count) => BuildPage(paragraph, sourceBaseOffset, depth, () =>
+            {
+                var part = parts[first];
+                if (part.IsLimited)
+                    return LimitedSource(part.Source, baseLine, "This text part is too large to render in Reading.");
+
+                var inlines = count == 1 ? part.Inlines
+                    : parts.Skip(first).Take(count).SelectMany(item => item.Inlines).ToArray();
+                var block = Text(inlines, InlineFormat.Default);
+                block.TextAlignment = paragraph.Alignment switch
+                {
+                    BlockAlignment.Center => TextAlignment.Center,
+                    BlockAlignment.Right => TextAlignment.Right,
+                    _ => TextAlignment.Left,
+                };
+                return block;
+            }), navigateByOffset: true, canCombine: (first, count) => CanCombineParagraphParts(parts, first, count));
+    }
+
+    private static bool CanCombineParagraphParts(IReadOnlyList<ParagraphReadingPart> parts, int first, int count)
+    {
+        var length = 0;
+        for (var index = first; index < first + count; index++)
+        {
+            if (parts[index].IsLimited) return false;
+            length += parts[index].DisplayLength;
+            if (length > 4_096) return false;
+        }
+        return true;
     }
 
     private void FillInlines(RichTextBlock block, IReadOnlyList<InlineNode> inlines, InlineFormat format)
@@ -259,7 +307,8 @@ internal sealed class BlockFactory
         FillInlines(block, heading.Inlines, InlineFormat.Default);
         AutomationProperties.SetName(block, $"Heading level {heading.Level}: {heading.PlainText}");
         AutomationProperties.SetAutomationId(block, "heading-" + heading.Anchor);
-        block.LineHeight = block.FontSize * 1.25;
+        block.LineHeight = block.FontSize * 1.4;
+        block.Padding = new Thickness(0, 0, 0, block.FontSize * 0.15);
         if (heading.Level <= 2)
         {
             var frame = new Border { Child = block, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 0, 0, _fontSize * 0.3) };
@@ -269,24 +318,32 @@ internal sealed class BlockFactory
         return block;
     }
 
-    private StackPanel Stack(IReadOnlyList<BlockNode> blocks, int baseLine, double spacing)
+    private Control Stack(IReadOnlyList<BlockNode> blocks, int baseLine, double spacing, SourceLocation source)
+    {
+        if (blocks.Count <= PagedBlockView.Threshold) return StackItems(blocks, baseLine, spacing, 0, blocks.Count);
+        var sourceBaseOffset = _sourceBaseOffset;
+        var depth = _listDepth;
+        var paged = new PagedBlockView("content", source, baseLine, sourceBaseOffset,
+            blocks.Count, () => PageSize(_fontSize * 1.5 + spacing), index => blocks[index].Source,
+            (first, count) => BuildPage(blocks[first], sourceBaseOffset, depth, () => StackItems(blocks, baseLine, spacing, first, count)));
+        paged.SetValue(RelativeLineProperty, source.StartLine - baseLine);
+        return paged;
+    }
+
+    private StackPanel StackItems(IReadOnlyList<BlockNode> blocks, int baseLine, double spacing, int first, int count)
     {
         var panel = new StackPanel { Spacing = spacing };
-        foreach (var child in blocks)
-        {
-            panel.Children.Add(BuildBlock(child, baseLine));
-        }
-
+        for (var index = first; index < first + count; index++) panel.Children.Add(BuildBlock(blocks[index], baseLine));
         return panel;
     }
 
-    private Control Quote(BlockQuoteNode quote, int baseLine)
+    private Border Quote(BlockQuoteNode quote, int baseLine)
     {
         var frame = new Border
         {
             BorderThickness = new Thickness(4, 0, 0, 0),
             Padding = new Thickness(14, 2, 0, 2),
-            Child = Stack(quote.Blocks, baseLine, 8),
+            Child = Stack(quote.Blocks, baseLine, 8, quote.Source),
         };
         PreviewTheme.Bind(frame, Border.BorderBrushProperty, PreviewKeys.QuoteBar);
         return frame;
@@ -294,18 +351,34 @@ internal sealed class BlockFactory
 
     private Control List(ListNode list, int baseLine)
     {
-        var panel = new StackPanel { Spacing = list.Tight ? 3 : 8 };
         var depth = _listDepth;
-        _listDepth++;
+        var sourceBaseOffset = _sourceBaseOffset;
+        if (list.Items.Count > PagedBlockView.Threshold)
+        {
+            return new PagedBlockView("list", list.Source, baseLine, sourceBaseOffset,
+                list.Items.Count, () => PageSize(_fontSize * 1.5 + 3), index => list.Items[index].Source,
+                (first, count) => BuildPage(list, sourceBaseOffset, depth, () => ListItems(list, baseLine, first, count, depth)));
+        }
+
+        return ListItems(list, baseLine, 0, list.Items.Count, depth);
+    }
+
+    private StackPanel ListItems(ListNode list, int baseLine, int first, int count, int depth)
+    {
+        var panel = new StackPanel { Spacing = list.Tight ? 3 : 8 };
+        var previousDepth = _listDepth;
+        _listDepth = depth + 1;
         try
         {
-            for (var i = 0; i < list.Items.Count; i++)
+            for (var i = first; i < first + count; i++)
             {
                 var item = list.Items[i];
                 var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
                 var marker = Marker(list, item, i, depth);
                 row.Children.Add(marker);
-                var body = Stack(item.Blocks, baseLine, list.Tight ? 2 : 6);
+                var body = item.Source.EndOffset - item.Source.StartOffset > MaximumInlineSourceLength
+                    ? LimitedSource(item.Source, baseLine, "This list item is too large to render in Reading.")
+                    : Stack(item.Blocks, baseLine, list.Tight ? 2 : 6, item.Source);
                 Grid.SetColumn(body, 1);
                 row.Children.Add(body);
                 row.SetValue(RelativeLineProperty, item.Source.StartLine - baseLine);
@@ -314,7 +387,7 @@ internal sealed class BlockFactory
         }
         finally
         {
-            _listDepth--;
+            _listDepth = previousDepth;
         }
 
         return panel;
@@ -396,7 +469,7 @@ internal sealed class BlockFactory
         };
     }
 
-    private Control Rule()
+    private static Border Rule()
     {
         var rule = new Border { Height = 1 };
         PreviewTheme.Bind(rule, Border.BackgroundProperty, PreviewKeys.Border);
@@ -404,7 +477,29 @@ internal sealed class BlockFactory
         return rule;
     }
 
-    private Control Table(TableNode table)
+    private Control Table(TableNode table, int baseLine)
+    {
+        var columns = table.ColumnCount >= 0 ? table.ColumnCount
+            : Math.Max(table.Alignments.Count, Math.Max(table.Header?.Cells.Count ?? 0,
+                table.Body.Count == 0 ? 0 : table.Body.Max(row => row.Cells.Count)));
+        if (columns > MaximumTableColumns)
+            return LimitedSource(table.Source, baseLine, $"This table has {columns:N0} columns and is too wide to render in Reading.");
+
+        var bodyCount = table.Body.Count;
+        var sourceBaseOffset = _sourceBaseOffset;
+        var depth = _listDepth;
+        if (bodyCount > PagedBlockView.Threshold
+            || (long)(bodyCount + (table.Header is null ? 0 : 1)) * columns > MaximumTableCellsPerPart)
+        {
+            return new PagedBlockView("table", table.Source, baseLine, sourceBaseOffset,
+                bodyCount, () => PageSize(_fontSize * 1.4 + 14, columns), index => table.Body[index].Source,
+                (first, count) => BuildPage(table, sourceBaseOffset, depth, () => TableRows(table, baseLine, columns, first, count)));
+        }
+
+        return TableRows(table, baseLine, columns, 0, bodyCount);
+    }
+
+    private FitScroller TableRows(TableNode table, int baseLine, int columns, int first, int count)
     {
         var rows = new List<TableRowNode>();
         if (table.Header is not null)
@@ -412,8 +507,7 @@ internal sealed class BlockFactory
             rows.Add(table.Header);
         }
 
-        rows.AddRange(table.Body);
-        var columns = Math.Max(table.Alignments.Count, rows.Count == 0 ? 0 : rows.Max(r => r.Cells.Count));
+        for (var index = first; index < first + count; index++) rows.Add(table.Body[index]);
         var panel = new TablePanel(columns, rows.Count, table.Header is null ? 0 : 1);
         foreach (var row in rows)
         {
@@ -426,7 +520,13 @@ internal sealed class BlockFactory
                 }
 
                 var cell = row.Cells[c];
+                if (cell.Source.EndOffset - cell.Source.StartOffset > MaximumInlineSourceLength)
+                {
+                    panel.AddCell(TablePanel.Cell(LimitedSource(cell.Source, baseLine, "This table cell is too large to render in Reading.")));
+                    continue;
+                }
                 var text = Text(cell.Inlines, row.IsHeader ? InlineFormat.Default.With(bold: true) : InlineFormat.Default);
+                text.SetValue(RelativeLineProperty, row.Source.StartLine - baseLine);
                 text.FontSize = _fontSize;
                 text.LineHeight = text.FontSize * 1.5;
                 text.TextWrapping = TextWrapping.WrapWithOverflow;
@@ -459,7 +559,66 @@ internal sealed class BlockFactory
         return frame;
     }
 
-    private Control Footnotes(FootnoteSectionNode section, int baseLine)
+    private Control Html(HtmlSafeBlockNode html, int baseLine)
+    {
+        if (html.Pieces.Count > MaximumHtmlPieces || html.Html.Length > MaximumHtmlLength)
+            return LimitedSource(html.Source, baseLine, "This HTML block is too large to render in Reading.");
+        return new HtmlBlockRenderer(NewText, _fontSize, _mono, html.Links, html.Images, CreateImage).Render(html.Pieces);
+    }
+
+    private StackPanel LimitedSource(SourceLocation source, int baseLine, string message)
+    {
+        var relativeOffset = source.StartOffset - _sourceBaseOffset;
+        var length = source.EndOffset - source.StartOffset;
+        var note = new TextBlock { Text = message + " The complete source remains available.", TextWrapping = TextWrapping.Wrap };
+        PreviewTheme.Bind(note, TextBlock.ForegroundProperty, PreviewKeys.WarningForeground);
+        var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+        PreviewTheme.Bind(feedback, TextBlock.ForegroundProperty, PreviewKeys.Muted);
+        var edit = new Button { Content = "Edit source", Margin = new Thickness(0, 0, 6, 4), MinHeight = 32 };
+        var copy = new Button { Content = "Copy all source", Margin = new Thickness(0, 0, 6, 4), MinHeight = 32 };
+        AutomationProperties.SetName(edit, "Edit complete source");
+        AutomationProperties.SetName(copy, "Copy complete source");
+        edit.Click += (_, _) => edit.FindAncestorOfType<PreviewView>()?.RequestSourceEdit(edit);
+        copy.Click += (_, _) =>
+        {
+            var preview = copy.FindAncestorOfType<PreviewView>();
+            feedback.Text = preview?.RequestSourceCopy(copy, relativeOffset, length) == true
+                ? "Copy requested; see the status message."
+                : "Copy is unavailable here. Open Source to copy the complete block.";
+        };
+        var actions = new WrapPanel { Orientation = Orientation.Horizontal, Children = { edit, copy } };
+        var panel = new StackPanel { Spacing = 6, Children = { note, actions, feedback } };
+        panel.SetValue(RelativeLineProperty, source.StartLine - baseLine);
+        return panel;
+    }
+
+    private T WithContext<T>(int sourceBaseOffset, int listDepth, Func<T> build)
+    {
+        var oldOffset = _sourceBaseOffset;
+        var oldDepth = _listDepth;
+        _sourceBaseOffset = sourceBaseOffset;
+        _listDepth = listDepth;
+        try { return build(); }
+        finally { _sourceBaseOffset = oldOffset; _listDepth = oldDepth; }
+    }
+
+    private int PageSize(double rowHeight, int columns = 1)
+    {
+        var viewport = _viewportHeight();
+        if (!double.IsFinite(viewport) || viewport <= 0) viewport = 700;
+        var rowsWithOverscan = (int)Math.Ceiling(viewport / Math.Max(1, rowHeight)) * 3;
+        return Math.Clamp(Math.Min(rowsWithOverscan, MaximumTableCellsPerPart / Math.Max(1, columns)), 1, PagedBlockView.MaximumPageSize);
+    }
+
+    private Control BuildPage(BlockNode node, int sourceBaseOffset, int listDepth, Func<Control> build)
+    {
+        try { return WithContext(sourceBaseOffset, listDepth, build); }
+#pragma warning disable CA1031 // Match BuildBlock: a malformed part is shown as an error instead of closing the preview.
+        catch (Exception ex) { return ErrorBlock(node, ex); }
+#pragma warning restore CA1031
+    }
+
+    private Border Footnotes(FootnoteSectionNode section, int baseLine)
     {
         var panel = new StackPanel { Spacing = 6 };
         var title = new TextBlock { Text = "Footnotes", FontWeight = FontWeight.SemiBold, FontSize = _fontSize * 0.9 };
@@ -471,7 +630,7 @@ internal sealed class BlockFactory
             var number = new TextBlock { Text = item.Number + ".", MinWidth = _fontSize * 1.6, Margin = new Thickness(0, 0, 6, 0), TextAlignment = TextAlignment.Right, FontSize = _fontSize * 0.92 };
             PreviewTheme.Bind(number, TextBlock.ForegroundProperty, PreviewKeys.Muted);
             row.Children.Add(number);
-            var body = Stack(item.Blocks, baseLine, 4);
+            var body = Stack(item.Blocks, baseLine, 4, item.Source);
             Grid.SetColumn(body, 1);
             row.Children.Add(body);
             row.SetValue(RelativeLineProperty, item.Source.StartLine - baseLine);
@@ -500,7 +659,7 @@ internal sealed class BlockFactory
         return wrapper;
     }
 
-    private Control SourceBox(string source, string message)
+    private Border SourceBox(string source, string message)
     {
         var panel = new StackPanel { Spacing = 4 };
         var text = new SelectableTextBlock { Text = source, FontFamily = _mono, FontSize = _fontSize * 0.9, TextWrapping = TextWrapping.Wrap };
@@ -535,8 +694,13 @@ internal sealed class BlockFactory
             open.Click += (_, _) =>
             {
                 if (TopLevel.GetTopLevel(open) is not Window owner) return;
+                var preview = open.FindAncestorOfType<PreviewView>();
                 var window = new DiagramWindow(diagram);
-                window.Closed += (_, _) => open.Focus();
+                window.Closed += (_, _) =>
+                {
+                    if (open.IsAttachedToVisualTree() && open.Focus()) return;
+                    if (preview?.IsAttachedToVisualTree() == true) preview.Focus();
+                };
                 window.Show(owner);
             };
             return new StackPanel { Spacing = 4, Children = { open, frame } };
@@ -548,7 +712,7 @@ internal sealed class BlockFactory
         return new CodeBlockView(node.DiagramSource, "mermaid", _fontSize, _mono, notice);
     }
 
-    private Control Details(DetailsNode details, int baseLine)
+    private DetailsView Details(DetailsNode details, int baseLine)
     {
         var summary = Text(details.Summary, InlineFormat.Default.With(bold: true));
         if (details.Summary.Count == 0)
@@ -556,7 +720,9 @@ internal sealed class BlockFactory
             summary.Text = "Details";
         }
 
-        return new DetailsView(summary, () => Stack(details.Blocks, baseLine, 8), details.IsOpen);
+        var sourceBaseOffset = _sourceBaseOffset;
+        var depth = _listDepth;
+        return new DetailsView(summary, () => WithContext(sourceBaseOffset, depth, () => Stack(details.Blocks, baseLine, 8, details.Source)), details.IsOpen);
     }
 
     private Control FrontMatter(FrontMatterNode front)
@@ -596,7 +762,7 @@ internal sealed class BlockFactory
         return frame;
     }
 
-    private Control Definitions(DefinitionListNode list, int baseLine)
+    private StackPanel Definitions(DefinitionListNode list, int baseLine)
     {
         var panel = new StackPanel { Spacing = 10 };
         foreach (var item in list.Items)
@@ -607,7 +773,7 @@ internal sealed class BlockFactory
                 entry.Children.Add(Text(term, InlineFormat.Default.With(bold: true)));
             }
 
-            var definitions = Stack(item.Definitions, baseLine, 4);
+            var definitions = Stack(item.Definitions, baseLine, 4, item.Source);
             definitions.Margin = new Thickness(24, 0, 0, 0);
             entry.Children.Add(definitions);
             entry.SetValue(RelativeLineProperty, item.Source.StartLine - baseLine);

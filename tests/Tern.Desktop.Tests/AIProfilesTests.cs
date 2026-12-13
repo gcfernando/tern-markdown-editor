@@ -35,7 +35,8 @@ public sealed class AIProfilesTests
             var store = new AIProfileStore(directory);
             var profile = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "My local model", "ollama-chat", "http://localhost:11434/api/chat", "model");
             store.Save([profile]);
-            Assert.Equal(profile, Assert.Single(store.Load()));
+            // A profile saved without a Fast model or protocol settings is upgraded on load so both are explicit.
+            Assert.Equal(profile with { FastModel = "model", Settings = profile.Protocol }, Assert.Single(store.Load()));
             var original = File.ReadAllText(store.FilePath);
             Assert.DoesNotContain("apiKey", original, StringComparison.OrdinalIgnoreCase);
             Assert.Throws<InvalidOperationException>(() => store.Save([profile with { Endpoint = "https://secret@service.example/v1/chat/completions" }]));

@@ -7,6 +7,11 @@ public sealed record DocumentProtection(string Label, ActivitySeverity Severity,
 {
     public static DocumentProtection For(DocumentTab tab, DocumentState state, bool privateDocument = false)
     {
+        if (tab.IsContentPending)
+            return new(tab.IsLoadingContent ? "Loading document" : "Document not loaded",
+                tab.ContentLoadError is null ? ActivitySeverity.Neutral : ActivitySeverity.Warning,
+                (tab.FilePath ?? tab.DisplayName) + "\n" + (tab.ContentLoadError
+                    ?? "The saved tab is waiting to load. No document text has been read or changed."));
         var checkpoint = privateDocument ? "Private workspace: History, recovery checkpoints and discarded-draft safety copies are disabled. Original files are not encrypted."
             : tab.CheckpointRevision == tab.Session.Revision ? "Recovery checkpoint protects the current revision. It is not a disk save."
             : "A recovery checkpoint for the current revision has not been confirmed.";

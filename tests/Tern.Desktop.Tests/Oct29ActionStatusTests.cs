@@ -40,6 +40,23 @@ public sealed class Oct29ActionStatusTests
         Assert.Equal("Keep", fixture.Shell.ActiveTab!.CurrentText);
     }
 
+    [AvaloniaTheory]
+    [InlineData(true, "Paste text with Ctrl+Alt+F9.")]
+    [InlineData(false, "Paste text with Edit → Paste.")]
+    public async Task Attachment_feedback_uses_the_effective_paste_binding(bool assigned, string expected)
+    {
+        using var fixture = new DesktopFixture();
+        await fixture.Shell.OpenFileAsync(await fixture.WriteAsync("picture-note.md", "Keep"));
+        if (assigned) Assert.True(fixture.Shell.Registry.SetBinding(CommandIds.Paste, "Ctrl+Alt+F9").Succeeded);
+        else fixture.Shell.Registry.ClearBinding(CommandIds.Paste);
+        await fixture.Window.Clipboard!.SetTextAsync("ordinary text");
+
+        await fixture.Window.RunCommandAsync(CommandIds.PasteImage);
+
+        Assert.Contains(expected, fixture.Shell.StatusMessage, StringComparison.Ordinal);
+        Assert.Equal("Keep", fixture.Shell.ActiveTab!.CurrentText);
+    }
+
     [AvaloniaFact]
     public async Task Explicit_attachment_command_reads_a_copied_file_and_reports_when_the_source_disappears()
     {

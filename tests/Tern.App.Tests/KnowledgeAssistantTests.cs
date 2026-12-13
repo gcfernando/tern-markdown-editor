@@ -7,6 +7,24 @@ namespace Tern.App.Tests;
 
 public sealed class KnowledgeAssistantTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(71, 3, 510)]
+    [InlineData(7300, 15, 3100000)]
+    public void Retrieval_respects_the_selected_connections_read_and_excerpt_limits(int excerpt, int turns, int source)
+    {
+        using var settings = Tern.App.AI.AIConfig.ForRequest(new Dictionary<string, int>
+        {
+            ["knowledge.excerptCharacters"] = excerpt,
+            ["knowledge.conversationTurns"] = turns,
+            ["knowledge.sourceCharacters"] = source
+        });
+        var limits = new KnowledgeLimits();
+        limits.Validate();
+        Assert.Equal(excerpt, limits.ExcerptCharacters);
+        Assert.Equal(turns, limits.ConversationTurns);
+        Assert.Equal(source, limits.SourceCharacters);
+    }
+
     [Fact]
     public async Task Two_thousand_synthetic_notes_keep_retrieval_bounded_with_measured_latency()
     {

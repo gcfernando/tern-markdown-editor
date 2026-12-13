@@ -38,6 +38,112 @@ public class DocumentFileServiceTests
 {
     private readonly DocumentFileService _files = new();
 
+    [Fact]
+    public async Task Encoding_runs_off_the_calling_thread_before_any_file_is_written()
+    {
+        using var dir = new TempDirectory();
+        var path = dir.File("worker.md");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returned = new TaskCompletionSource<Task<SaveOutcome>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var callerThread = 0;
+        var encoderThread = 0;
+        _files.EncodeForTest = (text, format) =>
+        {
+            encoderThread = Environment.CurrentManagedThreadId;
+            entered.TrySetResult();
+            release.Wait();
+            return TextFileCodec.Encode(text, format);
+        };
+        var caller = new Thread(() =>
+        {
+            callerThread = Environment.CurrentManagedThreadId;
+            try { returned.TrySetResult(_files.SaveAsync(path, "captured", TextFileFormat.NewFileDefault, null)); release.Wait(); }
+            catch (Exception ex) { returned.TrySetException(ex); }
+        }) { IsBackground = true };
+        caller.Start();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var save = await returned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.NotEqual(callerThread, encoderThread);
+            Assert.False(save.IsCompleted);
+            Assert.False(File.Exists(path));
+            release.Set();
+            Assert.IsType<SaveSucceeded>(await save);
+            Assert.Equal("captured", await File.ReadAllTextAsync(path));
+        }
+        finally { release.Set(); caller.Join(TimeSpan.FromSeconds(5)); }
+    }
+
+    [Fact]
+    public async Task Cancellation_during_noninterruptible_encoding_does_not_start_a_write()
+    {
+        using var dir = new TempDirectory();
+        var path = dir.File("canceled-encoding.md");
+        await File.WriteAllTextAsync(path, "original");
+        var loaded = await _files.LoadAsync(path);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        _files.EncodeForTest = (text, format) =>
+        {
+            entered.TrySetResult();
+            release.Wait();
+            return TextFileCodec.Encode(text, format);
+        };
+        try
+        {
+            var save = _files.SaveAsync(path, "edited", loaded.Format, loaded.Baseline, cancellationToken: cancellation.Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            cancellation.Cancel();
+            release.Set();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => save);
+            Assert.Equal("original", await File.ReadAllTextAsync(path));
+            Assert.Empty(Directory.GetFiles(dir.Path, "*.tern-tmp"));
+            Assert.Empty(Directory.GetFiles(dir.Path, "*.tern-save-backup"));
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task Encoding_admission_is_bounded_and_a_waiting_save_can_be_canceled()
+    {
+        using var dir = new TempDirectory();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        var active = 0;
+        var maximum = 0;
+        byte[] Encode(string text, TextFileFormat format)
+        {
+            var now = Interlocked.Increment(ref active);
+            int prior;
+            do { prior = maximum; } while (now > prior && Interlocked.CompareExchange(ref maximum, now, prior) != prior);
+            if (now == 2) entered.TrySetResult();
+            try { release.Wait(); return TextFileCodec.Encode(text, format); }
+            finally { Interlocked.Decrement(ref active); }
+        }
+        var first = new DocumentFileService { EncodeForTest = Encode };
+        var second = new DocumentFileService { EncodeForTest = Encode };
+        var third = new DocumentFileService { EncodeForTest = Encode };
+        try
+        {
+            var firstSave = first.SaveAsync(dir.File("first.md"), "one", TextFileFormat.NewFileDefault, null);
+            var secondSave = second.SaveAsync(dir.File("second.md"), "two", TextFileFormat.NewFileDefault, null);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var thirdSave = third.SaveAsync(dir.File("third.md"), "three", TextFileFormat.NewFileDefault, null, cancellationToken: cancellation.Token);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => thirdSave);
+            Assert.False(File.Exists(dir.File("third.md")));
+            release.Set();
+            Assert.IsType<SaveSucceeded>(await firstSave);
+            Assert.IsType<SaveSucceeded>(await secondSave);
+            Assert.Equal(2, maximum);
+        }
+        finally { release.Set(); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

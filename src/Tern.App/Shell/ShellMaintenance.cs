@@ -17,11 +17,100 @@ public sealed partial class ShellViewModel
 
     public IReadOnlyList<ResolvedLink> GetBrokenLinks(WorkspaceSession workspace) => [.. workspace.Graph.GetBrokenLinks()
         .Where(link => !LinkedImageAccess.IsAvailable(link.SourcePath, link.Link,
-            Tabs.FirstOrDefault(tab => tab.FilePath is { } path && SamePath(path, link.SourcePath))?.LinkedImageFiles
+            Tabs.FirstOrDefault(tab => !tab.IsContentPending && tab.FilePath is { } path && SamePath(path, link.SourcePath))?.LinkedImageFiles
                 ?? _linkedImages.Get(link.SourcePath)))];
+    private static readonly SemaphoreSlim LinkedImageProbeWorkers = new(2, 2);
+    internal Func<CancellationToken, Task>? BeforeLinkHealthProbe { get; set; }
+    internal Func<CancellationToken, Task>? BeforeLinkedImageLookup { get; set; }
+
+    private sealed record LinkedImageLookup(LinkedImageStore.LinkedImageSnapshot Snapshot,
+        IReadOnlyList<string> Files, long? ObservedStamp);
+
+    private async Task<LinkedImageLookup> LookupLinkedImagesAsync(string path)
+    {
+        _linkedImageCancellation.ThrowIfCancellationRequested();
+        var snapshot = _linkedImages.Capture(path);
+        if (!snapshot.HasImages(path)) return new(snapshot, [], null);
+        var beforeProbe = BeforeLinkedImageLookup;
+        await LinkedImageProbeWorkers.WaitAsync(_linkedImageCancellation).ConfigureAwait(true);
+        try
+        {
+            var result = await Task.Run(async () =>
+            {
+                if (beforeProbe is not null) await beforeProbe(_linkedImageCancellation).ConfigureAwait(false);
+                _linkedImageCancellation.ThrowIfCancellationRequested();
+                return snapshot.Lookup(path);
+            }, _linkedImageCancellation).ConfigureAwait(true);
+            _linkedImageCancellation.ThrowIfCancellationRequested();
+            return new(snapshot, result.Files, result.ObservedStamp);
+        }
+        finally { LinkedImageProbeWorkers.Release(); }
+    }
+
+    private bool ApplyLinkedImagesIfCurrent(DocumentTab tab, string path, LinkedImageLookup result)
+    {
+        if (!_linkedImages.IsCurrent(result.Snapshot, path)) return false;
+        if (result.ObservedStamp is { } stamp) _linkedImages.Observe(result.Snapshot, path, stamp);
+        tab.LinkedImageFiles = result.Files;
+        return true;
+    }
+
+    /// <summary>Checks linked-image availability off the owner context using captured permissions.</summary>
+    public async Task<WorkspaceLinkHealth> GetWorkspaceLinkHealthAsync(WorkspaceSession workspace, CancellationToken cancellationToken = default)
+    {
+        if (workspace.PolicyBlockReason is { } blocked) throw new InvalidOperationException(blocked);
+        var openImages = Tabs.Where(tab => !tab.IsContentPending && tab.FilePath is not null)
+            .GroupBy(tab => tab.FilePath!, WorkspacePaths.Comparer)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<string>)group.First().LinkedImageFiles.ToArray(), WorkspacePaths.Comparer);
+        var storedImages = _linkedImages.Capture();
+        var beforeProbe = BeforeLinkHealthProbe;
+        await LinkedImageProbeWorkers.WaitAsync(cancellationToken).ConfigureAwait(true);
+        try
+        {
+            var result = await Task.Run(async () =>
+            {
+                if (beforeProbe is not null) await beforeProbe(cancellationToken).ConfigureAwait(false);
+                var broken = new List<ResolvedLink>();
+                var availability = new Dictionary<WorkspaceLinkHealth.ImageKey, bool>(new WorkspaceLinkHealth.ImageKeyComparer());
+                var grants = new Dictionary<string, IReadOnlyList<string>>(WorkspacePaths.Comparer);
+                var observations = new Dictionary<string, long>(WorkspacePaths.Comparer);
+                foreach (var link in workspace.Graph.GetBrokenLinks())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (link.Link.Kind != Tern.Markdown.LinkKind.Image)
+                    {
+                        broken.Add(link);
+                        continue;
+                    }
+                    if (!grants.TryGetValue(link.SourcePath, out var files))
+                    {
+                        if (!openImages.TryGetValue(link.SourcePath, out files))
+                        {
+                            var lookup = storedImages.Lookup(link.SourcePath);
+                            files = lookup.Files;
+                            if (lookup.ObservedStamp is { } stamp) observations[link.SourcePath] = stamp;
+                        }
+                        grants[link.SourcePath] = files;
+                    }
+                    var available = LinkedImageAccess.IsAvailable(link.SourcePath, link.Link, files);
+                    availability[new WorkspaceLinkHealth.ImageKey(link.SourcePath, link.Line, link.Link.Destination)] = available;
+                    if (!available) broken.Add(link);
+                }
+                return (Health: new WorkspaceLinkHealth(broken, availability), Observations: observations);
+            }, cancellationToken).ConfigureAwait(true);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (workspace.PolicyBlockReason is { } changed) throw new InvalidOperationException(changed);
+            foreach (var (path, stamp) in result.Observations) _linkedImages.Observe(storedImages, path, stamp);
+            return result.Health;
+        }
+        finally { LinkedImageProbeWorkers.Release(); }
+    }
+
     private DocumentOperation _documentOperation;
     private DocumentTab? _operationDocument;
-    public DocumentState ActiveDocumentState => DocumentStateResolver.Resolve(ActiveTab?.Session,
+    public DocumentState ActiveDocumentState => ActiveTab is { IsContentPending: true } pending
+        ? pending.IsLoadingContent || pending.ContentLoadError is null ? DocumentState.Loading : DocumentState.Inaccessible
+        : DocumentStateResolver.Resolve(ActiveTab?.Session,
         _documentOperation == DocumentOperation.Loading || ReferenceEquals(_operationDocument, ActiveTab)
             ? _documentOperation : DocumentOperation.None,
         ActiveTab?.Conflict?.Kind == Tern.Filesystem.ConflictKind.DeletedOnDisk
@@ -36,7 +125,11 @@ public sealed partial class ShellViewModel
             owner.LastActiveDocumentPath = path;
             SelectWorkspace(owner);
         }
-        if (value is not null) OnTabStateChanged(value.Session, EventArgs.Empty);
+        if (value is not null)
+        {
+            OnTabStateChanged(value.Session, EventArgs.Empty);
+            if (value.IsContentPending) _ = LoadRestoredTabAsync(value);
+        }
         OnPropertyChanged(nameof(ActiveDocumentState));
         QueueSessionSave();
     }
@@ -44,8 +137,9 @@ public sealed partial class ShellViewModel
     private void OnDocumentMetadataChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(DocumentTab.FilePath)) QueueSessionSave();
-        if (sender is DocumentTab { FilePath: { } path, LinkedImageFiles.Count: > 0 } tab
-            && e.PropertyName is nameof(DocumentTab.FilePath) or nameof(DocumentTab.LinkedImageFiles))
+        if (sender is DocumentTab { FilePath: { } path } tab
+            && (e.PropertyName == nameof(DocumentTab.LinkedImageFiles)
+                || e.PropertyName == nameof(DocumentTab.FilePath) && tab.LinkedImageFiles.Count > 0))
         {
             if (!_linkedImages.Save(path, tab.LinkedImageFiles))
                 StatusMessage = "The image link works now, but its selected-file permission could not be saved: " + _linkedImages.LastSaveError;
@@ -55,8 +149,7 @@ public sealed partial class ShellViewModel
 
     public DocumentCommandContext GetCommandContext(bool canUndo = false, bool canRedo = false) =>
         new(ActiveTab?.Session, HasWorkspace, Tabs.Count, canUndo, canRedo, IsBusy,
-            Tabs.Any(t => DocumentCommandPolicy.CanExecute(CommandIds.Save, new(t.Session))), Workspace is not null, Workspace is { IsNamedWorkspace: false },
-            ActiveTab is { IsRecovered: true, IsExternalDraft: false, RecoveredFromPath: not null });
+            Tabs.Any(t => DocumentCommandPolicy.CanExecute(CommandIds.Save, new(t.Session))), Workspace is not null,             Workspace is { IsNamedWorkspace: false });
 
     public bool RemoveRecent(RecentKind kind, string path) => Recent.Remove(kind, path);
 
@@ -71,8 +164,11 @@ public sealed partial class ShellViewModel
             : "Unpinned recent history and the Reopen Closed Tab list cleared. Pinned references, documents and workspaces are unchanged.", StatusSeverity.Info);
     }
 
-    /// <summary>Resets only selected application metadata. Open buffers and recovery copies are never removed.</summary>
-    public bool ResetApplication(ResetOptions options)
+    /// <summary>Resets selected metadata without blocking the owner while preferences are persisted. Open buffers and recovery copies are never removed.</summary>
+    public Task<bool> ResetApplicationAsync(ResetOptions options) =>
+        ResetApplicationCoreAsync(options, CommitSettingsAsync);
+
+    private async Task<bool> ResetApplicationCoreAsync(ResetOptions options, Func<Action, Action, Task<bool>> commitPreferences)
     {
         var completed = new List<string>();
         bool Fail(string message)
@@ -153,18 +249,39 @@ public sealed partial class ShellViewModel
         if (options.Preferences)
         {
             var properties = typeof(AppSettings).GetProperties().Where(p => p.CanWrite).ToArray();
-            var previousValues = properties.ToDictionary(p => p, p => p.GetValue(Settings));
-            var previousBindings = new Dictionary<string, string>(Registry.Overrides);
-            var defaults = new AppSettings();
-            foreach (var property in properties)
-                property.SetValue(Settings, property.GetValue(defaults));
-            Registry.ResetAll();
-            if (!SaveSettings())
+            Dictionary<System.Reflection.PropertyInfo, object?>? previousValues = null;
+            Dictionary<System.Reflection.PropertyInfo, string>? appliedValues = null;
+            Dictionary<string, string>? previousBindings = null;
+            IReadOnlyCollection<string>? previousExplicit = null;
+            Dictionary<string, string>? appliedBindings = null;
+            IReadOnlyCollection<string>? appliedExplicit = null;
+            void ApplyDefaults()
             {
-                foreach (var (property, value) in previousValues) property.SetValue(Settings, value);
-                Registry.LoadOverrides(previousBindings);
-                return Fail("Could not persist default preferences. Previous preferences remain active.");
+                previousValues = properties.ToDictionary(p => p, p => p.GetValue(Settings));
+                previousBindings = new Dictionary<string, string>(Registry.Overrides);
+                previousExplicit = Registry.ExplicitOverrideIds;
+                var defaults = new AppSettings();
+                foreach (var property in properties) property.SetValue(Settings, property.GetValue(defaults));
+                Registry.ResetAll();
+                appliedValues = properties.ToDictionary(property => property,
+                    property => System.Text.Json.JsonSerializer.Serialize(property.GetValue(Settings), property.PropertyType));
+                appliedBindings = Registry.Overrides.ToDictionary();
+                appliedExplicit = Registry.ExplicitOverrideIds;
             }
+            void RestorePrevious()
+            {
+                if (previousValues is null || appliedValues is null || previousBindings is null || previousExplicit is null
+                    || appliedBindings is null || appliedExplicit is null) return;
+                foreach (var (property, value) in previousValues)
+                    if (System.Text.Json.JsonSerializer.Serialize(property.GetValue(Settings), property.PropertyType) == appliedValues[property])
+                        property.SetValue(Settings, value);
+                if (Registry.Overrides.Count == appliedBindings.Count
+                    && Registry.Overrides.All(pair => appliedBindings.TryGetValue(pair.Key, out var value) && value == pair.Value)
+                    && Registry.ExplicitOverrideIds.ToHashSet(StringComparer.Ordinal).SetEquals(appliedExplicit))
+                    Registry.LoadOverrides(previousBindings, previousExplicit);
+            }
+            if (!await commitPreferences(ApplyDefaults, RestorePrevious).ConfigureAwait(true))
+                return Fail("Could not persist default preferences. Previous preferences remain active.");
             completed.Add("preferences and keyboard shortcuts");
         }
         if (options.RecentHistory)
@@ -277,25 +394,25 @@ public sealed partial class ShellViewModel
     }
 
     /// <summary>Plans the link edits a rename or move would need, using unsaved text from open documents.</summary>
-    private async Task<RepairPlan?> PlanRepairsAsync(string oldPath, string newPath)
+    private async Task<RepairPlan?> PlanRepairsAsync(string oldPath, string newPath, CancellationToken cancellationToken = default)
     {
         var planningWorkspaces = OpenWorkspaces.Where(w => w.IsInside(oldPath)).OrderBy(w => w.Root.Length)
             .Select(workspace => (workspace.Graph, workspace.Profile)).ToArray();
         if (planningWorkspaces.Length == 0) return null;
         var provider = new OverlayTextProvider(new DiskDocumentTextProvider());
-        foreach (var open in Tabs.Where(t => t.FilePath is not null)) provider.Set(open.FilePath!, open.CurrentText);
+        foreach (var open in Tabs.Where(t => !t.IsContentPending && t.FilePath is not null)) provider.Set(open.FilePath!, open.CurrentText);
         var beforePlanning = BeforeRenamePlanning;
         return await Task.Run(async () =>
         {
-            if (beforePlanning is not null) await beforePlanning().ConfigureAwait(false);
+            if (beforePlanning is not null) await beforePlanning().WaitAsync(cancellationToken).ConfigureAwait(false);
             var plans = new List<RepairPlan>();
             foreach (var planningWorkspace in planningWorkspaces)
                 plans.Add(await new LinkRepairPlanner(planningWorkspace.Graph, provider, planningWorkspace.Profile)
-                    .PlanRenameAsync(oldPath, newPath).ConfigureAwait(false));
+                    .PlanRenameAsync(oldPath, newPath, cancellationToken).ConfigureAwait(false));
             // Broad and nested graphs can overlap; retain one coherent edit set per file.
             return new RepairPlan(plans.SelectMany(p => p.Files).GroupBy(f => f.Path, WorkspacePaths.Comparer)
                 .Select(g => g.First()).ToList(), plans.SelectMany(p => p.Warnings).Distinct(StringComparer.Ordinal).ToList());
-        }).ConfigureAwait(true);
+        }, cancellationToken).ConfigureAwait(true);
     }
 
     /// <summary>Applies a reviewed rename plan. Open documents receive undoable edits and require an explicit save.</summary>
@@ -314,6 +431,7 @@ public sealed partial class ShellViewModel
                 var openCopies = Tabs.Where(t => t.FilePath is { } path && SamePath(path, repair.Path)).ToArray();
                 if (openCopies.Length > 0)
                 {
+                    if (openCopies.Any(open => open.IsContentPending)) { results.Add(new(repair, RepairStatus.Failed, "Load the restored document before applying reviewed edits; no files were changed.")); continue; }
                     if (openCopies.Any(open => open.IsReadOnly)) { results.Add(new(repair, RepairStatus.Failed, openCopies.Length == 1 ? "The open document is read-only." : "An open copy of this document is read-only.")); continue; }
                     if (openCopies.Any(open => open.CurrentText != repair.OriginalText)) { results.Add(new(repair, RepairStatus.Conflict, openCopies.Length == 1 ? "The open document changed after review; no edits were applied." : "An open copy changed or differs from the review; no edits were applied.")); continue; }
                     foreach (var open in openCopies) open.ApplyEdits(repair.Edits);

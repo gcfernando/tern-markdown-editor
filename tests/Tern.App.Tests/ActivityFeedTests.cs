@@ -155,7 +155,7 @@ public sealed class ActivityFeedTests
     public void Failure_history_is_bounded_without_evicting_active_work_or_clearing_recent_failures()
     {
         var feed = new ActivityFeed(); using var active = feed.Begin("Long scan");
-        for (var i = 0; i < 150; i++) feed.Begin("Import", i.ToString()).Fail("Known failure " + i);
+        for (var i = 0; i < 150; i++) feed.Begin("Import", i.ToString(System.Globalization.CultureInfo.InvariantCulture)).Fail("Known failure " + i);
         Assert.Equal(100, feed.Items.Count(i => i.State == ActivityState.Failed));
         Assert.Contains(feed.Items, i => i.Id == active.Id && i.State == ActivityState.Active);
         for (var i = 0; i < 100; i++) feed.Begin("Save").Dispose();

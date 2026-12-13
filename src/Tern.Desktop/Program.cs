@@ -34,7 +34,7 @@ internal static class Program
         {
             var message = "Tern could not start or forward the requested files to its running instance. No second editor was started. "
                 + "Switch to the existing window, or close it and try again.\n\n" + ex.Message;
-            if (OperatingSystem.IsWindows()) MessageBoxW(0, message, "Tern could not open", 0x10);
+            if (OperatingSystem.IsWindows()) _ = MessageBoxW(0, message, "Tern could not open", 0x10);
             else Console.Error.WriteLine(message);
             Environment.ExitCode = 1;
         }

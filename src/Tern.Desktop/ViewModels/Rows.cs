@@ -1,5 +1,6 @@
 using Avalonia;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Tern.Workspaces;
 
@@ -13,17 +14,58 @@ public sealed record OutlineRow(string Text, Thickness Indent, int Line, string 
 
 public sealed record LinkRowView(string Text, string Destination, int Line, bool IsBroken, bool IsExternal)
 {
-    public string Status => IsBroken ? "Broken" : IsExternal ? "External" : "Internal";
+    public string Status => IsCheckUnavailable ? "Unavailable" : IsChecking ? "Checking" : IsBroken ? "Broken" : IsExternal ? "External" : "Internal";
+    public bool IsChecking { get; init; }
+    public bool IsCheckUnavailable { get; init; }
+    public Tern.Markdown.LinkInfo? Source { get; init; }
+    public long AnalysisRevision { get; init; } = -1;
 }
 
 /// <summary>One line in the sidebar list panels (recent files, search hits, backlinks, tasks...).</summary>
-public sealed record SideRow(string Title, string Detail, string? Path, int Line, string Glyph = "", bool IsMissing = false, bool CanRemoveReference = false, bool IsOnline = false)
+public sealed record SideRow(string Title, string Detail, string? Path, int Line, string Glyph = "", bool IsMissing = false, bool CanRemoveReference = false, bool IsOnline = false) : INotifyPropertyChanged
 {
+    private string _title = Title;
+    private string _detail = Detail;
+    private bool _missing = IsMissing;
+
+    private SideRow(SideRow original)
+    {
+        _title = original._title;
+        _detail = original._detail;
+        _missing = original._missing;
+        Path = original.Path;
+        Line = original.Line;
+        Glyph = original.Glyph;
+        CanRemoveReference = original.CanRemoveReference;
+        IsOnline = original.IsOnline;
+        IsWorkspace = original.IsWorkspace;
+        IsRecentEntry = original.IsRecentEntry;
+        OpenTab = original.OpenTab;
+        Task = original.Task;
+        SearchQuery = original.SearchQuery;
+        IsGroup = original.IsGroup;
+        ReferenceHint = original.ReferenceHint;
+    }
+
+    public string Title { get => ReferenceHint?.Title(_title, IsWorkspace) ?? _title; init => _title = value; }
+    public string Detail { get => ReferenceHint?.Detail(_detail, Path) ?? _detail; init => _detail = value; }
+    public bool IsMissing { get => ReferenceHint is null ? _missing : ReferenceHint.Result?.Availability == RecentReferenceAvailability.Missing; init => _missing = value; }
+    internal string BaseTitle => _title;
+    internal string BaseDetail => _detail;
+    internal RecentReferenceHint? ReferenceHint { get; init; }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    internal void NotifyReferenceHintChanged()
+    {
+        foreach (var name in new[] { nameof(Title), nameof(Detail), nameof(IsMissing), nameof(HasDetail), nameof(CanRename), nameof(CanReviewGit) })
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
     public bool IsWorkspace { get; init; }
     public bool IsRecentEntry { get; init; }
     public bool IsDocument => !IsWorkspace && !IsGroup && SearchQuery is null;
     public string OpenLabel => IsWorkspace ? "Open Workspace" : "Open";
-    public string RemoveLabel => IsRecentEntry || IsWorkspace ? "Forget recent entry" : "Close and forget file reference";
+    public string RemoveLabel => IsRecentEntry || IsWorkspace ? "Forget recent entry" : "Close and forget";
     public string RemoveHint => IsWorkspace ? "Remove this workspace from Recent; keep its files and any open workspace."
         : "Close document and remove Library reference; saved files stay on disk. In Recent, only forget the reference.";
     public string RemoveAccessibleName => "File reference actions";
@@ -37,18 +79,55 @@ public sealed record SideRow(string Title, string Detail, string? Path, int Line
     public bool IsGroup { get; init; }
     public bool HasIcon => !IsTask && !IsGroup;
     public bool HasDetail => !string.IsNullOrEmpty(Detail);
-    public bool CanRename => IsDocument && CanRemoveReference && !IsOnline && !IsMissing;
+    public bool CanRename => IsDocument && CanRemoveReference && !IsOnline && !IsMissing && (ReferenceHint?.CanOperate ?? true);
+    public bool CanReviewGit => IsDocument && Path is not null && !IsOnline && !IsMissing && (ReferenceHint?.CanOperate ?? true);
+
+    public bool Equals(SideRow? other) => ReferenceEquals(this, other) || other is not null
+        && _title == other._title && _detail == other._detail && _missing == other._missing
+        && Path == other.Path && Line == other.Line && Glyph == other.Glyph
+        && CanRemoveReference == other.CanRemoveReference && IsOnline == other.IsOnline
+        && IsWorkspace == other.IsWorkspace && IsRecentEntry == other.IsRecentEntry
+        && Equals(OpenTab, other.OpenTab) && Equals(Task, other.Task) && SearchQuery == other.SearchQuery
+        && IsGroup == other.IsGroup && ReferenceEquals(ReferenceHint, other.ReferenceHint);
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(_title); hash.Add(_detail); hash.Add(_missing); hash.Add(Path); hash.Add(Line); hash.Add(Glyph);
+        hash.Add(CanRemoveReference); hash.Add(IsOnline); hash.Add(IsWorkspace); hash.Add(IsRecentEntry);
+        hash.Add(OpenTab); hash.Add(Task); hash.Add(SearchQuery); hash.Add(IsGroup); hash.Add(ReferenceHint);
+        return hash.ToHashCode();
+    }
 }
 
 /// <summary>A node of the sidebar tree, with a dirty marker that follows the open tab for that file.</summary>
 public sealed partial class TreeRow : ObservableObject
 {
+    public const string GitUnavailable = "Git status unavailable";
+    public const string GitUntracked = "Untracked in Git";
+    public const string GitAdded = "Added to Git";
+    public const string GitDeleted = "Deleted from Git";
+    public const string GitModified = "Changed since last commit";
     private readonly ObservableCollection<TreeRow> _children;
     private readonly ObservableCollection<TreeRow> _presentedChildren;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasGitChange))]
+    [NotifyPropertyChangedFor(nameof(IsGitStatusUnavailable))]
+    [NotifyPropertyChangedFor(nameof(IsGitAdded))]
+    [NotifyPropertyChangedFor(nameof(IsGitDeleted))]
     private string _gitState = "";
-    public bool HasGitChange => GitState.Length > 0;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(GitMenuEnabled))]
+    [NotifyPropertyChangedFor(nameof(GitMenuTip))]
+    private bool _isInGitRepository = true;
+    public bool GitMenuEnabled => !IsOnlineOnly && IsInGitRepository;
+    public string GitMenuTip => IsInGitRepository
+        ? "Read-only: look at earlier versions of this file. Nothing is changed."
+        : "This file is not in a Git repository";
+    public bool HasGitChange => GitState.Length > 0 && !IsGitStatusUnavailable;
+    public bool IsGitStatusUnavailable => GitState == GitUnavailable;
+    public bool IsGitAdded => GitState is GitUntracked or GitAdded;
+    public bool IsGitDeleted => GitState == GitDeleted;
 
     [ObservableProperty]
     private bool _isDirty;
@@ -145,7 +224,7 @@ public sealed partial class TreeRow : ObservableObject
             IsOnlineOnly = node.IsOnlineOnly,
             IsWorkspace = workspaceRoot || !rootSection && node.IsWorkspaceRoot || namedRoots?.Contains(node.FullPath) == true,
             IsSection = rootSection || node.IsWorkspaceRoot || namedRoots?.Contains(node.FullPath) == true,
-            SectionCount = $"{node.FileCount:N0} document(s) · {node.Children.Count(child => child.IsDirectory):N0} folder(s)",
+            SectionCount = node.IsDirectory ? $"{node.FileCount:N0} document(s) · {node.Children.Count(child => child.IsDirectory):N0} folder(s)" : string.Empty,
             SectionNotice = node.IsDirectory && node.Children.Count == 0 ? "Empty — use Create File or Create Folder from this section's menu." : string.Empty,
         };
 
@@ -168,7 +247,7 @@ public sealed partial class TreeRow : ObservableObject
         Synchronize(current._presentedChildren, children.Take(current._presentedChildren.Count).ToArray());
         current.OnPropertyChanged(nameof(IsLoadingChildren));
         current.OnPropertyChanged(nameof(ChildrenLoadingText));
-        var count = $"{node.FileCount:N0} document(s) · {node.Children.Count(child => child.IsDirectory):N0} folder(s)";
+        var count = node.IsDirectory ? $"{node.FileCount:N0} document(s) · {node.Children.Count(child => child.IsDirectory):N0} folder(s)" : string.Empty;
         if (current.SectionCount != count)
         {
             current.SectionCount = count;

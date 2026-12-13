@@ -1,5 +1,6 @@
 using System.Net;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Avalonia.Headless.XUnit;
 using Avalonia.LogicalTree;
 using Tern.Desktop.Views;
@@ -8,6 +9,7 @@ namespace Tern.Desktop.Tests;
 
 public sealed partial class AIWritingWorkflowTests
 {
+
     private const string OneSourceAnswer = """{"answer":"- We launch on 14 April [1].","sources":[{"id":1,"reason":"Launch date"}]}""";
 
     private static async Task<(DesktopFixture Fixture, KnowledgeAssistantPanel Panel, List<string> Sent, string Extra)> OpenSelection(string answer = OneSourceAnswer)
@@ -111,6 +113,7 @@ public sealed partial class AIWritingWorkflowTests
             Assert.Equal("Launch report", Find<TextBox>(panel, "Report title").Text);
             Assert.False(string.IsNullOrWhiteSpace(Find<TextBox>(panel, "Report headline").Text));
             Assert.Equal("Review the documented launch date.", Find<TextBox>(panel, "Report recommendation").Text);
+            ExpandReportDetails(panel);
             var findings = Find<TextBox>(panel, "Report key findings");
             Assert.Contains("14 April", findings.Text);
             Assert.False(findings.IsReadOnly);
@@ -138,7 +141,7 @@ public sealed partial class AIWritingWorkflowTests
                 return Reply(System.Text.Json.JsonSerializer.Serialize(new
                 {
                     title = "Launch party", hasDecision = false, headline = "What the party note records", recommendation = "Review the documented launch-party plan.",
-                    findings = new[] { new { title = "Launch party", kind = "Fact", detail = "The launch-party note records cake for the launch.", evidenceIds = new[] { 1 } } },
+                    findings = new[] { new { title = "Launch party", kind = "Fact", detail = "The launch-party note records cake for the launch.", evidenceIds = EvidenceIds } },
                     evidence = new[] { new { id = 1, sourceId = int.Parse(party.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), fact = "Cake is planned for the launch.", quote = "Cake for the launch." } },
                 }));
             }
@@ -168,6 +171,162 @@ public sealed partial class AIWritingWorkflowTests
     }
 
     [AvaloniaFact]
+    public async Task Per_question_permission_enables_ai_selection_but_only_reviewed_notes_are_sent()
+    {
+        var sent = new List<string>();
+        using var f = Fixture(async (request, token) =>
+        {
+            var body = await request.Content!.ReadAsStringAsync(token);
+            var text = SentText(body);
+            lock (sent) sent.Add(text);
+            if (HasPurpose(text, Tern.App.AIPurpose.SearchMeaning))
+                return Reply("""{"terms":["launch"],"questions":[]}""");
+            if (HasPurpose(text, Tern.App.AIPurpose.NoteSelection))
+            {
+                var id = System.Text.RegularExpressions.Regex.Match(body, @"id.{0,8}:(\d+).{0,20}file.{0,10}:.{0,8}roadmap").Groups[1].Value;
+                Assert.NotEmpty(id);
+                return Reply("{\"notes\":[{\"id\":" + id + ",\"why\":\"It holds the plan\"}],\"alsoRead\":[]}");
+            }
+            if (HasPurpose(text, Tern.App.AIPurpose.ReportCheck)) return Reply("""{"unsupported":[]}""");
+            if (HasPurpose(text, Tern.App.AIPurpose.Report))
+            {
+                var party = System.Text.RegularExpressions.Regex.Match(text, @"\[Note (\d+): launch-party\]\r?\n");
+                Assert.True(party.Success);
+                return Reply(System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    title = "Launch party", hasDecision = false, headline = "What the party note records", recommendation = "Review the launch-party plan.",
+                    findings = new[] { new { title = "Launch party", kind = "Fact", detail = "The launch-party note records cake.", evidenceIds = EvidenceIds } },
+                    evidence = new[] { new { id = 1, sourceId = int.Parse(party.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), fact = "Cake is planned.", quote = "Cake for the launch." } },
+                }));
+            }
+            throw new InvalidOperationException("Unexpected AI request in the consent test.");
+        }, seeSearchHelp: true);
+        var path = await f.WriteAsync("consent/roadmap.md", "# Roadmap\n\nThe launch moves to June. PRIVATE_ROADMAP_CANARY");
+        await f.WriteAsync("consent/launch-party.md", "# Launch party\n\nCake for the launch. PRIVATE_PARTY_CANARY");
+        Assert.True(await f.Shell.PromoteFolderAsync(Path.GetDirectoryName(path)!));
+        f.Window.ShowKnowledgeAssistant();
+        var panel = Assert.Single(KnowledgePanels(f.Window));
+        var question = Find<TextBox>(panel, "Your question");
+        await Until(() => question.IsEnabled);
+        question.Text = "When is the launch?";
+        var permission = Find<CheckBox>(panel, "Allow online AI for this question");
+        Assert.True(permission.IsEffectivelyVisible && permission.IsEnabled);
+        Assert.False(permission.IsChecked == true);
+        var disclosure = Find<TextBlock>(panel, "Explore AI sharing").Text!;
+        Assert.Contains("example.test", disclosure, StringComparison.Ordinal);
+        Assert.Contains("note names, titles and headings", disclosure, StringComparison.Ordinal);
+        Assert.Contains("No note text", disclosure, StringComparison.Ordinal);
+        Assert.DoesNotContain(panel.GetLogicalDescendants().OfType<Button>(), button => Equals(button.Content, "Yes, use online AI"));
+
+        Click(Find<Button>(panel, "Find my notes"));
+        await Until(() => Find<Button>(panel, "Get my answer").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+        Assert.Empty(sent);
+        Assert.False(Find<Button>(panel, "Get my answer").IsEnabled);
+        Assert.Contains("Back", Find<TextBlock>(panel, "Help for choosing notes").Text, StringComparison.Ordinal);
+        Assert.True(permission.IsEffectivelyVisible && permission.IsEnabled);
+        permission.IsChecked = true;
+        Assert.False(f.Shell.Settings.KnowledgeAllowRemote);
+        Assert.True(Find<Button>(panel, "Get my answer").IsEnabled);
+        Assert.Empty(sent);
+        Click(Find<Button>(panel, "Back"));
+        Click(Find<Button>(panel, "Find my notes"));
+        await Until(() => Find<Button>(panel, "Get my answer").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+        Assert.Contains(sent, text => HasPurpose(text, Tern.App.AIPurpose.SearchMeaning));
+        Assert.Contains(sent, text => HasPurpose(text, Tern.App.AIPurpose.NoteSelection));
+        Assert.DoesNotContain(sent, text => text.Contains("PRIVATE_ROADMAP_CANARY", StringComparison.Ordinal)
+            || text.Contains("PRIVATE_PARTY_CANARY", StringComparison.Ordinal));
+        Assert.True(Find<CheckBox>(panel, "Include note: roadmap.md").IsChecked);
+        Assert.False(Find<CheckBox>(panel, "Include note: launch-party.md").IsChecked);
+        Find<CheckBox>(panel, "Include note: roadmap.md").IsChecked = false;
+        Find<CheckBox>(panel, "Include note: launch-party.md").IsChecked = true;
+        await GetAnswer(panel);
+        Assert.Contains(sent, text => text.Contains("PRIVATE_PARTY_CANARY", StringComparison.Ordinal));
+        Assert.DoesNotContain(sent, text => text.Contains("PRIVATE_ROADMAP_CANARY", StringComparison.Ordinal));
+    }
+
+    [AvaloniaTheory]
+    [InlineData("question")]
+    [InlineData("workspace")]
+    [InlineData("connection")]
+    [InlineData("reload")]
+    [InlineData("offline")]
+    [InlineData("untick")]
+    public async Task Revoking_per_question_permission_cancels_the_inflight_search(string change)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = new List<string>();
+        using var f = Fixture(async (request, token) =>
+        {
+            var text = SentText(await request.Content!.ReadAsStringAsync(token));
+            lock (sent) sent.Add(text);
+            Assert.True(HasPurpose(text, Tern.App.AIPurpose.SearchMeaning));
+            started.TrySetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+            catch (OperationCanceledException) { cancelled.TrySetResult(); throw; }
+            throw new InvalidOperationException("The pending request must be cancelled.");
+        }, seeSearchHelp: true);
+        var first = Path.GetDirectoryName(await f.WriteAsync("consent-a/launch.md", "# Launch\n\nThe launch is in April. PRIVATE_NOTE_CANARY"))!;
+        var second = Path.GetDirectoryName(await f.WriteAsync("consent-b/launch.md", "# Launch\n\nAnother launch."))!;
+        Assert.True(await f.Shell.PromoteFolderAsync(first));
+        Assert.True(await f.Shell.PromoteFolderAsync(second));
+        var firstRoot = f.Shell.OpenWorkspaces.Single(root => root.Root == first);
+        var secondRoot = f.Shell.OpenWorkspaces.Single(root => root.Root == second);
+        Assert.True(f.Shell.SelectWorkspace(firstRoot));
+        f.Window.ShowKnowledgeAssistant();
+        var panel = Assert.Single(KnowledgePanels(f.Window));
+        var question = Find<TextBox>(panel, "Your question");
+        var scope = Find<ComboBox>(panel, "Search in");
+        await Until(() => question.IsEnabled && ReferenceEquals(scope.SelectedItem, firstRoot));
+        question.Text = "When is the launch?";
+        var permission = Find<CheckBox>(panel, "Allow online AI for this question");
+        permission.IsChecked = true;
+        Click(Find<Button>(panel, "Find my notes"));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        switch (change)
+        {
+            case "question": question.Text = "When is the other launch?"; break;
+            case "workspace": scope.SelectedItem = secondRoot; break;
+            case "connection": f.Window.AIWorkspace.Select(SecondId); break;
+            case "reload": f.Window.AIWorkspace.Reload(); break;
+            case "offline": f.Shell.Settings.OfflineMode = true; panel.RefreshSettings(); break;
+            case "untick": permission.IsChecked = false; break;
+            default: throw new ArgumentOutOfRangeException(nameof(change));
+        }
+        Assert.False(permission.IsChecked == true);
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await Until(() => !Find<Button>(panel, "Cancel").IsEnabled);
+        Assert.Single(sent);
+        Assert.DoesNotContain("PRIVATE_NOTE_CANARY", sent[0], StringComparison.Ordinal);
+        Assert.False(f.Shell.Settings.KnowledgeAllowRemote);
+    }
+
+    [AvaloniaFact]
+    public async Task Per_question_permission_is_not_restored_with_an_unfinished_task()
+    {
+        var calls = 0;
+        using var f = Fixture((_, _) => { calls++; return Task.FromResult(Reply("Never sent")); });
+        var path = await f.WriteAsync("consent-resume/launch.md", "# Launch\n\nA launch note.");
+        Assert.True(await f.Shell.PromoteFolderAsync(Path.GetDirectoryName(path)!));
+        f.Window.ShowKnowledgeAssistant();
+        var window = Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>());
+        var question = Find<TextBox>(window.Assistant, "Your question");
+        await Until(() => question.IsEnabled);
+        question.Text = "When is the launch?";
+        Find<CheckBox>(window.Assistant, "Allow online AI for this question").IsChecked = true;
+        Assert.True(await window.Assistant.FlushPendingAsync());
+        window.Close();
+        await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
+        f.Window.ShowKnowledgeAssistant();
+        var restored = Assert.Single(KnowledgePanels(f.Window));
+        await Until(() => Find<TextBox>(restored, "Your question").Text == "When is the launch?");
+        Assert.False(Find<CheckBox>(restored, "Allow online AI for this question").IsChecked == true);
+        Assert.False(f.Shell.Settings.KnowledgeAllowRemote);
+        Assert.Equal(0, calls);
+    }
+
+    [AvaloniaFact]
     public async Task Ai_warns_about_an_unsupported_edit_before_the_report_is_saved()
     {
         var (f, panel, sent, _) = await OpenSelection();
@@ -177,6 +336,7 @@ public sealed partial class AIWritingWorkflowTests
             panel.PickPdfPath = _ => Task.FromResult<string?>(pdfPath);
             await GetAnswer(panel);
             await PrepareReport(panel, "Save as PDF");
+            ExpandReportDetails(panel);
             Find<TextBox>(panel, "Report key findings").Text = "Sales doubled";
             Find<CheckBox>(panel, "Report reviewed").IsChecked = true;
             Assert.Equal("Check report", Find<Button>(panel, "Finish report").Content);
@@ -213,7 +373,9 @@ public sealed partial class AIWritingWorkflowTests
         Pump(f.Window);
         Find<TextBox>(panel, "Your question").Text = "where is the invoice total";
         Click(Find<Button>(panel, "Find my notes"));
-        await Until(() => Find<TextBlock>(panel, "Why we could not find it").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+        await Until(() => !Find<Button>(panel, "Cancel").IsEnabled &&
+            panel.GetVisualDescendants().OfType<TextBlock>().Any(label => label.IsEffectivelyVisible &&
+                Avalonia.Automation.AutomationProperties.GetName(label) == "Why we could not find it"));
         Assert.Contains("AI could not help", Find<TextBlock>(panel, "Why we could not find it").Text);
     }
 }

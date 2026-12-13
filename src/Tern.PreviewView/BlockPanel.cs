@@ -5,11 +5,11 @@ using Tern.Rendering.Preview;
 namespace Tern.PreviewView;
 
 /// <summary>One top-level block of the document: its node, its (lazily created) control and its last known height.</summary>
-internal sealed class BlockSlot(BlockNode node, ulong hash, double estimatedHeight)
+internal sealed class BlockSlot(BlockNode node, PreviewFingerprint hash, double estimatedHeight)
 {
     public BlockNode Node { get; set; } = node;
 
-    public ulong Hash { get; } = hash;
+    public PreviewFingerprint Hash { get; } = hash;
 
     public BlockHost? Host { get; set; }
 
@@ -34,7 +34,7 @@ internal sealed class BlockHost : Border
 internal sealed class BlockPanel : Panel
 {
     private readonly List<BlockSlot> _slots = [];
-    private double[] _tops = [0];
+    private double[] _heightTree = [0];
     private Func<BlockSlot, BlockHost>? _factory;
     private double _viewportTop;
     private double _viewportHeight = 900;
@@ -48,6 +48,9 @@ internal sealed class BlockPanel : Panel
     public IReadOnlyList<BlockSlot> Slots => _slots;
 
     public int RealizedCount => Math.Max(0, _realizedLast - _realizedFirst + 1);
+    internal int HeightIndexRebuilds { get; private set; }
+    internal int LastMeasureSlotVisits { get; private set; }
+    internal int LastMeasureHeightUpdates { get; private set; }
 
     public void SetFactory(Func<BlockSlot, BlockHost> factory) => _factory = factory;
 
@@ -59,7 +62,7 @@ internal sealed class BlockPanel : Panel
         _realizedFirst = -1;
         _realizedLast = -2;
         _pendingPrune = true;
-        RecomputeTops();
+        RebuildHeightIndex();
         InvalidateMeasure();
     }
 
@@ -71,7 +74,17 @@ internal sealed class BlockPanel : Panel
     }
 
 
-    public double TopOf(int index) => _tops[Math.Clamp(index, 0, _slots.Count)];
+    public double TopOf(int index)
+    {
+        // Match the lookup's left-to-right summation so fractional boundaries stay stable.
+        Span<double> segments = stackalloc double[32];
+        var count = 0;
+        for (var position = Math.Clamp(index, 0, _slots.Count); position > 0; position -= position & -position)
+            segments[count++] = _heightTree[position];
+        var sum = 0d;
+        while (count > 0) sum += segments[--count];
+        return sum;
+    }
 
     public double HeightOf(int index) => index < 0 || index >= _slots.Count ? 0 : _slots[index].Height;
 
@@ -83,22 +96,21 @@ internal sealed class BlockPanel : Panel
             return -1;
         }
 
-        var low = 0;
-        var high = _slots.Count - 1;
-        while (low < high)
+        var position = 0;
+        var sum = 0d;
+        var step = 1;
+        while (step <= _slots.Count / 2) step <<= 1;
+        for (; step > 0; step >>= 1)
         {
-            var mid = (low + high + 1) / 2;
-            if (_tops[mid] <= y)
+            var next = position + step;
+            if (next <= _slots.Count && sum + _heightTree[next] <= y)
             {
-                low = mid;
-            }
-            else
-            {
-                high = mid - 1;
+                position = next;
+                sum += _heightTree[next];
             }
         }
 
-        return low;
+        return Math.Min(position, _slots.Count - 1);
     }
 
     public BlockSlot? RealizedSlotAt(int index) => index >= _realizedFirst && index <= _realizedLast ? _slots[index] : null;
@@ -107,6 +119,8 @@ internal sealed class BlockPanel : Panel
     {
         var width = double.IsFinite(availableSize.Width) ? availableSize.Width : 800;
         var heightsChanged = false;
+        LastMeasureSlotVisits = 0;
+        LastMeasureHeightUpdates = 0;
 
         if (_slots.Count > 0 && _factory is not null)
         {
@@ -114,20 +128,27 @@ internal sealed class BlockPanel : Panel
             var windowTop = Math.Max(0, _viewportTop - buffer);
             var windowBottom = _viewportTop + _viewportHeight + buffer;
             var first = IndexAtOffset(windowTop);
-            var y = _tops[first];
+            var y = TopOf(first);
             var last = first - 1;
 
             for (var i = first; i < _slots.Count && y < windowBottom; i++)
             {
+                LastMeasureSlotVisits++;
                 var slot = _slots[i];
                 slot.Host ??= CreateHost(slot);
                 slot.Host.Measure(new Size(width, double.PositiveInfinity));
                 var height = slot.Host.DesiredSize.Height;
-                if (Math.Abs(height - slot.Height) > 0.5)
+                var difference = height - slot.Height;
+                if (Math.Abs(difference) > 0.5)
                 {
                     heightsChanged = true;
                 }
 
+                if (difference != 0)
+                {
+                    UpdateHeight(i, difference);
+                    LastMeasureHeightUpdates++;
+                }
                 slot.Height = height;
                 slot.Measured = true;
                 y += height;
@@ -138,6 +159,7 @@ internal sealed class BlockPanel : Panel
             if (_pendingPrune)
             {
                 _pendingPrune = false;
+                LastMeasureSlotVisits += _slots.Count;
                 for (var i = 0; i < _slots.Count; i++)
                 {
                     if (i < first || i > last)
@@ -148,21 +170,23 @@ internal sealed class BlockPanel : Panel
             }
         }
 
-        RecomputeTops();
         if (heightsChanged)
         {
             HeightsChanged?.Invoke(this, EventArgs.Empty);
         }
 
-        return new Size(width, _tops[^1]);
+        return new Size(width, TopOf(_slots.Count));
     }
 
     protected override Size ArrangeOverride(Size finalSize)
     {
+        var y = TopOf(_realizedFirst);
         for (var i = _realizedFirst; i <= _realizedLast; i++)
         {
-            var host = _slots[i].Host;
-            host?.Arrange(new Rect(0, _tops[i], finalSize.Width, host.DesiredSize.Height));
+            var slot = _slots[i];
+            var host = slot.Host;
+            host?.Arrange(new Rect(0, y, finalSize.Width, host.DesiredSize.Height));
+            y += slot.Height;
         }
 
         return finalSize;
@@ -222,20 +246,21 @@ internal sealed class BlockPanel : Panel
         _realizedLast = last;
     }
 
-    private void RecomputeTops()
+    private void RebuildHeightIndex()
     {
-        if (_tops.Length != _slots.Count + 1)
+        _heightTree = new double[_slots.Count + 1];
+        for (var index = 1; index < _heightTree.Length; index++)
         {
-            _tops = new double[_slots.Count + 1];
+            _heightTree[index] += _slots[index - 1].Height;
+            var parent = index + (index & -index);
+            if (parent < _heightTree.Length) _heightTree[parent] += _heightTree[index];
         }
+        HeightIndexRebuilds++;
+    }
 
-        double y = 0;
-        for (var i = 0; i < _slots.Count; i++)
-        {
-            _tops[i] = y;
-            y += _slots[i].Height;
-        }
-
-        _tops[_slots.Count] = y;
+    private void UpdateHeight(int index, double difference)
+    {
+        for (var position = index + 1; position < _heightTree.Length; position += position & -position)
+            _heightTree[position] += difference;
     }
 }

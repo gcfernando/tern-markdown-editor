@@ -1,5 +1,8 @@
+using System.Runtime.CompilerServices;
 using Tern.App.Shell;
+using Tern.Domain.Documents;
 using Tern.Domain.Text;
+using Tern.Search;
 using Tern.Workspaces;
 
 namespace Tern.App.Tests;
@@ -90,5 +93,239 @@ public sealed class PerformanceRegressionTests
         await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("Unsaved draft", workspace.Graph.GetDocument(path)!.Title);
         Assert.Single(workspace.Search("Unsaved").Hits);
+    }
+
+    [Fact]
+    public async Task Browsed_folder_discard_restores_disk_text_in_graph_and_text_provider()
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("note.md", "# Disk\noriginal");
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+        var folder = Assert.Single(f.Shell.OpenWorkspaces);
+        Assert.False(folder.HasContentIndex);
+        var tab = (await f.Shell.OpenFileAsync(path))!;
+        tab.ApplyEdits([TextEdit.Insert(0, "# Draft\n")]);
+        await folder.GraphIdle;
+        Assert.Equal("Draft", folder.Graph.GetDocument(path)!.Title);
+
+        f.Dialogs.SaveChoice = SaveChoice.Discard;
+        Assert.True(await f.Shell.CloseTabAsync(tab));
+        await folder.GraphIdle;
+        Assert.Equal("Disk", folder.Graph.GetDocument(path)!.Title);
+        var preview = await folder.CreateFindReplace().PreviewAsync([path], new FindOptions("original", "replacement"));
+        Assert.Equal("# Disk\noriginal", Assert.Single(preview.Files).OriginalText);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Browsed_folder_disk_events_keep_dirty_overlay_until_it_is_cleared(bool delete)
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("note.md", "# Disk");
+        using var folder = await WorkspaceSession.OpenAsync(f.Docs, f.Root.File("index"), indexContent: false);
+        folder.SetUnsavedText(path, "# Draft");
+        await folder.GraphIdle;
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        folder.FilesChanged += (_, _) => changed.TrySetResult();
+        if (delete) File.Delete(path);
+        else await File.WriteAllTextAsync(path, "# New disk");
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("Draft", folder.Graph.GetDocument(path)!.Title);
+
+        folder.ClearUnsavedText(path);
+        folder.ClearUnsavedText(path);
+        await folder.GraphIdle;
+        if (delete) Assert.Null(folder.Graph.GetDocument(path));
+        else Assert.Equal("New disk", folder.Graph.GetDocument(path)!.Title);
+    }
+
+    [Fact]
+    public async Task Browsed_folder_closing_one_duplicate_preserves_the_other_dirty_tab()
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("note.md", "# Disk");
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+        var folder = Assert.Single(f.Shell.OpenWorkspaces);
+        var first = (await f.Shell.OpenFileAsync(path))!;
+        f.Dialogs.DuplicateChoice = DuplicateOpenChoice.NewTab;
+        var second = (await f.Shell.OpenFileAsync(path, duplicateBehavior: DuplicateOpenBehavior.Ask))!;
+        first.ApplyEdits([TextEdit.Insert(0, "# First draft\n")]);
+        second.ApplyEdits([TextEdit.Insert(0, "# Second draft\n")]);
+        f.Dialogs.SaveChoice = SaveChoice.Discard;
+        Assert.True(await f.Shell.CloseTabAsync(second));
+        await folder.GraphIdle;
+        Assert.Equal("First draft", folder.Graph.GetDocument(path)!.Title);
+        Assert.True(first.IsDirty);
+        Assert.True(await f.Shell.CloseTabAsync(first));
+        await folder.GraphIdle;
+        Assert.Equal("Disk", folder.Graph.GetDocument(path)!.Title);
+    }
+
+    [Fact]
+    public async Task Browsed_folder_clearing_many_overlays_restores_each_disk_document()
+    {
+        using var f = new ShellFixture();
+        var paths = new List<string>();
+        for (var i = 0; i < 100; i++)
+            paths.Add(await f.WriteAsync($"note-{i}.md", $"# Disk {i}"));
+        using var folder = await WorkspaceSession.OpenAsync(f.Docs, f.Root.File("index"), indexContent: false);
+        var drafts = new List<WeakReference<string>>();
+        foreach (var path in paths)
+            drafts.Add(SetAndClearLargeOverlay(folder, path));
+        await folder.GraphIdle;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.All(drafts, draft => Assert.False(draft.TryGetTarget(out _)));
+        var preview = await folder.CreateFindReplace().PreviewAsync(paths, new FindOptions("Disk", "Other", MaxTotalMatches: 200));
+        Assert.Equal(100, preview.Files.Count);
+        for (var i = 0; i < paths.Count; i++)
+            Assert.Equal($"Disk {i}", folder.Graph.GetDocument(paths[i])!.Title);
+        Assert.All(preview.Files, file => Assert.StartsWith("# Disk ", file.OriginalText));
+    }
+
+    [Fact]
+    public async Task Browsed_folder_save_clears_the_overlay_and_keeps_saved_graph()
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("note.md", "# Disk");
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+        var folder = Assert.Single(f.Shell.OpenWorkspaces);
+        var tab = (await f.Shell.OpenFileAsync(path))!;
+        tab.ApplyEdits([TextEdit.Insert(0, "# Saved draft\n")]);
+        Assert.True(await f.Shell.SaveTabAsync(tab));
+        await folder.GraphIdle;
+        Assert.Equal("Saved draft", folder.Graph.GetDocument(path)!.Title);
+        var preview = await folder.CreateFindReplace().PreviewAsync([path], new FindOptions("Saved draft", "Other"));
+        Assert.Equal(await File.ReadAllTextAsync(path), Assert.Single(preview.Files).OriginalText);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rescan_preserves_a_dirty_document_deleted_from_disk(bool indexed)
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("note.md", "# Disk");
+        using var folder = await WorkspaceSession.OpenAsync(f.Docs, f.Root.File("index"), indexContent: indexed);
+        folder.SetUnsavedText(path, "# Unsaved");
+        await folder.GraphIdle;
+        var deleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        folder.FilesChanged += (_, change) =>
+        {
+            if (change.Changes.Any(c => WorkspacePaths.PathsEqual(c.Path, path)))
+                deleted.TrySetResult();
+        };
+        File.Delete(path);
+        await deleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var rescanned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        folder.FilesChanged += (_, change) =>
+        {
+            if (change.RescanRequired) rescanned.TrySetResult();
+        };
+        folder.RequestRescan();
+        await rescanned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("Unsaved", folder.Graph.GetDocument(path)!.Title);
+
+        folder.ClearUnsavedText(path);
+        await folder.GraphIdle;
+        Assert.Null(folder.Graph.GetDocument(path));
+    }
+
+    [Fact]
+    public async Task Rescan_does_not_restore_a_deleted_draft_excluded_by_current_rules()
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("note.md", "# Disk");
+        using var folder = await WorkspaceSession.OpenAsync(f.Docs, f.Root.File("index"), indexContent: false);
+        folder.SetUnsavedText(path, "# Unsaved");
+        await folder.GraphIdle;
+        var deleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        folder.FilesChanged += (_, change) =>
+        {
+            if (change.Changes.Any(c => WorkspacePaths.PathsEqual(c.Path, path)))
+                deleted.TrySetResult();
+        };
+        File.Delete(path);
+        await deleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await File.WriteAllTextAsync(Path.Combine(f.Docs, ".ternignore"), "note.md\n");
+
+        var rescanned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        folder.FilesChanged += (_, change) =>
+        {
+            if (change.RescanRequired) rescanned.TrySetResult();
+        };
+        folder.RequestRescan();
+        await rescanned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(folder.Graph.GetDocument(path));
+        var preview = await folder.CreateFindReplace().PreviewAsync([path], new FindOptions("Unsaved", "Other"));
+        Assert.Equal("# Unsaved", Assert.Single(preview.Files).OriginalText);
+    }
+
+    [Fact]
+    public async Task Rescan_does_not_restore_a_deleted_draft_in_a_hidden_directory()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync(Path.Combine("folder", "note.md"), "# Disk");
+        using var folder = await WorkspaceSession.OpenAsync(f.Docs, f.Root.File("index"),
+            new WorkspaceScanOptions { ExcludeHiddenDirectories = true }, indexContent: false);
+        folder.SetUnsavedText(path, "# Unsaved");
+        await folder.GraphIdle;
+        var deleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        folder.FilesChanged += (_, change) =>
+        {
+            if (change.Changes.Any(c => WorkspacePaths.PathsEqual(c.Path, path)))
+                deleted.TrySetResult();
+        };
+        File.Delete(path);
+        await deleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var directory = Path.GetDirectoryName(path)!;
+        File.SetAttributes(directory, File.GetAttributes(directory) | FileAttributes.Hidden);
+        try
+        {
+            var rescanned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            folder.FilesChanged += (_, change) =>
+            {
+                if (change.RescanRequired) rescanned.TrySetResult();
+            };
+            folder.RequestRescan();
+            await rescanned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Null(folder.Graph.GetDocument(path));
+        }
+        finally
+        {
+            File.SetAttributes(directory, File.GetAttributes(directory) & ~FileAttributes.Hidden);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cleared_overlay_text_is_collectible_without_closing_the_folder(bool indexed)
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("note.md", "# Disk");
+        using var folder = await WorkspaceSession.OpenAsync(f.Docs, f.Root.File("index"), indexContent: indexed);
+        var reference = SetAndClearLargeOverlay(folder, path);
+        await folder.GraphIdle;
+        for (var i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        Assert.False(reference.TryGetTarget(out _));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<string> SetAndClearLargeOverlay(WorkspaceSession folder, string path)
+    {
+        var draft = "# Unsaved\n" + new string('x', 100_000);
+        var reference = new WeakReference<string>(draft);
+        folder.SetUnsavedText(path, draft);
+        folder.ClearUnsavedText(path);
+        return reference;
     }
 }

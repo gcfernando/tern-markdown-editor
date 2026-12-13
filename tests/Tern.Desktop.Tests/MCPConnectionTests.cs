@@ -8,6 +8,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class MCPConnectionTests
 {
+    private static readonly string[] ExpectedMethods = ["initialize", "notifications/initialized", "tools/list", "tools/list"];
+
     private static readonly Uri Endpoint = new("http://localhost:3000/mcp");
 
     [Fact]
@@ -23,6 +25,7 @@ public sealed class MCPConnectionTests
             if (method == "initialize")
             {
                 Assert.Equal(MCPConnectionClient.SupportedProtocol, root.GetProperty("params").GetProperty("protocolVersion").GetString());
+                Assert.Equal(ProductVersion.Current, root.GetProperty("params").GetProperty("clientInfo").GetProperty("version").GetString());
                 Assert.Empty(root.GetProperty("params").GetProperty("capabilities").EnumerateObject());
                 var response = Reply(root, Initialization()); response.Headers.Add("MCP-Session-Id", "test-session"); return response;
             }
@@ -45,10 +48,36 @@ public sealed class MCPConnectionTests
         Assert.Equal("Test server", server.Name);
         var tools = await client.ListToolsAsync(TestContext.Current.CancellationToken);
         Assert.Equal(2, tools.Count);
-        Assert.Equal(new[] { "initialize", "notifications/initialized", "tools/list", "tools/list" }, methods);
+        Assert.Equal(ExpectedMethods, methods);
         var result = await client.CallToolAsync(tools[1], "{\"text\":\"reviewed café 😀\"}", TestContext.Current.CancellationToken);
         Assert.Contains("result", result, StringComparison.Ordinal);
         Assert.Equal("tools/call", methods[^1]);
+    }
+
+    [Fact]
+    public async Task Discovery_requires_consistent_annotations_for_read_only_tools()
+    {
+        using var client = new MCPConnectionClient(new Handler(async (request, token) =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            var root = body.RootElement;
+            if (root.GetProperty("method").GetString() == "initialize") return Reply(root, Initialization());
+            if (root.GetProperty("method").GetString() == "notifications/initialized") return new HttpResponseMessage(HttpStatusCode.Accepted);
+            object ToolWith(string name, object annotations) => new { name, inputSchema = new { type = "object" }, annotations };
+            return Reply(root, new { tools = new[] {
+                ToolWith("implicit", new { readOnlyHint = true }),
+                ToolWith("explicit", new { readOnlyHint = true, destructiveHint = false }),
+                ToolWith("conflicting", new { readOnlyHint = true, destructiveHint = true }),
+                ToolWith("malformed", new { readOnlyHint = true, destructiveHint = "false" }),
+                ToolWith("unknown", new { destructiveHint = false })
+            } });
+        }));
+        var token = TestContext.Current.CancellationToken;
+        await client.InitializeAsync(Endpoint, "", token);
+        var tools = await client.ListToolsAsync(token);
+        Assert.Equal(5, tools.Count);
+        Assert.Collection(MCPAnswerEngine.ReadOnlyTools(tools),
+            first => Assert.Equal("implicit", first.Name), second => Assert.Equal("explicit", second.Name));
     }
 
     [Theory]

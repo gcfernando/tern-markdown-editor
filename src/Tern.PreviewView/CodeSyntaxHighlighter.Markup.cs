@@ -2,7 +2,7 @@ namespace Tern.PreviewView;
 
 internal static partial class CodeSyntaxHighlighter
 {
-    private static IReadOnlyList<CodeToken> TokenizeMarkup(string text, bool html)
+    private static List<CodeToken> TokenizeMarkup(string text, bool html)
     {
         var tokens = new List<CodeToken>();
         var index = 0;

@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -13,10 +13,17 @@ public partial class MainWindow
     {
         var close = new Button { Content = "Close activity" };
         close.Click += (_, _) => HideOverlay();
-        var panel = new StackPanel { [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding(), Margin = new Thickness(20), Children =
-        { new TextBlock { Text = "Activity · this session", FontWeight = Avalonia.Media.FontWeight.SemiBold }, new ActivityPresenter(_shell.Activities), close } };
+        var title = new TextBlock { Text = "Activity · this session", FontWeight = Avalonia.Media.FontWeight.SemiBold };
+        var activity = new ActivityPresenter(_shell.Activities);
+        var panel = new Grid { [!Grid.RowSpacingProperty] = GuideParts.Space(12).ToBinding(), Margin = new Thickness(20),
+            RowDefinitions = new("Auto,*,Auto"), Children = { title, activity, close } };
+        Grid.SetRow(activity, 1);
+        Grid.SetRow(close, 2);
         var card = new Border { MaxWidth = 640, MaxHeight = Math.Max(160, Bounds.Height - 160), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-            Child = new ScrollViewer { Content = panel, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }, Classes = { "card" } };
+            Child = panel, Classes = { "card" } };
+        void FitCard(object? _, SizeChangedEventArgs __) => card.MaxHeight = Math.Max(160, Bounds.Height - 160);
+        SizeChanged += FitCard;
+        card.DetachedFromVisualTree += (_, _) => SizeChanged -= FitCard;
         ShowOverlay(card);
         close.Focus();
     }

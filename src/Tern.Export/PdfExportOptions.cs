@@ -10,6 +10,9 @@ public enum PdfPageSize
 
     /// <summary>8.5 × 11 inches.</summary>
     Letter,
+
+    /// <summary>148 × 210 mm.</summary>
+    A5,
 }
 
 /// <summary>Page margins in PDF points (1/72 inch).</summary>
@@ -39,6 +42,8 @@ public sealed record PdfExportOptions
     public Func<string, byte[]?>? RemoteImageBytes { get; init; }
     /// <summary>Optional host rasterizer for already-sanitized SVG bytes. It must return a bounded PNG image.</summary>
     public Func<byte[], byte[]?>? SvgImageBytes { get; init; }
+    /// <summary>Cancellation-aware host rasterizer for already-sanitized SVG bytes. It must return a bounded PNG image.</summary>
+    public Func<byte[], CancellationToken, byte[]?>? SvgImageBytesWithCancellation { get; init; }
     /// <summary>How the Markdown is parsed, and which folders local images may come from.</summary>
     public PreviewOptions Preview { get; init; } = ExportDefaults.PreviewOptions;
 
@@ -59,6 +64,51 @@ public sealed record PdfExportOptions
 
     /// <summary>Whether "n / N" is printed at the bottom of every page.</summary>
     public bool PageNumbers { get; init; } = true;
+
+    /// <summary>Text printed at the top of every page. <c>{{page}}</c> and <c>{{pages}}</c> become the page number and page count.</summary>
+    public string? HeaderText { get; init; }
+
+    /// <summary>Text printed at the bottom of every page. <c>{{page}}</c> and <c>{{pages}}</c> become the page number and page count.</summary>
+    public string? FooterText { get; init; }
+
+    /// <summary>Logo image bytes (PNG, JPEG or GIF) printed in the top margin of every page.</summary>
+    public byte[]? LogoBytes { get; init; }
+
+    /// <summary>Logo position: 0 top left, 1 top centre, 2 top right, 3 bottom centre, 4 custom (see <see cref="LogoXMillimetres"/>).</summary>
+    public int LogoPosition { get; init; }
+
+    /// <summary>Distance of a custom logo from the left page edge, in millimetres.</summary>
+    public double LogoXMillimetres { get; init; } = 20;
+
+    /// <summary>Distance of a custom logo from the top page edge, in millimetres.</summary>
+    public double LogoYMillimetres { get; init; } = 10;
+
+    /// <summary>Page number text: 0 "3", 1 "Page 3 of 9", 2 "3 / 9", 3 "- 3 -".</summary>
+    public int PageNumberStyle { get; init; } = 2;
+
+    /// <summary>Page number place: 0 bottom centre, 1 bottom right, 2 bottom left, 3 top centre, 4 top right, 5 top left.</summary>
+    public int PageNumberPlacement { get; init; }
+
+    /// <summary>Body text colour as #RGB or #RRGGBB. Empty uses the default.</summary>
+    public string? TextColor { get; init; }
+
+    /// <summary>Heading colour. Empty uses the text colour.</summary>
+    public string? HeadingColor { get; init; }
+
+    /// <summary>Accent colour for links, heading rules and quote bars. Empty uses the default.</summary>
+    public string? AccentColor { get; init; }
+
+    /// <summary>Page fill colour. Empty leaves the page white.</summary>
+    public string? PageBackground { get; init; }
+
+    /// <summary>Colour of the band behind the header (the top margin). Empty means none.</summary>
+    public string? HeaderBackground { get; init; }
+
+    /// <summary>Colour of the band behind the footer (the bottom margin). Empty means none.</summary>
+    public string? FooterBackground { get; init; }
+
+    /// <summary>Uses a serif body font when one is installed.</summary>
+    public bool SerifFont { get; init; }
 
     /// <summary>Largest single image that is embedded. Default 20 MB.</summary>
     public long MaxImageBytes { get; init; } = 20L * 1024 * 1024;

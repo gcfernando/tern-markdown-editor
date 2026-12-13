@@ -80,7 +80,7 @@ public sealed class LinkRepairPlanner
                 continue;
             }
 
-            var analysis = MarkdownAnalyzer.Analyze(text, _profile);
+            var analysis = MarkdownAnalyzer.Analyze(text, _profile, cancellationToken: cancellationToken);
             var newDocumentPath = Map(document);
             var edits = LinkRewriter.Rewrite(text, analysis, link =>
             {
@@ -123,8 +123,8 @@ public sealed class LinkRepairPlanner
     public async Task<RepairPlan> PlanHeadingRenameAsync(string documentPath, string oldText, string newText, CancellationToken cancellationToken = default)
     {
         var path = WorkspacePaths.Normalize(documentPath);
-        var oldHeadings = MarkdownAnalyzer.Analyze(oldText, _profile).Headings;
-        var newHeadings = MarkdownAnalyzer.Analyze(newText, _profile).Headings;
+        var oldHeadings = MarkdownAnalyzer.Analyze(oldText, _profile, cancellationToken: cancellationToken).Headings;
+        var newHeadings = MarkdownAnalyzer.Analyze(newText, _profile, cancellationToken: cancellationToken).Headings;
         var warnings = new List<string>();
         if (oldHeadings.Count != newHeadings.Count)
         {
@@ -158,7 +158,7 @@ public sealed class LinkRepairPlanner
                 continue;
             }
 
-            var analysis = MarkdownAnalyzer.Analyze(text, _profile);
+            var analysis = MarkdownAnalyzer.Analyze(text, _profile, cancellationToken: cancellationToken);
             var edits = LinkRewriter.Rewrite(text, analysis, link =>
             {
                 var resolved = Graph.Resolve(source, link);
@@ -286,7 +286,7 @@ public sealed class LinkRepairPlanner
         return string.Equals(newName, name, StringComparison.Ordinal) ? null : newName + suffix;
     }
 
-    private static IReadOnlyList<LinkEditPreview> BuildPreviews(string text, LineIndex lines, IReadOnlyList<TextEdit> edits)
+    private static List<LinkEditPreview> BuildPreviews(string text, LineIndex lines, IReadOnlyList<TextEdit> edits)
     {
         var previews = new List<LinkEditPreview>();
         foreach (var group in edits.GroupBy(e => lines.LineOf(e.Start)).OrderBy(g => g.Key))

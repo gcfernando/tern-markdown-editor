@@ -359,10 +359,15 @@ public sealed class ReleaseSafetyTests
         using var tab = CreateQueuedTab(context);
         var published = new List<MarkdownProfile>();
         tab.AnalysisChanged += (_, _) => published.Add(tab.Analysis!.Profile);
-        await WaitForPost(context);
+        var captureOriginal = await context.NextAsync();
+        captureOriginal();
+        var publishOriginal = await context.NextAsync();
         tab.SetProfile(MarkdownProfile.CommonMark);
-        for (var i = 0; i < 100 && context.Count < 2; i++) await Task.Delay(10);
-        context.Drain();
+        var captureReplacement = await context.NextAsync();
+        publishOriginal();
+        captureReplacement();
+        var publishReplacement = await context.NextAsync();
+        publishReplacement();
         Assert.Equal(MarkdownProfile.CommonMark, tab.Analysis!.Profile);
         Assert.DoesNotContain(MarkdownProfile.Extended, published);
     }
@@ -372,9 +377,11 @@ public sealed class ReleaseSafetyTests
     {
         var context = new QueuedContext();
         var tab = CreateQueuedTab(context);
-        await WaitForPost(context);
+        var capture = await context.NextAsync();
+        capture();
+        var publish = await context.NextAsync();
         tab.Dispose();
-        context.Drain();
+        publish();
         Assert.Null(tab.Analysis);
         Assert.Throws<ObjectDisposedException>(() => tab.ApplyEdits([TextEdit.Insert(0, "late")]));
     }
@@ -391,20 +398,15 @@ public sealed class ReleaseSafetyTests
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
     }
 
-    private static async Task WaitForPost(QueuedContext context)
-    {
-        for (var i = 0; i < 100 && context.Count == 0; i++) await Task.Delay(10);
-        Assert.True(context.Count > 0);
-    }
-
     private sealed class QueuedContext : SynchronizationContext
     {
-        private readonly System.Collections.Concurrent.ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _pending = new();
-        public int Count => _pending.Count;
-        public override void Post(SendOrPostCallback d, object? state) => _pending.Enqueue((d, state));
-        public void Drain()
+        private readonly System.Threading.Channels.Channel<Action> _pending = System.Threading.Channels.Channel.CreateUnbounded<Action>();
+        public override void Post(SendOrPostCallback d, object? state) => _pending.Writer.TryWrite(() => d(state));
+
+        public async Task<Action> NextAsync()
         {
-            while (_pending.TryDequeue(out var item)) item.Callback(item.State);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            return await _pending.Reader.ReadAsync(timeout.Token);
         }
     }
 }

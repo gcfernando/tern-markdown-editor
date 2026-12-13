@@ -8,6 +8,9 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Tern.App.Commands;
+using Avalonia.Controls.Primitives;
+using Tern.App.Palette;
+using Tern.Desktop.Views;
 using Tern.App.Settings;
 using Tern.App.Help;
 
@@ -16,16 +19,76 @@ namespace Tern.Desktop.Tests;
 public sealed class MenuGroupingTests
 {
     [AvaloniaFact]
+    public void Sibling_menu_mnemonics_are_unique_and_survive_shortcut_changes()
+    {
+        using var f = new DesktopFixture();
+        Check(f.Window.ApplicationMenu);
+        Assert.True(f.Shell.Registry.SetBinding(CommandIds.Replace, "Ctrl+Alt+F12").Succeeded);
+        f.Window.ApplySettings();
+        Check(f.Window.ApplicationMenu);
+        var edit = Root(f, "Edit");
+        Assert.Contains("_R", Command(edit, CommandIds.Redo).Header!.ToString());
+        Assert.Contains("_p", Command(edit, CommandIds.Replace).Header!.ToString());
+
+        static void Check(ItemsControl parent)
+        {
+            var siblings = parent.Items.OfType<MenuItem>().ToArray();
+            var keys = siblings.Select(item => Mnemonic(item.Header as string)).Where(key => key is not null).ToArray();
+            Assert.Equal(keys.Length, keys.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            foreach (var item in siblings) Check(item);
+        }
+
+        static string? Mnemonic(string? header)
+        {
+            if (header is null) return null;
+            for (var index = 0; index + 1 < header.Length; index++)
+            {
+                if (header[index] != '_') continue;
+                if (header[index + 1] == '_') { index++; continue; }
+                return header[(index + 1)..(index + 2)];
+            }
+            return null;
+        }
+    }
+
+    [AvaloniaFact]
+    public void Every_command_is_in_the_palette_and_every_shortcut_hint_follows_the_effective_binding()
+    {
+        using var f = new DesktopFixture();
+        var palette = CommandPaletteModel.Filter(f.Shell.Registry, "").Select(entry => entry.CommandId).ToHashSet(StringComparer.Ordinal);
+        Assert.All(f.Shell.Registry.Commands, command => Assert.Contains(command.Id, palette));
+
+        Assert.True(f.Shell.Registry.SetBinding(CommandIds.Replace, "Ctrl+Alt+F12").Succeeded);
+        f.Shell.Registry.ClearBinding(CommandIds.Save);
+        f.Window.ApplySettings();
+        Settle(f.Window);
+        var items = CommandSurfaceTests.Entries(f.Window.ApplicationMenu).ToArray();
+        foreach (var item in items)
+        {
+            var effective = item.Tag is string id && f.Shell.Registry.TryGet(id, out _)
+                ? MainWindow.DesktopGesture(f.Shell.Registry.GetGesture(id)) : null;
+            Assert.Equal(effective?.ToString(), item.InputGesture?.ToString());
+        }
+        Assert.Null(Assert.Single(items, item => Equals(item.Tag, CommandIds.Save)).InputGesture);
+        var tip = ToolTip.GetTip(f.Window.FindControl<ToggleButton>("FindReplaceToggle")!) as string;
+        Assert.Contains(Gesture.Describe(f.Shell.Registry.GetGesture(CommandIds.Replace)), tip);
+        Assert.DoesNotContain("Ctrl+H", tip);
+        Assert.DoesNotContain("Ctrl+S", ToolTip.GetTip(f.Window.GetVisualDescendants().OfType<Button>()
+            .First(button => Equals(button.Tag, CommandIds.Save))) as string);
+    }
+
+    [AvaloniaFact]
     public void Installed_help_paths_match_actual_nested_menu_routes()
     {
         using var f = new DesktopFixture();
         var help = FeatureCatalog.Search(f.Shell.Registry, null);
         var actual = f.Window.ApplicationMenu.Items.OfType<MenuItem>()
             .SelectMany(root => Paths(root, "")).ToDictionary(pair => pair.id, pair => pair.path);
-        foreach (var id in new[] { CommandIds.NewWorkspaceFile, CommandIds.NewFolder, CommandIds.OpenFolder,
+        Assert.DoesNotContain(CommandIds.Welcome, actual.Keys);
+        foreach (var id in new[] { CommandIds.Help, CommandIds.Reset, CommandIds.CommandPalette, CommandIds.Shortcuts, CommandIds.About, CommandIds.NewWorkspaceFile, CommandIds.NewFolder, CommandIds.OpenFolder,
                      CommandIds.OpenWorkspace, CommandIds.CreateWorkspace, CommandIds.PromoteFolder, CommandIds.CloseWorkspace,
                      CommandIds.CloseAllWorkspaces, CommandIds.Rename, CommandIds.MoveDocument, CommandIds.DuplicateDocument,
-                     CommandIds.RevealInExplorer, CommandIds.ShowHistory, CommandIds.GitDiff, CommandIds.ReloadFromDisk,
+                     CommandIds.RevealInExplorer, CommandIds.GitDiff, CommandIds.ReloadFromDisk,
                      CommandIds.ReviewSaveFragments, CommandIds.WorkspacePrivacy, CommandIds.ClearFileHistory,
                      CommandIds.ClearWorkspaceHistory, CommandIds.ReopenWithEncoding, CommandIds.ChangeEncoding, CommandIds.ChangeLineEnding,
                      CommandIds.HeadingUp, CommandIds.HeadingDown, CommandIds.InsertTable, CommandIds.LibraryFiles, CommandIds.LibraryRecent })
@@ -38,6 +101,114 @@ public sealed class MenuGroupingTests
             if (item.Tag is string id && id is not ("System" or "Paper" or "Midnight")) yield return (id, path);
             foreach (var child in item.Items.OfType<MenuItem>())
                 foreach (var pair in Paths(child, path)) yield return pair;
+        }
+    }
+
+    [AvaloniaFact]
+    public void Every_command_guide_reports_its_real_menu_route_or_only_the_palette()
+    {
+        using var fixture = new DesktopFixture();
+        var actual = fixture.Window.ApplicationMenu.Items.OfType<MenuItem>()
+            .SelectMany(root => Paths(root, ""))
+            .Where(item => fixture.Shell.Registry.TryGet(item.id, out _))
+            .ToDictionary(item => item.id, item => item.path, StringComparer.Ordinal);
+        var guides = FeatureCatalog.Search(fixture.Shell.Registry, null)
+            .Where(feature => fixture.Shell.Registry.TryGet(feature.Id, out _))
+            .ToDictionary(feature => feature.Id, StringComparer.Ordinal);
+        var mismatches = fixture.Shell.Registry.Commands
+            .Select(command => (command.Id, Expected: actual.GetValueOrDefault(command.Id), Actual: guides[command.Id].MenuPath))
+            .Where(item => item.Expected != item.Actual)
+            .Select(item => $"{item.Id}: menu={item.Expected ?? "(none)"}, guide={item.Actual ?? "(none)"}")
+            .ToArray();
+
+        Assert.True(mismatches.Length == 0, string.Join(Environment.NewLine, mismatches));
+
+        static IEnumerable<(string id, string path)> Paths(MenuItem item, string parent)
+        {
+            var title = item.Header?.ToString()?.Replace("_", "", StringComparison.Ordinal) ?? "";
+            var path = parent.Length == 0 ? title : parent + " → " + title;
+            if (item.Tag is string id) yield return (id, path);
+            foreach (var child in item.Items.OfType<MenuItem>())
+                foreach (var pair in Paths(child, path)) yield return pair;
+        }
+    }
+
+    [AvaloniaFact]
+    public void Guide_text_does_not_direct_people_to_removed_top_level_menu_entries()
+    {
+        using var fixture = new DesktopFixture();
+        var nestedPaths = fixture.Window.ApplicationMenu.Items.OfType<MenuItem>()
+            .SelectMany(root => Paths(root, ""))
+            .Where(item => fixture.Shell.Registry.TryGet(item.id, out _))
+            .Select(item => item.path.Split(" → ", StringSplitOptions.None))
+            .Where(parts => parts.Length > 2)
+            .Select(parts => $"{parts[0]} → {parts[^1].TrimEnd('…', '.')}")
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var texts = FeatureCatalog.Search(fixture.Shell.Registry, null)
+            .Select(feature => (feature.Id, Text: string.Join(" ", new[]
+                { feature.Description, feature.Prerequisite, feature.AdvancedDetails ?? "" }.Concat(feature.Steps))))
+            .Concat(BeginnerLessons.For(fixture.Shell.Registry).Select(lesson =>
+                (Id: "beginner." + lesson.Id, Text: string.Join(" ", new[]
+                    { lesson.When, lesson.Why, lesson.Prerequisite, lesson.Example, lesson.Result, lesson.Troubleshooting }
+                    .Concat(lesson.Steps.SelectMany(step => new[] { step.Title, step.Action, step.Expected }))))));
+        var stale = texts.SelectMany(text => nestedPaths
+                .Where(path => text.Text.Contains(path, StringComparison.Ordinal))
+                .Select(path => $"{text.Id}: {path}"))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.True(stale.Length == 0, string.Join(Environment.NewLine, stale));
+
+        static IEnumerable<(string id, string path)> Paths(MenuItem item, string parent)
+        {
+            var title = item.Header?.ToString()?.Replace("_", "", StringComparison.Ordinal) ?? "";
+            var path = parent.Length == 0 ? title : parent + " → " + title;
+            if (item.Tag is string id) yield return (id, path);
+            foreach (var child in item.Items.OfType<MenuItem>())
+                foreach (var pair in Paths(child, path)) yield return pair;
+        }
+    }
+
+    [AvaloniaFact]
+    public void Placement_map_matches_installed_commands_routes_mnemonics_and_defaults()
+    {
+        using var fixture = new DesktopFixture();
+        var rows = File.ReadAllLines(Path.Combine(Screenshots.RepositoryRoot, "docs", "command-placement.md"))
+            .Where(line => line.StartsWith("| `", StringComparison.Ordinal))
+            .Select(line => line.Split('|', StringSplitOptions.TrimEntries))
+            .ToDictionary(parts => parts[1].Trim('`'), StringComparer.Ordinal);
+        var actual = fixture.Window.ApplicationMenu.Items.OfType<MenuItem>()
+            .SelectMany(root => Paths(root, ""))
+            .Where(entry => fixture.Shell.Registry.TryGet(entry.id, out _))
+            .ToDictionary(entry => entry.id, StringComparer.Ordinal);
+
+        Assert.Equal(fixture.Shell.Registry.Commands.Count, rows.Count);
+        foreach (var command in fixture.Shell.Registry.Commands)
+        {
+            Assert.True(rows.TryGetValue(command.Id, out var row), command.Id);
+            var documentedPath = row[2];
+            Assert.Equal(command.Title, row[3]);
+            Assert.Equal(command.DefaultGesture ?? "-", row[5]);
+            if (documentedPath.StartsWith("Settings > ", StringComparison.Ordinal) || documentedPath == "Command Palette")
+            {
+                Assert.DoesNotContain(command.Id, actual.Keys);
+                continue;
+            }
+            Assert.Equal(actual[command.Id].path, documentedPath);
+            Assert.Equal(actual[command.Id].mnemonic, row[4]);
+        }
+
+        static IEnumerable<(string id, string path, string mnemonic)> Paths(MenuItem item, string parent)
+        {
+            var header = item.Header?.ToString() ?? "";
+            var title = header.Replace("_", "", StringComparison.Ordinal);
+            var path = parent.Length == 0 ? title : parent + " > " + title;
+            var marker = header.IndexOf('_');
+            var mnemonic = marker >= 0 && marker + 1 < header.Length ? char.ToUpperInvariant(header[marker + 1]).ToString() : "-";
+            if (item.Tag is string id) yield return (id, path, mnemonic);
+            foreach (var child in item.Items.OfType<MenuItem>())
+                foreach (var entry in Paths(child, path)) yield return entry;
         }
     }
 

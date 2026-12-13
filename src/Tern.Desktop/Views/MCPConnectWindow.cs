@@ -1,0 +1,413 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Templates;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Tern.App.Shell;
+using Tern.Desktop.Services;
+
+namespace Tern.Desktop.Views;
+
+/// <summary>What the Connect with MCP wizard needs from the main window. Apply adds the answer to the note and returns false if it could not.</summary>
+internal sealed record MCPConnectHost(AIWorkspaceService Ai, IReadOnlyList<WorkspaceConnection> Servers, string? PreferredServer,
+    string FileName, int Line, bool HasSelection, bool PrivateWorkspace, bool OfflineMode, Func<MCPAnswer, string, MCPInsertMode, bool> Apply,
+    Func<string, CancellationToken, Task<(IReadOnlyList<MCPTool> ReadOnly, int Hidden)>>? LoadMethods = null, MCPAnswerRunner? Runner = null);
+
+/// <summary>One line in the method list: the automatic choice (no tool) or one read-only method of the server.</summary>
+internal sealed record MethodChoice(MCPTool? Tool, string Title, string Summary);
+
+/// <summary>
+/// Four-step wizard: Question, Insert and AI, Review, Answer. Nothing is sent until the person agrees on Review, and the note
+/// changes only when they choose Close on the last step.
+/// </summary>
+internal sealed class MCPConnectWindow : Window
+{
+    private static readonly string[] Steps = ["Question", "Insert and AI", "Review", "Answer"];
+
+    private readonly MCPConnectHost _host;
+    private readonly ContentControl _steps = new();
+    private readonly Button _back = new() { Content = "Back" };
+    private readonly Button _startOver = new() { Content = "Start over", IsVisible = false };
+    private readonly Button _next = new() { Content = "Next", Classes = { "accent" } };
+    private readonly Button _cancel = new() { Content = "Cancel", IsCancel = true };
+    private readonly DialogActions _actions;
+    private readonly ComboBox _server = new() { HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "No MCP server saved" };
+    private readonly ProseBox _question = new()
+    {
+        MinHeight = 140,
+        PlaceholderText = "Enter the question you want this server to answer.",
+    };
+    private readonly TextBlock _count = GuideParts.Caption("");
+    private readonly ComboBox _method = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly TextBlock _methodStatus = GuideParts.Caption("");
+    private readonly TextBlock _methodNote = GuideParts.Body("");
+    private CancellationTokenSource? _load;
+    private Task _methodDiscovery = Task.CompletedTask;
+    private readonly MessageBar _questionNote = new();
+    private readonly RadioButton _atCursor = new() { GroupName = "place", IsChecked = true, Content = "At the cursor" };
+    private readonly RadioButton _replace = new() { GroupName = "place", Content = "Replace the selected text" };
+    private readonly RadioButton _atEnd = new() { GroupName = "place", Content = "At the end of the note" };
+    private readonly RadioButton _section = new() { GroupName = "place", Content = "As a new section at the end" };
+    private readonly ComboBox _ai = new() { HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "No AI connection saved" };
+    private readonly MessageBar _aiNote = new();
+    private readonly TextBlock _summary = GuideParts.Body("");
+    private readonly CheckBox _consent = new();
+    private readonly MessageBar _consentNote = new();
+    private readonly TextBlock _status = GuideParts.Body("");
+    private readonly ProgressBar _progress = new() { IsIndeterminate = true, IsVisible = false };
+    private readonly StackPanel _stageList = new() { Spacing = 4 };
+    private readonly TextBlock[] _stages = [GuideParts.Body(""), GuideParts.Body(""), GuideParts.Body(""), GuideParts.Body("")];
+    private readonly MessageBar _banner = new();
+    private readonly SelectableTextBlock _answerText = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _source = GuideParts.Caption("");
+    private readonly TextBlock _how = GuideParts.Body("");
+    private readonly Border _answerCard;
+    private readonly Border _howCard;
+    private readonly Control[] _pages;
+    private readonly ScrollViewer _scroll = new() { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+
+    private int _page;
+    private MCPAnswer? _result;
+    private CancellationTokenSource? _run;
+    private bool _closed;
+    private bool _leaving;
+
+    public MCPConnectWindow(MCPConnectHost host)
+    {
+        _host = host;
+        DialogParts.Setup(this, "Connect with MCP", 900, 900, DialogGuidance.ConnectMcp, stableViewport: true, sizeFamily: DialogSizeFamily.ConnectMcp);
+        CanMaximize = true; CanMinimize = false;
+        Classes.Add("ai-connection-wizard");
+        this[!FontSizeProperty] = GuideParts.Font("Body").ToBinding(); MinWidth = 640; MinHeight = 520;
+        AutomationProperties.SetName(_server, "MCP connection");
+        _question.SetAutomationName("Your question");
+        AutomationProperties.SetName(_ai, "AI connection");
+        AutomationProperties.SetName(_startOver, "Start over from the first screen");
+
+        _server.ItemTemplate = new FuncDataTemplate<WorkspaceConnection>((c, _) => new TextBlock { Text = c is null ? "" : c.Name + " · " + c.Destination, TextTrimming = TextTrimming.CharacterEllipsis });
+        _server.ItemsSource = host.Servers.ToArray();
+        _server.SelectedItem = host.Servers.FirstOrDefault(s => s.Id == host.PreferredServer);
+        var writers = host.Ai.Connections.Where(c => c.CanWrite).ToArray();
+        _ai.ItemTemplate = new FuncDataTemplate<WorkspaceConnection>((c, _) => new TextBlock { Text = c is null ? "" : c.Name + " · " + c.Capabilities, TextTrimming = TextTrimming.CharacterEllipsis });
+        _ai.ItemsSource = writers;
+        _ai.SelectedItem = host.Ai.SelectedConnection is { CanWrite: true } current && writers.Contains(current) ? current : null;
+        _replace.IsEnabled = host.HasSelection;
+        foreach (var stage in _stages) _stageList.Children.Add(stage);
+
+        _actions = GuideParts.Actions(_next, _cancel, _back, _startOver);
+        _actions.Leading = [_back, _startOver]; _actions.Refresh();
+
+        _answerCard = Card("The answer", GuideParts.Vertical(_answerText, _source));
+        _howCard = Card("How this was found", _how);
+        _answerCard.IsVisible = _howCard.IsVisible = false;
+        _pages = [QuestionPage(), InsertPage(), ReviewPage(), AnswerPage()];
+        var stack = new StackPanel();
+        foreach (var page in _pages) stack.Children.Add(page);
+        _scroll.Content = stack;
+        Content = GuideParts.Frame(GuideParts.Vertical(GuideParts.Title("Connect with MCP"), _steps), _scroll, _actions);
+
+        _question.TextChanged += (_, _) => Refresh();
+        _server.SelectionChanged += (_, _) => { Refresh(); _methodDiscovery = LoadMethodsAsync(); };
+        _method.SelectionChanged += (_, _) => { ShowMethodNote(); if (_page == 2) ReviewChanged(); };
+        AutomationProperties.SetName(_method, "Method to run");
+        _method.ItemTemplate = new FuncDataTemplate<MethodChoice>((m, _) => m is null ? new TextBlock() : GuideParts.Vertical(
+            new TextBlock { Text = m.Title, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
+            new TextBlock { Text = m.Summary, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, Opacity = .85 }));
+        SetMethods([], 0);
+        _ai.SelectionChanged += (_, _) => { Refresh(); if (_page == 2) ReviewChanged(); };
+        _consent.IsCheckedChanged += (_, _) => { if (_page == 2) ReviewChanged(); Refresh(); };
+        _next.Click += async (_, _) => await NextAsync();
+        _back.Click += (_, _) => { StopRun(); Show(_page - 1); };
+        _startOver.Click += (_, _) => { StopRun(); _consent.IsChecked = false; Show(0); };
+        _cancel.Click += async (_, _) => await CancelAsync();
+        Closed += (_, _) => { _closed = true; StopRun(); try { _load?.Cancel(); } catch (ObjectDisposedException) { } };
+        Show(0);
+        _methodDiscovery = LoadMethodsAsync();
+    }
+
+    private MCPTool? ChosenTool => (_method.SelectedItem as MethodChoice)?.Tool;
+
+    private void SetMethods(IReadOnlyList<MCPTool> tools, int hidden)
+    {
+        var items = new List<MethodChoice> { new(null, "Let Tern choose the best method (recommended)", "Tern analyzes your question and the available methods, then your AI chooses the best next step.") };
+        items.AddRange(tools.Select(t => new MethodChoice(t, MCPAnswerEngine.FriendlyName(t, tools), MCPAnswerEngine.ShortDescription(t.Description))));
+        _method.ItemsSource = items;
+        _method.SelectedIndex = 0;
+        _methodStatus.Text = tools.Count == 0 ? "" : $"{tools.Count} read-only {(tools.Count == 1 ? "method" : "methods")} available" +
+            (hidden > 0 ? $"; {hidden} more {(hidden == 1 ? "is" : "are")} hidden because the server does not mark {(hidden == 1 ? "it" : "them")} read-only." : ".");
+        ShowMethodNote();
+    }
+
+    private void ShowMethodNote()
+    {
+        _methodNote.Text = ChosenTool is { } tool
+            ? $"{MCPAnswerEngine.ShortDescription(tool.Description, Tern.App.AI.AIConfig.Limit("mcp.shortDescriptionDetail"))}\nNeeds: {MCPAnswerEngine.Inputs(tool)}. Tern fills this in from your question."
+            : "Tern matches your question to the available methods and checks their required inputs. Your AI chooses a method and adapts after each reply. The Answer step shows the methods used.";
+    }
+
+    private async Task LoadMethodsAsync()
+    {
+        var old = _load; _load = null;
+        try { old?.Cancel(); } catch (ObjectDisposedException) { }
+        SetMethods([], 0);
+        if (Server is not { } server || _host.LoadMethods is null) return;
+        if (_host.OfflineMode) { _methodStatus.Text = "Offline mode is on, so Tern cannot read the server's methods."; return; }
+        var cts = new CancellationTokenSource(); _load = cts;
+        _methodStatus.Text = "Loading this server's methods… Nothing from your note is sent.";
+        try
+        {
+            var (tools, hidden) = await _host.LoadMethods(server.Id, cts.Token);
+            if (_closed || cts.IsCancellationRequested) return;
+            SetMethods(tools, hidden);
+            if (tools.Count == 0) _methodStatus.Text = "This server has no methods marked read-only, so Tern cannot run it. Ask the server's owner to mark safe methods as read-only.";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is MCPAnswerException or InvalidOperationException or ArgumentException or IOException or TimeoutException)
+        {
+            if (_closed || cts.IsCancellationRequested) return;
+            _methodStatus.Text = "Could not read this server's methods: " + (ex is MCPAnswerException ? ex.Message : UserProblem.Plain(ex)) + " Tern will choose automatically.";
+        }
+        finally
+        {
+            if (ReferenceEquals(_load, cts)) _load = null;
+            cts.Dispose();
+        }
+    }
+
+    private static Border Card(string title, Control content)
+    {
+        var heading = new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+        return GuideParts.Card(GuideParts.Vertical(heading, content));
+    }
+
+    // Plain headed block: no border, so the wizard stays light. Only help text folds away.
+    private static Control Section(string title, Control content, bool expanded)
+    {
+        if (!expanded)
+        {
+            var details = GuideParts.Details(title, content);
+            details.IsExpanded = false; details.HeaderTemplate = null;
+            details.Header = new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+            return details;
+        }
+        return GuideParts.Vertical(new TextBlock { Text = title, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap }, content);
+    }
+
+    private StackPanel QuestionPage() => GuideParts.Vertical(
+        Section("Which MCP connection?", GuideParts.Vertical(_server,
+            GuideParts.Caption("Add or change connections in Edit → Settings → AI connections.")), true),
+        Section("Which method should run?", GuideParts.Vertical(
+            GuideParts.Caption("Each MCP server offers its own methods. Pick one, or let Tern choose."),
+            _method, _methodStatus, _methodNote), true),
+        Section("What do you want to find?", GuideParts.Vertical(
+            _question, _count, _questionNote), true),
+        Section("How it works and tips", GuideParts.Vertical(
+            GuideParts.Body("1  Pick a read-only method, or let Tern analyze the question and work with your AI to choose the next method."),
+            GuideParts.Body("2  Tern runs it (and follows up with more read-only calls if needed), after you agree on the Review step."),
+            GuideParts.Body("3  Your AI writes the answer from the server's replies, and Close adds it to your note."),
+            GuideParts.Body("Tip: name the thing you need, such as a product, a date or a ticket. For a list or table, say so."),
+            GuideParts.Caption("Tern reads the server's list of methods, but sends nothing from your note until the Review step.")), false));
+
+    private StackPanel InsertPage() => GuideParts.Vertical(
+        Section("You are here", GuideParts.Vertical(GuideParts.Body("Note: " + _host.FileName), GuideParts.Caption("Cursor on line " + _host.Line)), true),
+        Section("Where should the answer go?", GuideParts.Vertical(_atCursor, _replace, _atEnd, _section,
+            GuideParts.Caption("Tern adds a hidden note saying which server and tool the answer came from. One Undo removes all of it.")), true),
+        Section("Which AI will write it?", GuideParts.Vertical(GuideParts.Caption("AI connection"), _ai, _aiNote,
+            GuideParts.Caption("Tern analyzes available methods and validates inputs. Your AI uses that analysis and the server's replies to choose each next step and write the answer.")), true));
+
+    private StackPanel ReviewPage() => GuideParts.Vertical(
+        Section("Review before running", _summary, true),
+        Section("What Tern will send and run", GuideParts.Vertical(
+            GuideParts.Body("• To the MCP server: the tool and values your AI picks, and nothing else from your note.\n" +
+                "• To your AI: your question, the names and descriptions of the server's read-only tools, and the server's replies to the calls needed for your question.\n" +
+                "• Tools the server does not mark read-only are never run."),
+            _consent, _consentNote), true));
+
+    private StackPanel AnswerPage() => GuideParts.Vertical(_status, _stageList, _progress, _banner, _answerCard, _howCard);
+
+    private WorkspaceConnection? Server => _server.SelectedItem as WorkspaceConnection;
+    private WorkspaceConnection? Writer => _ai.SelectedItem as WorkspaceConnection;
+    private MCPInsertMode Mode => _replace.IsChecked == true ? MCPInsertMode.ReplaceSelection : _atEnd.IsChecked == true ? MCPInsertMode.EndOfDocument
+        : _section.IsChecked == true ? MCPInsertMode.NewSection : MCPInsertMode.Cursor;
+
+    private string? AiProblem() =>
+        _host.OfflineMode ? "Offline mode is on, so Tern cannot use AI or MCP. Turn Offline off to continue."
+        : _host.PrivateWorkspace ? "This note is in a Private workspace. Private workspaces never send anything to AI."
+        : Writer is null ? "Add an AI connection in Edit → Settings → AI connections, then reopen this wizard."
+        : null;
+
+    private void Show(int page)
+    {
+        _page = Math.Clamp(page, 0, 3);
+        _steps.Content = GuideParts.ConnectionSteps(_page, Steps);
+        for (var i = 0; i < _pages.Length; i++) _pages[i].IsVisible = i == _page;
+        _back.IsVisible = _page > 0;
+        _startOver.IsVisible = _page == 3;
+        _next.Content = _page == 3 ? "Close" : "Next";
+        if (_page == 1) { var problem = AiProblem(); if (problem is null) _aiNote.Clear(); else _aiNote.Show(MessageTone.Warning, problem); }
+        if (_page == 2) ReviewChanged();
+        Refresh();
+        _scroll.Offset = default;
+        if (IsActive)
+        {
+            Control target = _page switch { 0 => _question.FocusTarget, 1 => _atCursor, 2 => _consent, _ => _next };
+            Dispatcher.UIThread.Post(() => target.Focus(Avalonia.Input.NavigationMethod.Unspecified), DispatcherPriority.Loaded);
+        }
+    }
+
+    private void Refresh()
+    {
+        using var settings = _host.Ai.RequestSettings(Writer?.Id);
+        var length = _question.Text?.Length ?? 0;
+        var limit = MCPAnswerEngine.MaxQuestion;
+        _question.MaxLength = Math.Max(length, limit);
+        _count.Text = $"{length:N0} / {limit:N0}";
+        _next.IsEnabled = _page switch
+        {
+            0 => Server is not null && MCPAnswerEngine.HasUsableQuestion(_question.Text),
+            1 => AiProblem() is null && length <= limit,
+            2 => _consent.IsChecked == true && AiProblem() is null && length <= limit,
+            _ => _result is not null && _run is null,
+        };
+        if (_page == 1 && length > limit)
+            _aiNote.Show(MessageTone.Warning, $"Go back and shorten the question to {limit:N0} characters for this connection.");
+        else if (_page == 1 && AiProblem() is null) _aiNote.Clear();
+        if (_page == 0)
+        {
+            if (Server is null) _questionNote.Show(MessageTone.Info, "Choose an MCP connection.");
+            else if (!string.IsNullOrWhiteSpace(_question.Text) && !MCPAnswerEngine.HasUsableQuestion(_question.Text))
+                _questionNote.Show(MessageTone.Info, "Add at least one specific word, such as a name, topic or date.");
+            else _questionNote.Clear();
+        }
+    }
+
+    private void ReviewChanged()
+    {
+        var where = Mode switch
+        {
+            MCPInsertMode.ReplaceSelection => "Replace the selected text",
+            MCPInsertMode.EndOfDocument => "At the end of the note",
+            MCPInsertMode.NewSection => "As a new section at the end",
+            _ => "At the cursor",
+        };
+        _summary.Text = $"Question: {(_question.Text ?? "").Trim()}\nMCP connection: {Server?.Name}\nMethod: {(_method.SelectedItem as MethodChoice)?.Title ?? "Let Tern choose"}\nAnswer goes: {where} in {_host.FileName}\nAI: {Writer?.Name}";
+        var methodPermission = ChosenTool is null ? "run the read-only methods needed" : "run the selected read-only method once";
+        _consent.Content = $"I allow Tern to send this to {Writer?.Name ?? "my AI connection"} and {methodPermission} on {Server?.Name}";
+        if (AiProblem() is { } problem) _consentNote.Show(MessageTone.Warning, problem);
+        else if (_consent.IsChecked == true) _consentNote.Show(MessageTone.Info, "Choose Next to start. Your note does not change until you choose Close on the last step.");
+        else _consentNote.Show(MessageTone.Info, "Nothing has been sent. Tick the box to continue.");
+    }
+
+    private async Task NextAsync()
+    {
+        if (_page == 3) { Apply(); return; }
+        if (_page < 2) { Show(_page + 1); return; }
+        Show(3);
+        await RunAsync();
+    }
+
+    private void Apply()
+    {
+        if (_result is not { } answer || Server is null) return;
+        if (!_host.Apply(answer, _question.Text?.Trim() ?? "", Mode))
+        {
+            _banner.Show(MessageTone.Error, "The note could not take the answer, for example because it was closed or became read-only. Choose Cancel to leave, or Start over after fixing the note.");
+            return;
+        }
+        _leaving = true;
+        Close();
+    }
+
+    private async Task CancelAsync()
+    {
+        if (_leaving) return;
+        var worth = _page > 0 || !string.IsNullOrWhiteSpace(_question.Text);
+        if (worth)
+        {
+            var choice = await PromptWindow.AskAsync(this, "Close without adding the answer?",
+                "Cancel closes this window and leaves your note exactly as it is." + (_result is not null ? " The answer found so far will be discarded." : ""),
+                ["Close without adding", "Keep working"], 1, 1, destructiveIndex: 0);
+            if (choice != 0) return;
+        }
+        _leaving = true;
+        Close();
+    }
+
+    private void StopRun()
+    {
+        var run = _run; _run = null;
+        try { run?.Cancel(); } catch (ObjectDisposedException) { }
+        _result = null;
+        _answerCard.IsVisible = _howCard.IsVisible = false;
+        _progress.IsVisible = false;
+    }
+
+    private void SetStage(int stage)
+    {
+        static string Mark(int now, int mine) => now > mine ? "✓  " : now == mine ? "●  " : "○  ";
+        string[] labels = ["Understanding your question and connecting", "Preparing the method and its values", "Asking the server", "Writing a short answer"];
+        for (var i = 0; i < _stages.Length; i++) _stages[i].Text = Mark(stage, i) + labels[i];
+        _stageList.IsVisible = stage < 4;
+    }
+
+    private async Task RunAsync()
+    {
+        StopRun();
+        if (Server is not { } server || Writer is not { } writer) return;
+        using var settings = _host.Ai.RequestSettings(writer.Id);
+        var question = (_question.Text ?? "").Trim();
+        using var run = new CancellationTokenSource();
+        _run = run;
+        _banner.Clear();
+        _status.Text = "Working on your question…";
+        _progress.IsVisible = true;
+        SetStage(0);
+        Refresh();
+        try
+        {
+            var progress = new Progress<int>(stage => { if (!_closed && ReferenceEquals(_run, run)) SetStage(stage); });
+            var preview = new System.Text.StringBuilder();
+            var previewLimit = Tern.App.AI.AIConfig.Limit("partialCharacters");
+            var partial = new Progress<string>(delta =>
+            {
+                if (_closed || _result is not null || run.IsCancellationRequested || !ReferenceEquals(_run, run) || preview.Length >= previewLimit) return;
+                preview.Append(delta.AsSpan(0, Math.Min(delta.Length, previewLimit - preview.Length)));
+                _answerText.Text = writer.TextPolicy.Restore(preview.ToString());
+                _source.Text = Tern.App.AI.AIConfig.Message("mcp.partialAnswer");
+                _answerCard.IsVisible = true;
+            });
+            if (_host.Runner is not null) await _methodDiscovery.WaitAsync(run.Token);
+            var tool = ChosenTool?.Name;
+            using var localRunner = _host.Runner is null ? new MCPAnswerRunner(_host.Ai) : null;
+            var runner = _host.Runner ?? localRunner!;
+            var answer = await Task.Run(() => runner.RunAsync(server.Id, writer.Id, question, progress, run.Token, tool, partial), run.Token);
+            if (_closed || !ReferenceEquals(_run, run)) return;
+            _result = answer;
+            _answerText.Text = answer.Markdown;
+            _source.Text = $"Source: {answer.Server} · {answer.Tool}";
+            _how.Text = $"Server: {answer.Server}\nTool: {answer.Tool}\nValues sent to the tool: {answer.ArgumentsJson}";
+            _answerCard.IsVisible = _howCard.IsVisible = true;
+            _status.Text = "Your answer is ready. Choose Close to add it to the note, or Back to change something.";
+            SetStage(4);
+        }
+        catch (OperationCanceledException) { if (!_closed && ReferenceEquals(_run, run)) _status.Text = "Stopped. Nothing was added to your note."; }
+        catch (Exception ex) when (ex is MCPAnswerException or InvalidOperationException or ArgumentException or IOException or TimeoutException or AIServiceException)
+        {
+            if (_closed || !ReferenceEquals(_run, run)) return;
+            _status.Text = "Tern could not finish. Your note has not changed.";
+            _stageList.IsVisible = false;
+            _banner.Show(MessageTone.Error, (ex is MCPAnswerException ? ex.Message : UserProblem.Plain(ex)) + " Choose Back to change a step, or Start over.");
+        }
+        finally
+        {
+            if (ReferenceEquals(_run, run))
+            {
+                _run = null;
+                if (_result is null) { _answerCard.IsVisible = false; _answerText.Text = ""; }
+            }
+            if (!_closed) { _progress.IsVisible = false; Refresh(); }
+        }
+    }
+}

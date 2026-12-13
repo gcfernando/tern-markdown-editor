@@ -105,6 +105,7 @@ public sealed class ActivityScope(ActivityFeed feed, Guid id) : IDisposable
         { State = ActivityState.WaitingForUser, Phase = ActivityFeed.DisplayText(phase, 512), Completed = null, Total = null });
     public void Queue(string phase) => feed.Update(Id, i => i with
         { State = ActivityState.Queued, Phase = ActivityFeed.DisplayText(phase, 512), Completed = null, Total = null });
+    public void DisableCancellation() => feed.Update(Id, i => i with { Cancel = null });
     public void Fail(string details) => feed.Update(Id, i => i with
         { State = ActivityState.Failed, Severity = ActivitySeverity.Error, Phase = i.Kind + " failed",
             Details = ActivityFeed.DisplayText(details, 4000), Cancel = null, Finished = DateTimeOffset.UtcNow });

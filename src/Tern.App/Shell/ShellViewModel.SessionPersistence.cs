@@ -9,8 +9,15 @@ public sealed partial class ShellViewModel
     private CancellationTokenSource? _pendingSessionSave;
     private long _sessionSaveGeneration;
     private int _sessionRestoreDepth;
+    private int _workspaceContextRestoreDepth;
+    private long _sessionRestoreGeneration;
     private bool _sessionExitCommitted;
     private WindowLayoutHint? _sessionWindow;
+    private string? _sessionSaveError;
+    private string SessionSaveFailure => _sessionSaveError ?? _sessionStore.LastSaveError?.Message ?? "The session could not be written.";
+
+    /// <summary>The already-loaded layout, available before document and workspace restoration starts.</summary>
+    public WindowLayoutHint? InitialSessionLayout => Settings.RestoreSession && !_sessionReset ? _sessionWindow : null;
 
     private void InitializeSessionPersistence()
     {
@@ -29,7 +36,7 @@ public sealed partial class ShellViewModel
         var documents = Tabs.Where(tab => tab.FilePath is not null).ToList();
         return new SessionSnapshot(Workspace?.Root,
             documents.Select(tab => new TabState(tab.FilePath!, GetViewState(tab)?.CaretOffset ?? 0,
-                GetViewState(tab)?.ScrollOffset ?? 0) { DiskSha256 = tab.Session.Baseline?.Sha256 }).ToList(),
+                GetViewState(tab)?.ScrollOffset ?? 0) { DiskSha256 = tab.SessionDiskSha256 }).ToList(),
             ActiveTab?.FilePath, _sessionWindow, new Dictionary<string, FileViewState>(_viewStates))
         {
             ActiveTabIndex = ActiveTab is { } active ? documents.IndexOf(active) : null,
@@ -50,7 +57,7 @@ public sealed partial class ShellViewModel
     {
         lock (_sessionPersistenceGate)
         {
-            if (_disposed || _sessionReset || _sessionExitCommitted || _sessionRestoreDepth > 0) return;
+            if (_disposed || _sessionReset || _sessionExitCommitted || _sessionRestoreDepth > 0 || _workspaceContextRestoreDepth > 0) return;
             CancelPendingSessionSave();
             // Collection/selection notifications run on the host's UI context. The writer only receives this snapshot.
             var snapshot = CaptureSessionSnapshot();
@@ -67,11 +74,15 @@ public sealed partial class ShellViewModel
             await Task.Delay(TimeSpan.FromMilliseconds(500), cancellation.Token).ConfigureAwait(false);
             lock (_sessionPersistenceGate)
             {
-                if (_disposed || _sessionReset || _sessionExitCommitted || _sessionRestoreDepth > 0
+                if (_disposed || _sessionReset || _sessionExitCommitted || _sessionRestoreDepth > 0 || _workspaceContextRestoreDepth > 0
                     || generation != _sessionSaveGeneration) return;
                 if (!_sessionStore.Save(snapshot))
-                    SetStatus("The session could not be saved: " + _sessionStore.LastSaveError?.Message
+                {
+                    _sessionSaveError = _sessionStore.LastSaveError?.Message;
+                    SetStatus("The session could not be saved: " + SessionSaveFailure
                         + " Open documents are unchanged; their last saved session will be used after a restart.", StatusSeverity.Warning);
+                }
+                else _sessionSaveError = null;
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

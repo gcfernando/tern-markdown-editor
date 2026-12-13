@@ -91,7 +91,7 @@ public sealed class KnowledgeReaderTests
 
         var result = await reader.AnswerAsync(conversation, request, [(source, note)], limits, CancellationToken.None);
 
-        var review = Assert.Single(sent.Where(prompt => prompt.Purpose == AIPurpose.AnswerReview));
+        var review = Assert.Single(sent, prompt => prompt.Purpose == AIPurpose.AnswerReview);
         Assert.Equal(AIPurpose.AnswerReview, result.Request.Prompt!.Purpose);
         Assert.Contains("improved existing cited answers", result.Answer.Answer);
         Assert.DoesNotContain("Added cited answers", result.Answer.Answer);
@@ -257,6 +257,18 @@ public sealed class KnowledgeReaderTests
         Assert.Contains(sent.Where(IsPart), part => part.Contains("14 April", StringComparison.Ordinal));
         Assert.False(result.Answer.InsufficientEvidence);
         Assert.Contains("100%", result.Coverage);
+    }
+
+    [Fact]
+    public void Coverage_counts_the_full_selected_workspace_beyond_the_integer_range()
+    {
+        var source = Source(1, "sample");
+        var text = new string('a', 1 << 20);
+        var count = int.MaxValue / text.Length + 1;
+        var (read, notRead, total) = KnowledgeReader.Within(Enumerable.Repeat((source, text), count).ToArray(), text.Length);
+        Assert.Equal((long)count * text.Length, total);
+        Assert.Single(read);
+        Assert.Equal(count - 1, notRead.Count);
     }
 
     [Fact]

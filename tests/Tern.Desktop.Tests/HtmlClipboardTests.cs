@@ -8,12 +8,12 @@ public sealed class HtmlClipboardTests
     internal static byte[] WindowsHtml(string fragment)
     {
         const string template = "Version:1.0\r\nStartHTML:{0:0000000000}\r\nEndHTML:{1:0000000000}\r\nStartFragment:{2:0000000000}\r\nEndFragment:{3:0000000000}\r\n";
-        var headerSize = Encoding.UTF8.GetByteCount(string.Format(template, 0, 0, 0, 0));
+        var headerSize = Encoding.UTF8.GetByteCount(string.Format(System.Globalization.CultureInfo.InvariantCulture, template, 0, 0, 0, 0));
         const string prefix = "<html><body>caf\u00e9<!--StartFragment-->";
         const string suffix = "<!--EndFragment--></body></html>";
         var start = headerSize + Encoding.UTF8.GetByteCount(prefix);
         var end = start + Encoding.UTF8.GetByteCount(fragment);
-        return Encoding.UTF8.GetBytes(string.Format(template, headerSize, end + Encoding.UTF8.GetByteCount(suffix), start, end) + prefix + fragment + suffix);
+        return Encoding.UTF8.GetBytes(string.Format(System.Globalization.CultureInfo.InvariantCulture, template, headerSize, end + Encoding.UTF8.GetByteCount(suffix), start, end) + prefix + fragment + suffix);
     }
 
     [Fact]

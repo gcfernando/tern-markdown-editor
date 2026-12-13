@@ -3,7 +3,7 @@ using Tern.App.Shell;
 namespace Tern.App.Tests;
 
 [CollectionDefinition("Diagnostic logging", DisableParallelization = true)]
-public sealed class DiagnosticLoggingCollection { }
+public sealed class DiagnosticLoggingDefinition { }
 
 [Collection("Diagnostic logging")]
 public sealed class DiagnosticLoggingTests

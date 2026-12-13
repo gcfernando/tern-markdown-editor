@@ -20,6 +20,6 @@ public sealed class SourceImageThumbnail : Border, IDisposable
         AutomationProperties.SetName(this, "Source image: " + alt);
     }
 
-    public bool IsLoaded => _image.State == ImageState.Loaded;
+    public new bool IsLoaded => _image.State == ImageState.Loaded;
     public void Dispose() => _image.Dispose();
 }

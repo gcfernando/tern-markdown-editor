@@ -21,7 +21,10 @@ public sealed class DiskDocumentTextProvider(long maximumBytes = DocumentFileSer
         try
         {
             if (CloudFiles.IsOnlineOnly(path)) return ValueTask.FromResult<string?>(null);
-            var bytes = SharedReads is { } shared ? shared.Read(path, () => ReadBytes(path)) : ReadBytes(path);
+            var bytes = SharedReads is { } shared
+                ? shared.Read(path, () => ReadBytes(path, cancellationToken), cancellationToken)
+                : ReadBytes(path, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult<string?>(bytes is null || bytes.Length > maximumBytes ? null : TextFileCodec.Decode(bytes).Text);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -31,16 +34,18 @@ public sealed class DiskDocumentTextProvider(long maximumBytes = DocumentFileSer
     }
 
     // Small notes read much faster synchronously than through overlapped I/O, and callers are already on worker threads.
-    private byte[]? ReadBytes(string path)
+    private byte[]? ReadBytes(string path, CancellationToken cancellationToken)
     {
-        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var sharing = FileIdentity.TryGetContentStamp(path) is null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, sharing);
         // Recheck on the opened handle: a file can grow after the directory scan.
         var length = RandomAccess.GetLength(handle);
         if (length > maximumBytes) return null;
         var bytes = new byte[length];
         for (var total = 0; total < bytes.Length;)
         {
-            var read = RandomAccess.Read(handle, bytes.AsSpan(total), total);
+            cancellationToken.ThrowIfCancellationRequested();
+            var read = RandomAccess.Read(handle, bytes.AsSpan(total, Math.Min(bytes.Length - total, 256 * 1024)), total);
             if (read == 0) throw new EndOfStreamException();
             total += read;
         }
@@ -73,6 +78,30 @@ public sealed class OverlayTextProvider : IDocumentTextProvider
         lock (_gate)
         {
             _buffers.Remove(WorkspacePaths.Normalize(path));
+        }
+    }
+
+    public bool Contains(string path)
+    {
+        lock (_gate)
+        {
+            return _buffers.ContainsKey(WorkspacePaths.Normalize(path));
+        }
+    }
+
+    public IReadOnlyList<string> BufferedPaths()
+    {
+        lock (_gate)
+        {
+            return [.. _buffers.Keys];
+        }
+    }
+
+    public long? BufferedTextBytes(string path)
+    {
+        lock (_gate)
+        {
+            return _buffers.TryGetValue(WorkspacePaths.Normalize(path), out var text) ? (long)text.Length * sizeof(char) : null;
         }
     }
 

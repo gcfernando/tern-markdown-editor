@@ -16,6 +16,9 @@ public partial class MainWindow
         {
             bool? state = item.Tag switch
             {
+                CommandIds.ViewSource => _shell.ViewMode == ViewMode.Source,
+                CommandIds.ViewSplit => _shell.ViewMode == ViewMode.Split,
+                CommandIds.ViewReading => _shell.ViewMode == ViewMode.Reading,
                 CommandIds.ToggleSidebar => Sidebar.IsVisible,
                 CommandIds.ToggleRightPanel => RightPanel.IsVisible,
                 CommandIds.ToggleReference => ReferencePane.IsVisible,
@@ -27,11 +30,21 @@ public partial class MainWindow
                 "Harbor" => _shell.Settings.Theme == ThemeChoice.Harbor,
                 "Linen" => _shell.Settings.Theme == ThemeChoice.Linen,
                 "Mist" => _shell.Settings.Theme == ThemeChoice.Mist,
+                "WindowsLight" => _shell.Settings.Theme == ThemeChoice.WindowsLight,
+                "WindowsDark" => _shell.Settings.Theme == ThemeChoice.WindowsDark,
+                "OfficeWhite" => _shell.Settings.Theme == ThemeChoice.OfficeWhite,
+                "OfficeColorful" => _shell.Settings.Theme == ThemeChoice.OfficeColorful,
+                "OfficeDarkGray" => _shell.Settings.Theme == ThemeChoice.OfficeDarkGray,
+                "Sepia" => _shell.Settings.Theme == ThemeChoice.Sepia,
+                "Nord" => _shell.Settings.Theme == ThemeChoice.Nord,
                 _ => null
             };
             if (state is { } check) item.IsChecked = check;
         }
     }
+
+    private const string AIProviderNeededTip = "Set up an AI provider in Settings to use this";
+    private bool HasAIProvider => _aiWorkspace.Connections.Any(connection => connection.CanWrite);
 
     private static IEnumerable<MenuItem> MenuDescendants(MenuItem root)
     {
@@ -39,14 +52,14 @@ public partial class MainWindow
         foreach (var child in root.Items.OfType<MenuItem>().SelectMany(MenuDescendants)) yield return child;
     }
 
-    private void OnThemeMenuClick(object? sender, RoutedEventArgs e)
+    private async void OnThemeMenuClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem { Tag: string value } || !Enum.TryParse<ThemeChoice>(value, out var theme)) return;
         e.Handled = true;
         _shell.Settings.Theme = theme;
         ApplyTheme();
         RebuildPreview();
-        _shell.SaveSettings();
+        await _shell.SaveSettingsAsync();
     }
 
     private void OnOpenRecentSubmenuOpened(object? sender, RoutedEventArgs e)

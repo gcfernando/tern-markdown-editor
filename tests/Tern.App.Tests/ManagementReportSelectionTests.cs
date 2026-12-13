@@ -6,13 +6,15 @@ namespace Tern.App.Tests;
 
 public sealed class ManagementReportSelectionTests
 {
+    private static readonly int[] EvidenceIds = [1];
+
     private static readonly KnowledgeSource First = new(1, @"C:\synthetic", @"C:\synthetic\First.md", "First.md", "First", null, 1, "", "", []);
     private static readonly KnowledgeSource Second = First with { Id = 2, Path = @"C:\synthetic\Second.md", RelativePath = "Second.md", Title = "Second" };
     private const string Basic = "## Budget\nCash is €2,400.\n";
     private static string Candidate(string quote = "Cash is EUR2,400.") => JsonSerializer.Serialize(new
     {
         title = "Proposal", headline = "Review the proposal", recommendation = "The sponsor approved the budget.",
-        findings = new[] { new { title = "Budget", kind = "Fact", detail = "Cash is €2,400.", evidenceIds = new[] { 1 } } },
+        findings = new[] { new { title = "Budget", kind = "Fact", detail = "Cash is €2,400.", evidenceIds = EvidenceIds } },
         evidence = new[] { new { id = 1, sourceId = 1, fact = "Requested cash", quote, line = 0 } },
     });
     private static string Plan(int first, int last, int evidenceId = 1, int sourceId = 1) => JsonSerializer.Serialize(new

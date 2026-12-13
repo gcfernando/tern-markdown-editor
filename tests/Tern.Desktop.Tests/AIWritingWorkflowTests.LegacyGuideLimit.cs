@@ -1,5 +1,6 @@
 using System.Reflection;
 using Avalonia.Headless.XUnit;
+using Tern.Desktop.Services;
 using Tern.Desktop.Views;
 
 namespace Tern.Desktop.Tests;
@@ -19,7 +20,9 @@ public sealed partial class AIWritingWorkflowTests
 
         var answer = await (Task<string>)callback.Invoke(f.Window, [question, CancellationToken.None])!;
 
-        Assert.Equal("Answer", answer);
+        var guide = Assert.Single(GuideQuestionPrompt.Relevant(f.Shell.Registry, question).Take(1));
+        Assert.Equal("The service's answer could not be checked. Closest installed guide:\n\n" +
+            GuideQuestionPrompt.Format([guide]), answer);
         var prompt = Assert.Single(sent);
         Assert.InRange(prompt.Length, question.Length, limit);
         Assert.EndsWith(question, prompt);

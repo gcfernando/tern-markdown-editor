@@ -255,11 +255,31 @@ public sealed class DeletionWorkflowTests
         Assert.True(await fixture.Shell.DeleteFileAsync(path, recycle));
         Assert.Empty(await fixture.Shell.HistoryStore.ReadAsync(path));
         Assert.True(fixture.Shell.HistoryStore.HasTrashedHistory(path));
+        Assert.Contains(RecycleMessages.HistoryNotice, fixture.Shell.StatusMessage);
 
         File.Move(recycle.MovedPath!, path);
         var versions = await fixture.Shell.HistoryStore.ReadAsync(path);
         Assert.Equal(["Saved text\n", "First\n"], versions.Select(v => v.Text));
         Assert.False(fixture.Shell.HistoryStore.HasTrashedHistory(path));
+    }
+
+    [Fact]
+    public async Task Private_workspace_recycle_does_not_claim_saved_history_or_recovery_exists()
+    {
+        using var fixture = new ShellFixture();
+        var path = await fixture.WriteAsync("private.md", "Saved\n");
+        Assert.True(await fixture.Shell.OpenWorkspaceAsync(fixture.Docs));
+        Assert.True(await fixture.Shell.SetWorkspacePrivateAsync(fixture.Shell.Workspace!, true));
+        var tab = (await fixture.Shell.OpenFileAsync(path))!;
+        tab.ApplyEdits([TextEdit.Insert(0, "Unsaved ")]);
+        fixture.Dialogs.DeleteChoice = true;
+
+        Assert.True(await fixture.Shell.DeleteFileAsync(path, new FakeRecycle(fixture.Root.File("fake-recycle"))));
+
+        Assert.Contains(RecycleMessages.HistoryNotice, fixture.Shell.StatusMessage);
+        Assert.Empty(await fixture.Shell.HistoryStore.ReadAsync(path));
+        Assert.False(fixture.Shell.HistoryStore.HasTrashedHistory(path));
+        Assert.DoesNotContain(fixture.Shell.RecoveryStore.Scan().Entries, entry => entry.Record.OriginalPath == path);
     }
 
     [Fact]

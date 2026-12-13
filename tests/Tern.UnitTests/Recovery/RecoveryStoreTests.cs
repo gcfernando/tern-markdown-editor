@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Tern.Domain.Text;
 using Tern.Recovery;
 
@@ -96,6 +98,65 @@ public sealed class RecoveryStoreTests : IDisposable
         finally { File.Delete(outside); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Damaged_cleanup_keeps_a_checkpoint_repaired_after_the_scan(bool quarantine)
+    {
+        var store = new RecoveryStore(_dir);
+        var original = Record(Guid.NewGuid(), "recoverable", 1);
+        await store.WriteCheckpointAsync(original);
+        var path = Assert.Single(Directory.EnumerateFiles(_dir, "*.tern-recovery"));
+        var valid = await File.ReadAllBytesAsync(path);
+        await File.WriteAllTextAsync(path, "damaged");
+        var damaged = Assert.Single(store.Scan().Corrupt);
+        await File.WriteAllBytesAsync(path, valid);
+
+        var removed = quarantine ? await store.QuarantineAsync([damaged]) : await store.DeleteDamagedAsync([damaged]);
+
+        Assert.Equal(0, removed);
+        Assert.Equal(original, Assert.Single(store.Scan().Entries).Record);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_reviewed_unopenable_protected_checkpoint_can_be_explicitly_removed_or_kept(bool quarantine)
+    {
+        var store = new RecoveryStore(_dir);
+        var original = Record(Guid.NewGuid(), "recoverable", 1);
+        await store.WriteCheckpointAsync(original);
+        var path = Assert.Single(Directory.EnumerateFiles(_dir, "*.tern-recovery"));
+        await File.WriteAllBytesAsync(path, [.. "TERNDP01"u8.ToArray(), 1, 2, 3]);
+        var damaged = Assert.Single(store.Scan().Corrupt);
+
+        var removed = quarantine ? await store.QuarantineAsync([damaged]) : await store.DeleteDamagedAsync([damaged]);
+
+        Assert.Equal(1, removed);
+        Assert.False(File.Exists(path));
+        if (quarantine) Assert.True(File.Exists(Path.Combine(store.DamagedDirectory, Path.GetFileName(path))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Damaged_cleanup_keeps_a_different_unreadable_generation_after_review(bool quarantine)
+    {
+        var store = new RecoveryStore(_dir);
+        var original = Record(Guid.NewGuid(), "recoverable", 1);
+        await store.WriteCheckpointAsync(original);
+        var path = Assert.Single(Directory.EnumerateFiles(_dir, "*.tern-recovery"));
+        await File.WriteAllBytesAsync(path, [.. "TERNDP01"u8.ToArray(), 1, 2, 3]);
+        var damaged = Assert.Single(store.Scan().Corrupt);
+        byte[] replacement = [.. "TERNDP01"u8.ToArray(), 3, 2, 1];
+        await File.WriteAllBytesAsync(path, replacement);
+
+        var removed = quarantine ? await store.QuarantineAsync([damaged]) : await store.DeleteDamagedAsync([damaged]);
+
+        Assert.Equal(0, removed);
+        Assert.Equal(replacement, await File.ReadAllBytesAsync(path));
+    }
+
     [Fact]
     public async Task Overlapping_scheduler_flushes_leave_the_newest_revision_recoverable()
     {
@@ -112,6 +173,66 @@ public sealed class RecoveryStoreTests : IDisposable
         Assert.All(await Task.WhenAll(first, second), success => Assert.True(success));
         Assert.Equal(session.GetSnapshot().Text, Assert.Single(store.Scan().Entries).Record.Text);
         Assert.Contains(written, r => r.Revision == session.Revision);
+    }
+
+    [Fact]
+    public async Task Stale_equal_text_verification_never_retires_a_dirty_recovery_checkpoint()
+    {
+        var saved = new string('a', 100_000);
+        var session = new Tern.Domain.Documents.DocumentSession("a.md", saved, TextFileFormat.NewFileDefault, null);
+        session.ContentVerificationRequested += (_, _) => { };
+        var store = new RecoveryStore(_dir);
+        using var scheduler = new RecoveryScheduler(store, TimeSpan.FromHours(1));
+        scheduler.Track(session);
+
+        session.ApplyEdits([new TextEdit(0, 1, "b")]);
+        Assert.True(await scheduler.FlushAllAsync());
+        Assert.Single(store.Scan().Entries);
+        session.ApplyEdits([new TextEdit(0, 1, "a")]);
+        var staleRevision = session.TextRevision;
+        session.ApplyEdits([new TextEdit(0, 1, "c")]);
+        session.CompleteContentVerification(staleRevision, Tern.Domain.Documents.ContentHasher.Hash(saved));
+        Assert.True(session.IsDirty);
+        Assert.Single(store.Scan().Entries);
+
+        session.ApplyEdits([new TextEdit(0, 1, "a")]);
+        Assert.True(session.IsDirty);
+        session.CompleteContentVerification(session.TextRevision, Tern.Domain.Documents.ContentHasher.Hash(saved));
+        Assert.False(session.IsDirty);
+        Assert.Empty(store.Scan().Entries);
+    }
+
+    [Fact]
+    public async Task Crash_flush_timeout_keeps_the_session_write_gate_until_the_checkpoint_finishes()
+    {
+        var store = new RecoveryStore(_dir);
+        using var enteredFlush = new ManualResetEventSlim();
+        using var releaseFlush = new ManualResetEventSlim();
+        var blockFirstFlush = 1;
+        store.CheckpointPhase = phase =>
+        {
+            if (phase == "payload-written-before-flush" && Interlocked.Exchange(ref blockFirstFlush, 0) == 1)
+            {
+                enteredFlush.Set();
+                releaseFlush.Wait();
+            }
+        };
+        var session = new Tern.Domain.Documents.DocumentSession("a.md", "", TextFileFormat.NewFileDefault, null);
+        using var scheduler = new RecoveryScheduler(store, TimeSpan.FromHours(1));
+        scheduler.Track(session);
+        session.ApplyEdits([TextEdit.Insert(0, "dirty")]);
+
+        Assert.False(scheduler.TryFlushCapturedForCrash(TimeSpan.FromSeconds(1)));
+        var normalFlush = scheduler.FlushAllAsync();
+        try
+        {
+            Assert.True(enteredFlush.Wait(TimeSpan.FromSeconds(5)));
+            await Task.Delay(50);
+            Assert.False(normalFlush.IsCompleted);
+        }
+        finally { releaseFlush.Set(); }
+        Assert.True(await normalFlush);
+        Assert.Equal("dirty", Assert.Single(store.Scan().Entries).Record.Text);
     }
 
     [Fact]
@@ -203,6 +324,154 @@ public sealed class RecoveryStoreTests : IDisposable
         store.Retire(id);
 
         Assert.Empty(store.Scan().Entries);
+    }
+
+    [Fact]
+    public async Task Reviewed_retirement_waits_for_an_inflight_writer_and_preserves_its_newer_record()
+    {
+        var store = new RecoveryStore(_dir);
+        var writerStore = new RecoveryStore(_dir);
+        var original = Record(Guid.NewGuid(), "reviewed", 1);
+        await store.WriteCheckpointAsync(original);
+        var newer = original with { Revision = 2, SavedAtUtc = DateTime.UtcNow.AddSeconds(1), Text = "newer" };
+        using var release = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        writerStore.CheckpointPhase = phase =>
+        {
+            if (phase != "flushed-before-publish") return;
+            started.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Synthetic checkpoint write timed out.");
+        };
+        var writer = Task.Run(() => writerStore.WriteCheckpointAsync(newer));
+        Task<RecoveryRetirement>? retirement = null;
+        var waited = false;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            retirement = store.RetireIfUnchangedAsync(original);
+            await Task.Delay(150);
+            waited = !retirement.IsCompleted;
+            Assert.False(store.Retire(original.SessionId));
+        }
+        finally { release.Set(); }
+
+        await writer;
+        var result = await retirement!;
+        Assert.True(waited, "Reviewed retirement must wait until the in-flight write is published.");
+        Assert.False(result.Retired);
+        Assert.Contains("changed", result.Problem);
+        Assert.Equal(newer, Assert.Single(store.Scan().Entries).Record);
+    }
+
+    [Fact]
+    public async Task Reviewed_retirement_keeps_unreadable_generations_for_separate_review()
+    {
+        var store = new RecoveryStore(_dir);
+        var original = Record(Guid.NewGuid(), "readable", 1);
+        await store.WriteCheckpointAsync(original);
+        var damaged = Path.Combine(_dir, $"{original.SessionId:N}.00000002.tern-recovery");
+        await File.WriteAllTextAsync(damaged, "unreadable newer generation");
+
+        var result = await store.RetireIfUnchangedAsync(original);
+
+        Assert.False(result.Retired);
+        Assert.Contains("could not be verified", result.Problem);
+        Assert.True(File.Exists(damaged));
+        Assert.Equal(original, Assert.Single(store.Scan().Entries).Record);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reviewed_transfer_keeps_its_successor_durable_until_the_original_is_retired(bool sameStripe)
+    {
+        var store = new RecoveryStore(_dir);
+        var otherStore = new RecoveryStore(_dir);
+        var original = Record(Guid.NewGuid(), "recoverable", 1);
+        var successorBytes = original.SessionId.ToByteArray();
+        successorBytes[1] ^= 0x5a;
+        if (!sameStripe) successorBytes[0] ^= 0x80;
+        var successor = Record(new Guid(successorBytes), original.Text, 4) with { Format = original.Format };
+        await store.WriteCheckpointAsync(original);
+        await store.WriteCheckpointAsync(successor);
+        using var release = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.RetirementPhase = phase =>
+        {
+            if (phase != "before-retire") return;
+            started.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Synthetic retirement timed out.");
+        };
+        var transfer = store.RetireIfProtectedAsync(original, successor);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(otherStore.Retire(successor.SessionId));
+        }
+        finally { release.Set(); }
+
+        Assert.True((await transfer).Retired);
+        Assert.Equal(successor, Assert.Single(store.Scan().Entries).Record);
+    }
+
+    [Fact]
+    public async Task Reviewed_transfer_keeps_the_original_when_the_successor_changes_before_commit()
+    {
+        var store = new RecoveryStore(_dir);
+        var original = Record(Guid.NewGuid(), "recoverable", 1);
+        var successor = Record(Guid.NewGuid(), original.Text, 4) with { Format = original.Format };
+        await store.WriteCheckpointAsync(original);
+        await store.WriteCheckpointAsync(successor);
+        var newer = successor with { Revision = 5, SavedAtUtc = DateTime.UtcNow.AddSeconds(1), Text = "newer" };
+        await store.WriteCheckpointAsync(newer);
+
+        var result = await store.RetireIfProtectedAsync(original, successor);
+
+        Assert.False(result.Retired);
+        Assert.Contains("replacement", result.Problem);
+        var entries = store.Scan().Entries;
+        Assert.Contains(entries, entry => entry.Record == original);
+        Assert.Contains(entries, entry => entry.Record == newer);
+    }
+
+    [Fact]
+    public async Task Rewriting_a_stale_recovery_path_does_not_replace_newer_content()
+    {
+        var store = new RecoveryStore(_dir);
+        var original = Record(Guid.NewGuid(), "reviewed", 1);
+        await store.WriteCheckpointAsync(original);
+        var path = Assert.Single(Directory.EnumerateFiles(_dir, "*.tern-recovery"));
+        var bytes = await File.ReadAllBytesAsync(path);
+        var headerLength = BitConverter.ToInt32(bytes, 8);
+        var header = JsonNode.Parse(bytes.AsSpan(12, headerLength))!.AsObject();
+        header["OwnerStartTicks"] = 0;
+        var updatedHeader = JsonSerializer.SerializeToUtf8Bytes(header);
+        var updated = new byte[12 + updatedHeader.Length + bytes.Length - 12 - headerLength];
+        bytes.AsSpan(0, 8).CopyTo(updated);
+        BitConverter.GetBytes(updatedHeader.Length).CopyTo(updated, 8);
+        updatedHeader.CopyTo(updated, 12);
+        bytes.AsSpan(12 + headerLength).CopyTo(updated.AsSpan(12 + updatedHeader.Length));
+        await File.WriteAllBytesAsync(path, updated);
+
+        using var release = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rewrite = Task.Run(() => store.RewriteOriginalPathsAsync(_ =>
+        {
+            started.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new IOException("Synthetic path rewrite timed out.");
+            return @"C:\docs\moved.md";
+        }));
+        var newer = original with { Revision = 2, SavedAtUtc = DateTime.UtcNow.AddSeconds(1), Text = "newer" };
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await new RecoveryStore(_dir).WriteCheckpointAsync(newer);
+        }
+        finally { release.Set(); }
+
+        var error = await Assert.ThrowsAsync<IOException>(() => rewrite);
+        Assert.Contains("changed", error.Message);
+        Assert.Equal(newer, Assert.Single(store.Scan().Entries).Record);
     }
 
     [Fact]
@@ -330,6 +599,59 @@ public sealed class RecoveryStoreTests : IDisposable
 
         session.MarkSaved(session.GetSnapshot(), session.Format, new Tern.Domain.Documents.DiskBaseline(1, DateTime.UtcNow, "x"));
         await WaitFor(() => store.Scan().Entries.Count == 0);
+    }
+
+    [Fact]
+    public void Crash_flush_captures_on_owner_context_and_reports_worker_context_unavailability()
+    {
+        var previous = SynchronizationContext.Current;
+        var ownerContext = new NonPumpingSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(ownerContext);
+        try
+        {
+            var store = new RecoveryStore(_dir);
+            var session = new Tern.Domain.Documents.DocumentSession("crash.md", "before", TextFileFormat.NewFileDefault, null);
+            using var scheduler = new RecoveryScheduler(store, TimeSpan.FromHours(1));
+            scheduler.Track(session);
+            session.ApplyEdits([TextEdit.Insert(session.Buffer.Length, " unsaved")]);
+
+            Assert.True(scheduler.TryFlushCapturedForCrash(TimeSpan.FromSeconds(3)));
+            Assert.Equal("before unsaved", Assert.Single(store.Scan().Entries).Record.Text);
+            SynchronizationContext.SetSynchronizationContext(null);
+            session.ApplyEdits([TextEdit.Insert(session.Buffer.Length, " again")]);
+            Assert.True(scheduler.TryFlushCapturedForCrash(TimeSpan.FromSeconds(3)));
+            Assert.Equal("before unsaved again", Assert.Single(store.Scan().Entries).Record.Text);
+            SynchronizationContext.SetSynchronizationContext(ownerContext);
+            Assert.False(FlushFromWorker(scheduler, ownerContext));
+            var restricted = new Tern.Domain.Documents.DocumentSession("private.md", "", TextFileFormat.NewFileDefault, null);
+            scheduler.Track(restricted, allowCheckpoint: () => false);
+            restricted.ApplyEdits([TextEdit.Insert(0, "private text")]);
+            Assert.False(scheduler.TryFlushCapturedForCrash(TimeSpan.FromSeconds(3)));
+            Assert.Single(store.Scan().Entries);
+            Assert.False(FlushFromWorker(scheduler, null));
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    private static bool FlushFromWorker(RecoveryScheduler scheduler, SynchronizationContext? context)
+    {
+        bool saved = false;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var worker = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+            try { saved = scheduler.TryFlushCapturedForCrash(TimeSpan.FromSeconds(1)); }
+            catch (Exception error) { failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error); }
+        }) { IsBackground = true };
+        worker.Start();
+        Assert.True(worker.Join(TimeSpan.FromSeconds(10)), "The crash flush worker did not finish within its deadline.");
+        failure?.Throw();
+        return saved;
+    }
+
+    private sealed class NonPumpingSynchronizationContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) { }
     }
 
     private static async Task WaitFor(Func<bool> condition)

@@ -11,12 +11,54 @@ namespace Tern.Desktop.Views;
 public partial class MainWindow
 {
     private bool _libraryRightPress;
+    private TreeRow? _repeatTreeFile;
     private readonly Dictionary<string, CancellationTokenSource> _onlineRequests = new(StringComparer.Ordinal);
     internal Func<MarkdownUrlLoader> OnlineLoaderFactory { get; set; } = () => new MarkdownUrlLoader();
     private void OnLibraryContextClosed(object? sender, RoutedEventArgs e) => _libraryRightPress = false;
 
     private void TrackLibraryPointer(object? sender, PointerPressedEventArgs e)
-        => _libraryRightPress = e.GetCurrentPoint(this).Properties.IsRightButtonPressed;
+    {
+        var properties = e.GetCurrentPoint(this).Properties;
+        _libraryRightPress = properties.IsRightButtonPressed;
+        _repeatTreeFile = ReferenceEquals(sender, FileTree) && properties.IsLeftButtonPressed
+            && FileTree.SelectedItem is TreeRow { IsDirectory: false, IsSection: false } selected
+            && ReferenceEquals(TreeRowFromInput(e.Source), selected) ? selected : null;
+    }
+
+    private TreeRow? TreeRowFromInput(object? source)
+    {
+        if (source is not Avalonia.Visual visual) return null;
+        foreach (var item in visual.GetSelfAndVisualAncestors().TakeWhile(item => !ReferenceEquals(item, FileTree)))
+        {
+            if (item is Button or TextBox or ComboBox or RangeBase or SelectableTextBlock) return null;
+            if (item is TreeViewItem container) return container.DataContext as TreeRow;
+        }
+        return null;
+    }
+
+    private async void OnTreeTapped(object? sender, TappedEventArgs e)
+    {
+        var selected = _repeatTreeFile;
+        _repeatTreeFile = null;
+        if (selected is null || !ReferenceEquals(FileTree.SelectedItem, selected)
+            || !ReferenceEquals(TreeRowFromInput(e.Source), selected)) return;
+        await ActivateTreeRowAsync(selected);
+    }
+
+    private async void OnTreeActivateKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers != KeyModifiers.None || e.Key is not (Key.Enter or Key.Space)) return;
+        var row = TreeRowFromInput(e.Source)
+            ?? (ReferenceEquals(e.Source, FileTree) ? FileTree.SelectedItem as TreeRow : null);
+        if (row is not { IsDirectory: false, IsSection: false }) return;
+        e.Handled = true;
+        if (!ReferenceEquals(FileTree.SelectedItem, row))
+        {
+            FileTree.SelectedItem = row;
+            return;
+        }
+        await ActivateTreeRowAsync(row);
+    }
 
     private async void OnLibraryOpenContextClick(object? sender, RoutedEventArgs e)
     {

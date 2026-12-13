@@ -104,9 +104,9 @@ public sealed partial class ShellViewModel
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { warnings.Add("Workspace refresh failed: " + PlainProblem(ex)); }
             }
             LastRenameRepairPlan = null;
-            if (!SaveSession()) warnings.Add("The updated session could not be saved: " + _sessionStore.LastSaveError?.Message);
+            if (!SaveSession()) warnings.Add("The updated session could not be saved: " + SessionSaveFailure);
             SetStatus(warnings.Count == 0
-                ? "Moved the file to the Windows Recycle Bin. Its history is kept for 30 days and restored if the file comes back."
+                ? "Moved the file to the Windows Recycle Bin. " + RecycleMessages.HistoryNotice
                 : "The file was moved to the Recycle Bin. " + string.Join(" ", warnings),
                 warnings.Count == 0 ? StatusSeverity.Success : StatusSeverity.Warning);
             activity.Complete(warnings.Count > 0 ? string.Join(" ", warnings) : null, warnings.Count > 0,

@@ -5,6 +5,50 @@ namespace Tern.App.Tests;
 
 public sealed class KnowledgeNaturalQuestionTests
 {
+    [Fact]
+    public async Task Workspace_wide_terms_alone_do_not_qualify_as_evidence_for_a_distinct_subject()
+    {
+        using var fixture = new ShellFixture();
+        var common = "word" + Guid.NewGuid().ToString("N");
+        var distinct = "topic" + Guid.NewGuid().ToString("N");
+        var target = Guid.NewGuid().ToString("N") + ".md";
+        await fixture.WriteAsync(target, $"# Reading\n{common} {distinct}");
+        for (int i = 0; i < 12; i++)
+            await fixture.WriteAsync(Guid.NewGuid().ToString("N") + ".md", $"# Reading\n{common}");
+        using var workspace = await WorkspaceSession.OpenAsync(fixture.Docs, fixture.Root.File("index"));
+        var result = await new KnowledgeRetrieval().SearchAsync(workspace, $"{common} {distinct}", new());
+        Assert.Equal(target, Assert.Single(result.Sources).RelativePath);
+        Assert.False(result.Coverage.WeakMatch);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Original_question_terms_locate_evidence_even_when_expansion_terms_dominate_other_sections(bool reverse)
+    {
+        var original = Guid.NewGuid().ToString("N");
+        var expanded = Guid.NewGuid().ToString("N");
+        var repeated = string.Join(' ', Enumerable.Repeat(expanded, 30));
+        string[] lines = reverse ? ["# A", original, "# B", repeated] : ["# B", repeated, "# A", original];
+        Tern.Markdown.HeadingInfo[] headings = [new(1, lines[0], "", 1, default), new(1, lines[2], "", 3, default)];
+        var result = KnowledgeRanking.BestPassages(lines, headings, [expanded, original],
+            stem => stem == expanded ? 100 : 1, original.Length + "# A\n".Length, 0,
+            new HashSet<string>(StringComparer.Ordinal) { original });
+        Assert.Contains(original, result.Excerpt, StringComparison.Ordinal);
+        Assert.DoesNotContain(expanded, result.Excerpt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Query_expansion_respects_the_selected_stem_limit_and_keeps_distinct_original_terms_first()
+    {
+        using var settings = AI.AIConfig.ForRequest(new Dictionary<string, int> { ["knowledge.rankingMaxStems"] = 2 });
+        var opaque = Guid.NewGuid().ToString("N");
+        var concepts = KnowledgeRanking.Plan("", ["17.52", opaque, "additional"], ["another", "extra"]);
+        Assert.Equal(2, concepts.Sum(concept => concept.Stems.Count));
+        Assert.Equal("17.52", concepts[0].Label);
+        Assert.Equal(opaque, concepts[1].Label);
+    }
+
     [Theory]
     [InlineData("What are the latest features talks abour in 1.0.6", "1.0.6")]
     [InlineData("Which improvements came with v3.17.42-rc.4?", "3.17.42-rc.4")]

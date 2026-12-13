@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -16,6 +16,8 @@ namespace Tern.Desktop.Tests;
 
 public class FeatureDiscoveryTests
 {
+    private static readonly string[] ExpectedTabs = ["Outline", "Links", "Details"];
+
     private static T Find<T>(Visual root, string name) where T : Control => root.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetName(c) == name);
     private static Button Button(Visual root, string content) => root.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, content));
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
@@ -80,7 +82,7 @@ public class FeatureDiscoveryTests
         var window = new HelpWindow(fixture.Shell.Registry);
         window.Show(fixture.Window);
         await Settle();
-        Find<TextBox>(window, "Search feature help").Text = "BOM";
+        Find<ProseBox>(window, "Search feature help").Text = "BOM";
         await Settle();
         var results = Find<ListBox>(window, "Feature search results");
         results.SelectedItem = results.Items.OfType<FeatureHelp>().Single(f => f.Id == "editor.encoding");
@@ -126,13 +128,13 @@ public class FeatureDiscoveryTests
     }
 
     [AvaloniaFact]
-    public async Task Inspector_has_four_sections_and_contextual_help_selects_the_exact_feature()
+    public async Task Inspector_has_three_sections_and_contextual_help_selects_the_exact_feature()
     {
         using var fixture = new DesktopFixture();
         await fixture.Shell.OpenFileAsync(await fixture.WriteAsync("guide.md", "---\ntags: [writing]\n---\n# Heading\n\nA [link](target.md).\n"));
         await Settle();
         var inspector = Find<TabControl>(fixture.Window, "Document inspector sections");
-        Assert.Equal(new[] { "Outline", "Links", "Details", "History" }, inspector.Items.OfType<TabItem>().Select(t => t.Header?.ToString()).ToArray());
+        Assert.Equal(ExpectedTabs, inspector.Items.OfType<TabItem>().Select(t => t.Header?.ToString()).ToArray());
 
         async Task Verify(Button button, string featureId)
         {
@@ -154,9 +156,6 @@ public class FeatureDiscoveryTests
         inspector.SelectedItem = inspector.Items.OfType<TabItem>().Single(t => Equals(t.Header, "Details"));
         await Settle();
         await Verify(Button(fixture.Window, "Learn about tags"), "inspector.tags");
-        inspector.SelectedItem = inspector.Items.OfType<TabItem>().Single(t => Equals(t.Header, "History"));
-        await Settle();
-        await Verify(Button(fixture.Window, "How version history works"), CommandIds.ShowHistory);
     }
 
     [AvaloniaFact]

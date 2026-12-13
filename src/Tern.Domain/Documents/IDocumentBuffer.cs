@@ -20,6 +20,16 @@ public interface IDocumentBuffer
     /// <summary>Allows editor buffers to report length without materializing their full text.</summary>
     int Length => GetText().Length;
 
+    /// <summary>
+    /// Captures the current text on the buffer's owning context. The returned function can be
+    /// called on a worker and must return the text as it was at capture time.
+    /// </summary>
+    Func<string> CaptureTextSnapshot()
+    {
+        var text = GetText();
+        return () => text;
+    }
+
     /// <summary>Applies edits (all expressed against the current text) as one undoable transaction.</summary>
     void Apply(IReadOnlyList<TextEdit> edits);
 }
@@ -32,6 +42,8 @@ public sealed class StringDocumentBuffer(string text) : IDocumentBuffer
     public event EventHandler<BufferChangedEventArgs>? Changed;
 
     public string GetText() => _text;
+
+    public int Length => _text.Length;
 
     public void Apply(IReadOnlyList<TextEdit> edits)
     {

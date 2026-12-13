@@ -12,9 +12,9 @@ public sealed class ReadableTextTests
         Assert.Contains("Details: Important", text);
         Assert.Contains("Open: Read [L1]", text);
         Assert.Contains("Read again [L1]", text);
-        Assert.Single(text.Split('\n').Where(l => l == "[L1] https://example.com/a/long/path"));
+        Assert.Single(text.Split('\n'), l => l == "[L1] https://example.com/a/long/path");
         Assert.DoesNotContain(text.Split('\n'), l => l.Contains('|'));
-        Assert.All(text.Split('\n').Where(l => !l.StartsWith("[L")), l => Assert.True(l.Length <= 80, l));
+        Assert.All(text.Split('\n').Where(l => !l.StartsWith("[L", StringComparison.Ordinal)), l => Assert.True(l.Length <= 80, l));
     }
 
     [Fact]
@@ -25,7 +25,7 @@ public sealed class ReadableTextTests
         Assert.Contains("  - child", text);
         Assert.Contains("        print('日本語 😀')", text);
         Assert.DoesNotContain('\uFFFD', text);
-        Assert.All(text.Split('\n').Where(l => !l.StartsWith("    ")), l => Assert.True(l.Length <= 40, l));
+        Assert.All(text.Split('\n').Where(l => !l.StartsWith("    ", StringComparison.Ordinal)), l => Assert.True(l.Length <= 40, l));
         Assert.StartsWith("    first", PlainTextExporter.Export("```\nfirst\n```"));
     }
 

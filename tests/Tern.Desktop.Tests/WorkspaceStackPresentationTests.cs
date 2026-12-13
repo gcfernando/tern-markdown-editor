@@ -218,6 +218,9 @@ public sealed class WorkspaceStackPresentationTests
         var list = fixture.Window.FindControl<ListBox>("SideList")!;
         Assert.True(list.IsEffectivelyVisible);
         Assert.True(fixture.Window.FindControl<TextBlock>("OutsideLibraryHeader")!.IsEffectivelyVisible);
+        var separator = fixture.Window.FindControl<Border>("OutsideLibrarySeparator")!;
+        Assert.True(separator.IsEffectivelyVisible);
+        Assert.Equal(1, separator.BorderThickness.Top);
         var row = Assert.Single(list.Items.OfType<SideRow>());
         Assert.True(WorkspacePaths.PathsEqual(outside, row.Path!));
         Assert.Same(tab, row.OpenTab);

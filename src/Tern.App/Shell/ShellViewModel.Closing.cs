@@ -5,6 +5,7 @@ namespace Tern.App.Shell;
 public sealed partial class ShellViewModel
 {
     private bool _confirmingClose;
+    public event Func<WorkspaceSession, Task<bool>>? WorkspaceClosing;
 
     /// <summary>Closes a workspace and its document tabs after all save decisions have succeeded.</summary>
     public Task<bool> CloseWorkspaceAsync(WorkspaceSession? workspace = null) => SerializeWorkspacesAsync(async () =>
@@ -21,6 +22,10 @@ public sealed partial class ShellViewModel
         if (reviewed.Any(state => state.Tab.Session.Revision != state.Revision || state.Tab.FilePath != state.FilePath)
             || Tabs.Any(t => !tabs.Contains(t) && t.FilePath is { } path && ReferenceEquals(WorkspaceForPath(path), workspace)))
         { StatusMessage = "A workspace document changed while saving its context. No documents were closed; review it and try again."; return false; }
+        if (!await ConfirmWorkspaceParticipantsAsync([workspace]).ConfigureAwait(true)) return false;
+        if (reviewed.Any(state => state.Tab.Session.Revision != state.Revision || state.Tab.FilePath != state.FilePath)
+            || Tabs.Any(t => !tabs.Contains(t) && t.FilePath is { } path && ReferenceEquals(WorkspaceForPath(path), workspace)))
+        { StatusMessage = "A workspace document changed while preparing to close. No documents were closed; review it and try again."; return false; }
         foreach (var tab in tabs) RemoveTab(tab, retireRecovery: true);
         DetachWorkspace(workspace);
         StatusMessage = "Workspace closed. Files remain on disk.";
@@ -41,11 +46,24 @@ public sealed partial class ShellViewModel
         if (reviewed.Any(state => state.Tab.Session.Revision != state.Revision || state.Tab.FilePath != state.FilePath)
             || Tabs.Any(t => !tabs.Contains(t) && t.FilePath is { } path && workspaces.Any(workspace => workspace.IsInside(path))))
         { StatusMessage = "A workspace document changed while saving its context. No documents were closed; review it and try again."; return false; }
+        if (!await ConfirmWorkspaceParticipantsAsync(workspaces).ConfigureAwait(true)) return false;
+        if (reviewed.Any(state => state.Tab.Session.Revision != state.Revision || state.Tab.FilePath != state.FilePath)
+            || Tabs.Any(t => !tabs.Contains(t) && t.FilePath is { } path && workspaces.Any(workspace => workspace.IsInside(path))))
+        { StatusMessage = "A workspace document changed while preparing to close. No documents were closed; review it and try again."; return false; }
         foreach (var tab in tabs) RemoveTab(tab, retireRecovery: true);
         foreach (var workspace in workspaces) DetachWorkspace(workspace);
         StatusMessage = "All workspaces closed. Standalone documents and files on disk are unchanged.";
         return true;
     });
+
+    private async Task<bool> ConfirmWorkspaceParticipantsAsync(IEnumerable<WorkspaceSession> workspaces)
+    {
+        if (WorkspaceClosing is not { } closing) return true;
+        foreach (var workspace in workspaces)
+            foreach (Func<WorkspaceSession, Task<bool>> participant in closing.GetInvocationList())
+                if (!await participant(workspace).ConfigureAwait(true)) return false;
+        return true;
+    }
 
     /// <summary>Closes the open documents beneath a folder; the folder and files on disk are untouched.</summary>
     public async Task<bool> CloseFolderDocumentsAsync(string folder)
@@ -66,7 +84,8 @@ public sealed partial class ShellViewModel
     }
 
     /// <summary>Persists the reopenable session after save decisions, then retires explicitly closed recovery records.</summary>
-    public async Task<bool> PrepareExitAsync(Tern.Workspaces.WindowLayoutHint layout)
+    public async Task<bool> PrepareExitAsync(Tern.Workspaces.WindowLayoutHint layout, Func<Task<bool>>? beforeClose = null,
+        Func<bool>? stillReadyToClose = null)
     {
         var tabs = Tabs.ToList();
         if (!await ConfirmCloseAsync(tabs).ConfigureAwait(true)) return false;
@@ -75,19 +94,29 @@ public sealed partial class ShellViewModel
         if (!await PersistMetadataAsync(async () =>
         {
             var failures = await SaveWorkspaceContextsAsync(OpenWorkspaces.ToList(), null).ConfigureAwait(true);
-            if (!SaveSession(layout)) failures.Add("The session could not be saved: " + _sessionStore.LastSaveError?.Message);
-            if (!SaveSettings()) failures.Add("Settings could not be saved.");
+            if (!SaveSession(layout)) failures.Add("The session could not be saved: " + SessionSaveFailure);
+            if (!await SaveSettingsAsync(transactional: true).ConfigureAwait(true)) failures.Add("Settings could not be saved.");
             return failures;
         }, exiting: true).ConfigureAwait(true)) return false;
+        if (beforeClose is not null)
+        {
+            if (!await beforeClose().ConfigureAwait(true)) return false;
+            if (!await FlushSettingsBeforeExitAsync().ConfigureAwait(true)) return false;
+        }
         if (reviewed.Any(state => state.Tab.Session.Revision != state.Revision || state.Tab.FilePath != state.FilePath)
             || Tabs.Any(tab => !tabs.Contains(tab)))
         { StatusMessage = "A document changed while saving workspace state. The application remains open; review it and try again."; return false; }
+        if (stillReadyToClose?.Invoke() == false) return false;
         StopLiveSessionPersistence();
         foreach (var tab in tabs) RemoveTab(tab, retireRecovery: true);
         return true;
     }
 
-    private async Task<List<string>> SaveWorkspaceContextsAsync(IReadOnlyList<WorkspaceSession> workspaces, IReadOnlyDictionary<WorkspaceSession, string?>? activePaths)
+    /// <summary>Finishes settings changes made while other exit checkpoints were being flushed.</summary>
+    public Task<bool> FlushSettingsBeforeExitAsync() =>
+        PersistMetadataAsync(async () => await FlushSettingsAsync().ConfigureAwait(true) ? [] : ["Settings could not be saved."], exiting: true);
+
+    private async Task<List<string>> SaveWorkspaceContextsAsync(IReadOnlyList<WorkspaceSession> workspaces, Dictionary<WorkspaceSession, string?>? activePaths)
     {
         var failures = new List<string>();
         foreach (var workspace in workspaces)

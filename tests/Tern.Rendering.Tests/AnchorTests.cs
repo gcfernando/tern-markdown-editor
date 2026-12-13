@@ -5,6 +5,9 @@ namespace Tern.Rendering.Tests;
 
 public sealed class AnchorTests
 {
+    private static readonly string[] ExpectedHeadings = ["A safe title", "Play"];
+    private static readonly string[] ExpectedAnchors = ["a-safe-title", "how-to-play"];
+
     [Fact]
     public void Standalone_id_and_legacy_name_aliases_target_the_following_content_without_blank_blocks()
     {
@@ -37,8 +40,8 @@ public sealed class AnchorTests
     {
         const string markdown = "<h1 align=\"center\">A <em>safe</em> title</h1>\n\n<h2 id=\"how-to-play\">Play</h2>";
         var document = PreviewBuilder.Build(markdown, new PreviewOptions());
-        Assert.Equal(new[] { "A safe title", "Play" }, document.Outline.Select(h => h.Text));
-        Assert.Equal(new[] { "a-safe-title", "how-to-play" }, document.Outline.Select(h => h.Anchor));
+        Assert.Equal(ExpectedHeadings, document.Outline.Select(h => h.Text));
+        Assert.Equal(ExpectedAnchors, document.Outline.Select(h => h.Anchor));
         Assert.Equal(1, document.FindAnchorSourceLine("a-safe-title"));
         Assert.Equal(3, document.FindAnchorSourceLine("how-to-play"));
         Assert.Contains("id=\"a-safe-title\"", Assert.IsType<HtmlSafeBlockNode>(document.Blocks[0]).Html, StringComparison.Ordinal);

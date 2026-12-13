@@ -1,3 +1,4 @@
+using Tern.App.AI;
 using Avalonia;
 using Avalonia.Controls;
 using Tern.App.Knowledge;
@@ -11,6 +12,7 @@ public partial class MainWindow
 {
     private KnowledgeAssistantPanel? _knowledgeAssistant;
     private KnowledgeAssistantWindow? _knowledgeAssistantWindow;
+    private bool _openingKnowledgeAssistant;
 
     internal void ShowKnowledgeAssistant()
     {
@@ -22,12 +24,33 @@ public partial class MainWindow
             existing.Activate();
             return;
         }
+        if (_openingKnowledgeAssistant) return;
         ReloadAIConnections();
-        // AI is required. Setup and selection stay in Tern's one global AI place.
-        // In Offline mode the first screen explains the block. Adding an AI connection would not help.
-        var scope = ExploreTaskStore.For(_shell).ResumeWorkspace(_shell.OpenWorkspaces) ?? _shell.Workspace ?? _shell.OpenWorkspaces.FirstOrDefault();
-        var pending = scope is not null && ExploreTaskStore.For(_shell).Load(scope.Root, scope.IsPrivate)?.HasPending == true;
-        if (!pending && !EnsureKnowledgeConnection() && !_shell.Settings.OfflineMode) { _ = SetUpAIForKnowledgeAsync(); return; }
+        if (!EnsureKnowledgeConnection() && !_shell.Settings.OfflineMode)
+        {
+            _openingKnowledgeAssistant = true;
+            _ = OpenPendingTaskOrConfigureAIAsync();
+            return;
+        }
+        OpenKnowledgeAssistantWindow();
+    }
+
+    private async Task OpenPendingTaskOrConfigureAIAsync()
+    {
+        try
+        {
+            if (await ExploreTaskStore.For(_shell).ResumeWorkspaceAsync(_shell.OpenWorkspaces) is not null)
+                OpenKnowledgeAssistantWindow();
+            else _ = SetUpAIForKnowledgeAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
+        { _shell.SetStatus("Could not reopen the saved Explore task: " + _shell.PlainProblem(ex), Tern.App.Shell.StatusSeverity.Warning); }
+        finally { _openingKnowledgeAssistant = false; }
+    }
+
+    private void OpenKnowledgeAssistantWindow()
+    {
+        if (_knowledgeAssistantWindow is { } existing) { existing.Activate(); return; }
         var window = CreateKnowledgeAssistantWindow();
         _knowledgeAssistantWindow = window;
         _knowledgeAssistant = window.Assistant;
@@ -40,23 +63,17 @@ public partial class MainWindow
         window.Show(this);
     }
 
-    private bool EnsureKnowledgeConnection()
-    {
-        if (_aiWorkspace.SelectedConnection is { CanWrite: true }) return true;
-        if (_aiWorkspace.Connections.FirstOrDefault(connection => connection.CanWrite) is not { } available) return false;
-        SelectAIConnection(available.Id);
-        return _aiWorkspace.SelectedConnection is { CanWrite: true };
-    }
+    private bool EnsureKnowledgeConnection() => _aiWorkspace.SelectedConnection is { CanWrite: true };
 
     private async Task SetUpAIForKnowledgeAsync()
     {
-        _shell.StatusMessage = "Explore your notes uses AI. Add an AI connection to continue.";
+        _shell.StatusMessage = AIConfig.Message("ui.exploreSelectConnection");
         try { await ShowAIConnectionsAsync(this); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         { _shell.StatusMessage = Tern.App.Shell.UserProblem.Explain(ex, "Could not open AI connections").Text; return; }
         if (_windowClosed) return;
         if (EnsureKnowledgeConnection()) ShowKnowledgeAssistant();
-        else _shell.StatusMessage = "Explore your notes needs an AI connection. Add one, then open it again.";
+        else _shell.StatusMessage = AIConfig.Message("ui.exploreSelectConnection");
     }
 
     internal KnowledgeAssistantWindow CreateKnowledgeAssistantWindow() => new(_shell, _aiWorkspace,
@@ -75,6 +92,7 @@ public partial class MainWindow
 
     private void CloseKnowledgeAssistant()
     {
+        _knowledgeAssistant?.RefreshSettings();
         _knowledgeAssistantWindow?.Close();
     }
 
@@ -107,18 +125,18 @@ public partial class MainWindow
         var proposed = (offset > 0 ? newline + newline : "") + markdown + newline;
         bool TargetCurrent() => !_windowClosed && evidenceCurrent() && ReferenceEquals(_shell.ActiveTab, tab) && _shell.Tabs.Contains(tab)
             && !tab.IsReadOnly && WorkspacePaths.Comparer.Equals(tab.FilePath, path) && tab.Session.IsCurrent(snapshot.Revision);
-        ShowOverlay(new AIEditReview("", proposed, offset, edits =>
+        ShowWritingReviewAsync("", proposed, offset, edits =>
         {
             if (!TargetCurrent()) return false;
             ContextFor(tab).Buffer.Apply(edits);
             _knowledgeAssistant?.MarkInsertionComplete();
             _shell.StatusMessage = "Added to your note. Press Undo to remove it.";
             return true;
-        }, HideOverlay, CopyAIResult, HideOverlay, insertResult: true, copyText: markdown, validateApply: async token =>
+        }, HideOverlay, CopyAIResult, HideOverlay, tab, insertResult: true, copyText: markdown, validateApply: async token =>
         {
             if (!TargetCurrent()) return false;
             await validateEvidence(token);
             return TargetCurrent();
-        }));
+        }, canApply: TargetCurrent);
     }
 }

@@ -18,6 +18,11 @@ public partial class MainWindow
         if (_windowClosed || IsOverlayOpen || _shell.IsBusy || _shown is not { IsReadOnly: false, FilePath: { } path } tab
             || _shell.WorkspaceForPath(path) is not { } workspace || Editor.SelectionLength != 0 || Editor.CaretOffset < 2
             || Editor.Document.GetText(Editor.CaretOffset - 2, 2) != "[[") return false;
+        if (workspace.PolicyBlockReason is { } blocked)
+        {
+            _shell.SetStatus(blocked, StatusSeverity.Warning);
+            return false;
+        }
         var revision = tab.Session.Revision;
         var start = Editor.CaretOffset - 2;
         var candidates = KnowledgeNavigation.WikiLinks(workspace.Graph, path);
@@ -32,6 +37,7 @@ public partial class MainWindow
                     || Editor.CaretOffset != start + 2 || Editor.SelectionLength != 0
                     || tab.FilePath is not { } currentPath || !WorkspacePaths.PathsEqual(currentPath, path)
                     || !ReferenceEquals(workspace, _shell.WorkspaceForPath(path))
+                    || workspace.PolicyBlockReason is not null
                     || workspace.Graph.Resolve(path, new LinkInfo(LinkKind.WikiLink, candidate.Destination, default, 1, candidate.Label)).Status != LinkStatus.Ok)
                 { _shell.SetStatus("The note or workspace changed. Type [[ again to choose a current target.", StatusSeverity.Info); return; }
                 var wiki = "[[" + candidate.Destination + "]]";
@@ -56,13 +62,30 @@ public partial class MainWindow
             var remove = new Button { Content = new VectorIcon { Kind = "Close" }, Classes = { "flat", "icon-button" } };
             AutomationProperties.SetName(remove, "Forget saved search " + query);
             ToolTip.SetTip(remove, "Forget this search; keep all notes");
-            remove.Click += (_, _) =>
+            remove.Click += async (_, _) =>
             {
-                if (entry.Value is null) return;
-                var index = entry.Value.IndexOf(query);
-                if (index < 0) return;
-                entry.Value.RemoveAt(index);
-                if (!_shell.SaveSettings()) entry.Value.Insert(index, query);
+                remove.IsEnabled = false;
+                Dictionary<string, List<string>>? settings = null;
+                List<string>? saved = null;
+                string? key = null;
+                var index = -1;
+                var stale = false;
+                await _shell.CommitSettingsAsync(() =>
+                {
+                    if (!ReferenceEquals(workspace, _shell.Workspace)) { stale = true; return; }
+                    settings = _shell.Settings.SavedWorkspaceSearches;
+                    key = settings.Keys.FirstOrDefault(root => WorkspacePaths.Comparer.Equals(root, workspace.Root));
+                    if (key is null || !settings.TryGetValue(key, out saved) || saved is null) return;
+                    index = saved.IndexOf(query);
+                    if (index >= 0) saved.RemoveAt(index);
+                }, () =>
+                {
+                    if (index >= 0 && key is not null && saved is not null
+                        && ReferenceEquals(settings, _shell.Settings.SavedWorkspaceSearches)
+                        && settings!.TryGetValue(key, out var current) && ReferenceEquals(saved, current))
+                        saved.Insert(Math.Min(index, saved.Count), query);
+                });
+                if (stale) _shell.SetStatus("The workspace changed. Open the saved search in its workspace to remove it.", StatusSeverity.Info);
                 RefreshSavedSearches();
             };
             row.Children.Add(open); row.Children.Add(remove); Grid.SetColumn(remove, 1);
@@ -70,22 +93,41 @@ public partial class MainWindow
         }
     }
 
-    internal bool SaveWorkspaceSearch(string query)
+    internal async Task<bool> SaveWorkspaceSearchAsync(string query)
     {
         if (_shell.Workspace is not { } workspace || string.IsNullOrWhiteSpace(query) || query.Length > 4096)
         { _shell.SetStatus("Enter a workspace search of 1 to 4,096 characters before saving.", StatusSeverity.Info); return false; }
-        var settings = _shell.Settings.SavedWorkspaceSearches;
-        var key = settings.Keys.FirstOrDefault(root => WorkspacePaths.Comparer.Equals(root, workspace.Root)) ?? workspace.Root;
-        if (!settings.TryGetValue(key, out var saved) || saved is null) settings[key] = saved = [];
-        if (saved.Contains(query, StringComparer.Ordinal)) { _shell.SetStatus("This search is already in Library Shortcuts.", StatusSeverity.Info); return true; }
-        saved.Add(query);
-        if (!_shell.SaveSettings()) { saved.Remove(query); return false; }
+        Dictionary<string, List<string>>? settings = null;
+        List<string>? saved = null;
+        string? key = null;
+        var added = false;
+        var created = false;
+        var stale = false;
+        var persisted = await _shell.CommitSettingsAsync(() =>
+        {
+            if (!ReferenceEquals(workspace, _shell.Workspace)) { stale = true; return; }
+            settings = _shell.Settings.SavedWorkspaceSearches;
+            key = settings.Keys.FirstOrDefault(root => WorkspacePaths.Comparer.Equals(root, workspace.Root)) ?? workspace.Root;
+            if (!settings.TryGetValue(key, out saved) || saved is null) { settings[key] = saved = []; created = true; }
+            if (saved.Contains(query, StringComparer.Ordinal)) return;
+            saved.Add(query);
+            added = true;
+        }, () =>
+        {
+            if (!added || key is null || saved is null || !ReferenceEquals(settings, _shell.Settings.SavedWorkspaceSearches)
+                || !settings!.TryGetValue(key, out var current) || !ReferenceEquals(saved, current)) return;
+            saved.Remove(query);
+            if (created && saved.Count == 0) settings.Remove(key);
+        });
+        if (stale) { _shell.SetStatus("The workspace changed. Run the search again before saving it.", StatusSeverity.Info); return false; }
+        if (!persisted) return false;
         RefreshSavedSearches();
-        _shell.SetStatus("Search saved in Library Shortcuts for this workspace.", StatusSeverity.Success);
+        _shell.SetStatus(added ? "Search saved in Library Shortcuts for this workspace." : "This search is already in Library Shortcuts.",
+            added ? StatusSeverity.Success : StatusSeverity.Info);
         return true;
     }
 
-    private IReadOnlyList<SideRow> TaskRows()
+    private List<SideRow> TaskRows()
     {
         var path = TaskPathFilter.Text?.Trim().Replace('\\', '/') ?? "";
         var tag = TaskTagFilter.Text?.Trim().TrimStart('#') ?? "";
@@ -102,23 +144,41 @@ public partial class MainWindow
     }
 
     private void OnTaskQueryChanged(object? sender, TextChangedEventArgs e) => RefreshTaskRows();
-    private void OnTaskGroupChanged(object? sender, RoutedEventArgs e)
+    private async void OnTaskGroupChanged(object? sender, RoutedEventArgs e)
     {
         _shell.Settings.TaskGroupByFile = TaskGroupByFile.IsChecked == true;
-        _shell.SaveSettings();
         RefreshTaskRows();
+        await _shell.SaveSettingsAsync();
     }
     private void RefreshTaskRows()
     {
         if (_nav != "Tasks" || SideList is null) return;
         SideList.ItemsSource = TaskRows();
-        TaskScopeCount.Text = $"{_shell.Workspace?.Root ?? "No workspace"} - {_tasks.Count(task => !task.Checked)} open - {_tasks.Count(task => task.Checked)} completed";
+        UpdateTaskScope();
+    }
+
+    private void UpdateTaskScope()
+    {
+        var workspace = _shell.Workspace;
+        TaskScopeWorkspace.Text = workspace is null ? "No workspace" : workspace.Name;
+        ToolTip.SetTip(TaskScopeWorkspace, workspace?.Root);
+        AutomationProperties.SetName(TaskScopeWorkspace, workspace is null ? "No workspace" : $"{workspace.Name}, {workspace.Root}");
+        TaskScopeCount.Text = _taskError ?? $"{_tasksOpen} open · {_tasks.Count(task => task.Checked)} completed"
+            + (_tasksStale ? " · updating" : _tasksIncomplete || _tasksUnverified > 0 ? " · some notes unavailable or unverified" : "");
     }
 
     private CancellationTokenSource? _taskRefreshCancellation;
     private void ScheduleTaskRefresh()
     {
-        if (_windowClosed || _nav != "Tasks") return;
+        if (_windowClosed || _shell.Workspace is null) return;
+        if (!_tasksStale)
+        {
+            _tasksStale = true;
+            if (_nav == "Tasks") UpdateTaskScope();
+            UpdateBadges();
+        }
+        _taskScanGeneration++;
+        _activeTaskScan?.Cancel();
         _taskRefreshCancellation?.Cancel();
         var cancellation = new CancellationTokenSource();
         _taskRefreshCancellation = cancellation;
@@ -154,19 +214,24 @@ public partial class MainWindow
     internal async Task<bool> ToggleWorkspaceTaskAsync(TaskEntry entry)
     {
         var workspace = _shell.Workspace;
-        if (_windowClosed || _shell.IsBusy || workspace is null || !workspace.IsInside(entry.Path)
-            || !workspace.Snapshot.Files.Any(file => WorkspacePaths.PathsEqual(file.FullPath, entry.Path)))
+        if (_windowClosed || _shell.IsBusy || workspace is null || !workspace.IsInside(entry.Path))
         { _shell.SetStatus("The workspace changed. Refresh Tasks and try again.", StatusSeverity.Warning); return false; }
         var tab = _shell.Tabs.Where(tab => tab.FilePath is { } path && WorkspacePaths.PathsEqual(path, entry.Path))
-            .OrderByDescending(tab => ReferenceEquals(tab, _shell.ActiveTab)).ThenByDescending(tab => tab.IsDirty).FirstOrDefault()
-            ?? await _shell.OpenFileAsync(entry.Path, activate: false, recordRecent: false);
+            .OrderByDescending(tab => tab.IsDirty).ThenByDescending(tab => ReferenceEquals(tab, _shell.ActiveTab)).FirstOrDefault();
+        var missing = !workspace.Snapshot.Files.Any(file => WorkspacePaths.PathsEqual(file.FullPath, entry.Path));
+        if (missing && (tab is null || !tab.IsDirty || !_tasks.Contains(entry)
+            || !await Task.Run(() => workspace.Tasks.IsAdmittedMissingDraftAsync(entry.Path))))
+        { _shell.SetStatus("The workspace changed. Refresh Tasks and try again.", StatusSeverity.Warning); return false; }
+        tab ??= await _shell.OpenFileAsync(entry.Path, activate: false, recordRecent: false);
         if (_windowClosed || !ReferenceEquals(workspace, _shell.Workspace) || tab is null || tab.IsReadOnly || _shell.IsBusy || !_shell.Tabs.Contains(tab))
         { _shell.SetStatus("The task needs a writable document in the current workspace.", StatusSeverity.Warning); return false; }
         var snapshot = tab.Session.GetSnapshot();
         var profile = tab.Profile;
-        var analysis = await Task.Run(() => MarkdownAnalyzer.Analyze(snapshot.Text, profile));
+        var analysis = await ReuseAnalysisAsync(tab, snapshot, profile) ?? await Task.Run(() => MarkdownAnalyzer.Analyze(snapshot.Text, profile));
         var task = analysis.Tasks.FirstOrDefault(task => task.Line == entry.Line && task.Checked == entry.Checked && task.Text == entry.Text);
         var edit = task is null ? null : TaskEdits.ToggleOnLine(snapshot.Text, analysis, entry.Line);
+        if (missing && !await Task.Run(() => workspace.Tasks.IsAdmittedMissingDraftAsync(entry.Path)))
+        { _shell.SetStatus("The workspace changed. Refresh Tasks and try again.", StatusSeverity.Warning); return false; }
         if (_windowClosed || !ReferenceEquals(workspace, _shell.Workspace) || !tab.Session.IsCurrent(snapshot.Revision) || tab.Profile != profile
             || tab.IsReadOnly || _shell.IsBusy || !_shell.Tabs.Contains(tab) || tab.FilePath is not { } currentPath
             || !WorkspacePaths.PathsEqual(currentPath, entry.Path) || edit is null)

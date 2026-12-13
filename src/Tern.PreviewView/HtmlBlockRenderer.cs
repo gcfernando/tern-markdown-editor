@@ -437,7 +437,7 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
         Ensure().AddControl(createImage(decision, alt, null));
     }
 
-    private Control Rule()
+    private static Border Rule()
     {
         var rule = new Border { Height = 1, Margin = new Thickness(0, 8) };
         PreviewTheme.Bind(rule, Border.BackgroundProperty, PreviewKeys.Border);

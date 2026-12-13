@@ -135,6 +135,36 @@ public sealed class WorkspaceClosingTests
     }
 
     [Fact]
+    public async Task Exit_keeps_tabs_when_the_final_checkpoint_fails_or_a_document_changes()
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("a.md", "original");
+        var tab = (await f.Shell.OpenFileAsync(path))!;
+        var layout = new WindowLayoutHint(0, 0, 1440, 900, false, 260, true);
+        Assert.False(await f.Shell.PrepareExitAsync(layout, () => Task.FromResult(false)));
+        Assert.Contains(tab, f.Shell.Tabs);
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exit = f.Shell.PrepareExitAsync(layout, async () =>
+        {
+            started.TrySetResult();
+            await release.Task;
+            return true;
+        });
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            tab.ApplyEdits([TextEdit.Insert(0, "new ")]);
+        }
+        finally { release.TrySetResult(); }
+        Assert.False(await exit.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Contains(tab, f.Shell.Tabs);
+        Assert.Equal("new original", tab.CurrentText);
+        Assert.Equal("original", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
     public async Task Exit_preserves_reopenable_session_and_cancel_keeps_all_tabs()
     {
         using var f = new ShellFixture();

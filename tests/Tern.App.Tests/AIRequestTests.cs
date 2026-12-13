@@ -1,9 +1,18 @@
-using Tern.App.Knowledge;
 
 namespace Tern.App.Tests;
 
 public sealed class AIRequestTests
 {
+    [Fact]
+    public void Report_input_and_search_reply_limits_follow_the_active_request_scope()
+    {
+        using var settings = AI.AIConfig.ForRequest(
+            new Dictionary<string, int> { ["knowledge.termCount"] = 1 });
+        var request = Knowledge.KnowledgeReportBuilder.FactsRequest("why?", "{question}");
+        Assert.Equal("QUESTION: why?\nNOTES:\n{question}", request.CurrentInput);
+        Assert.Equal(["first"], Knowledge.KnowledgeConversation.ReadMeaningTerms("""{"terms":["first","second"]}"""));
+    }
+
     [Fact]
     public void Only_application_policy_gets_instruction_authority_and_all_text_is_counted()
     {
@@ -22,22 +31,11 @@ public sealed class AIRequestTests
     }
 
     [Fact]
-    public void Restoring_a_current_output_never_makes_it_history_for_a_new_request()
+    public void Every_purpose_gets_its_own_role_and_no_conversation_history()
     {
-        const string root = @"C:\synthetic\notes";
-        var source = new KnowledgeSource(1, root, Path.Combine(root, "current.md"), "current.md", "Current", null, 1, "Current evidence.", "digest", []);
-        var previous = new KnowledgeTurn("OLD_QUESTION_CANARY", new KnowledgeAnswer("OLD_REPLY_CANARY", "", [], false));
-        var conversation = new KnowledgeConversation();
-        conversation.RestoreCurrent(root, previous);
-        Assert.Same(previous, Assert.Single(conversation.Turns));
-
-        var next = conversation.PrepareReading("CURRENT_QUESTION", "Answer", [source], new());
-
-        Assert.Equal("CURRENT_QUESTION", conversation.RetrievalQuestion("CURRENT_QUESTION"));
-        Assert.NotNull(next.Prompt);
-        Assert.DoesNotContain("OLD_QUESTION_CANARY", next.Message);
-        Assert.DoesNotContain("OLD_REPLY_CANARY", next.Message);
-        Assert.DoesNotContain("history", next.Prompt.UserInput, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Current evidence.", next.Prompt.UserInput);
+        var roles = Enum.GetValues<AIPurpose>().Select(p => AIRequest.Create(p, "Do the task.", "data").Instructions.Split('\n')[1]).ToList();
+        Assert.All(roles, role => Assert.StartsWith("You are ", role));
+        Assert.Equal(roles.Count, roles.Distinct().Count());
+        Assert.Null(typeof(AIRequest).GetProperty("History"));
     }
 }

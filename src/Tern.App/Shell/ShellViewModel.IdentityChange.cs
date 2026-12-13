@@ -5,7 +5,8 @@ namespace Tern.App.Shell;
 public enum IdentityChangeKind { Rename, Move, Duplicate, SaveAs }
 
 /// <summary>A file or folder that now lives at <see cref="NewPath"/>. For a duplicate or Save As the original stays in place.</summary>
-internal sealed record IdentityChange(string OldPath, string NewPath, IdentityChangeKind Kind, bool IsFolder = false);
+internal sealed record IdentityChange(string OldPath, string NewPath, IdentityChangeKind Kind, bool IsFolder = false,
+    IReadOnlyList<(string From, string To)>? PlannedFiles = null);
 
 public sealed partial class ShellViewModel
 {
@@ -42,10 +43,15 @@ public sealed partial class ShellViewModel
 
         Step("The list of affected files", () =>
         {
+            if (change.PlannedFiles is { } planned) { pairs.AddRange(planned); return; }
             if (!change.IsFolder) { pairs.Add((from, to)); return; }
-            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
-            foreach (var file in Directory.EnumerateFiles(to, "*", options).Take(MaxIdentityFiles))
+            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+            foreach (var file in Directory.EnumerateFiles(to, "*", options).Take(MaxIdentityFiles + 1))
+            {
+                if (pairs.Count == MaxIdentityFiles)
+                    throw new InvalidOperationException($"The folder contains more than {MaxIdentityFiles:N0} files; path history was not fully migrated.");
                 pairs.Add((from + file[to.TrimEnd(Path.DirectorySeparatorChar).Length..], file));
+            }
         });
 
         if (relocated)

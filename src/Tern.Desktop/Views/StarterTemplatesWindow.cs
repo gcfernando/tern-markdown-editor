@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Tern.App.Help;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -14,7 +15,7 @@ public sealed class StarterTemplatesWindow : Window
         string? userTemplateDirectory = null)
     {
         var catalog = templates ?? StarterTemplates.All;
-        DialogParts.Setup(this, "Starter templates", 900, 600, DialogGuidance.Templates, guidance: false);
+        DialogParts.Setup(this, "Starter templates", 900, 600, DialogGuidance.Templates, sizeFamily: DialogSizeFamily.StarterTemplates);
         var search = new TextBox { PlaceholderText = "Search templates…" };
         var name = GuideParts.Title("");
         var description = GuideParts.Caption("");

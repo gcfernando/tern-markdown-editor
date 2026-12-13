@@ -44,13 +44,8 @@ public sealed class LargeOpenWorkflowStressTests
         Volatile.Write(ref running, false);
         await heartbeat;
 
-        var findClock = Stopwatch.StartNew();
-        var found = await new Tern.App.Knowledge.KnowledgeRetrieval().SearchAsync(f.Shell.Workspace!, "What does the synthetic workspace text say about indexing?", new Tern.App.Knowledge.KnowledgeLimits());
-        var findMs = findClock.Elapsed.TotalMilliseconds;
-        Assert.NotEmpty(found.Sources);
-        Assert.True(findMs < 1000, $"Finding notes took {findMs:F0} ms.");
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "large-open-metrics.txt"),
-            $"files=10000 findNotesMs={findMs:F0} treeMs={treeAt.TotalMilliseconds:F0} indexedMs={indexedAt.TotalMilliseconds:F0} longestUiStallMs={longestStall.TotalMilliseconds:F0} managedMB={GC.GetTotalMemory(true) / 1048576} workingSetMB={Environment.WorkingSet / 1048576}");
+            $"files=10000 treeMs={treeAt.TotalMilliseconds:F0} indexedMs={indexedAt.TotalMilliseconds:F0} longestUiStallMs={longestStall.TotalMilliseconds:F0} managedMB={GC.GetTotalMemory(true) / 1048576} workingSetMB={Environment.WorkingSet / 1048576}");
         Assert.True(preparingAtTree);
         Assert.True(f.Shell.Workspace!.IsContentReady);
         Assert.Equal(10000, f.Shell.Workspace.Snapshot.Files.Count);

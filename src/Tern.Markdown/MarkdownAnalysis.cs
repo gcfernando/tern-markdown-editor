@@ -39,6 +39,9 @@ public sealed record FrontMatterInfo(SourceRange Range, string Yaml);
 /// <summary>Everything the application needs to know about a document's structure, computed from one parse.</summary>
 public sealed class MarkdownAnalysis
 {
+    private static readonly IReadOnlyDictionary<string, SourceRange> EmptyAnchors =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<string, SourceRange>(new Dictionary<string, SourceRange>(StringComparer.Ordinal));
+
     public required MarkdownProfile Profile { get; init; }
 
     public required LineIndex Lines { get; init; }
@@ -48,7 +51,7 @@ public sealed class MarkdownAnalysis
     public IReadOnlyList<HeadingInfo> Headings { get; init; } = [];
 
     /// <summary>Safe explicit HTML id/name targets, in original source coordinates.</summary>
-    public IReadOnlyDictionary<string, SourceRange> ExplicitAnchors { get; init; } = new Dictionary<string, SourceRange>(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, SourceRange> ExplicitAnchors { get; init; } = EmptyAnchors;
 
     public IReadOnlyList<LinkInfo> Links { get; init; } = [];
 

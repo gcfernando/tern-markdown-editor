@@ -17,6 +17,22 @@ namespace Tern.Desktop.Tests;
 
 public sealed class GuiWorkspaceFeaturesTests
 {
+    private static readonly double[] DisplayScales = [1d, 1.5, 2d];
+    private static readonly string[] ToolbarControlNames = ["SourceButton", "SplitButton", "ReadingButton", "SearchBox", "WorkspaceAddButton", "OpenDocumentsButton", "ActivityButton"];
+
+    [AvaloniaFact]
+    public async Task Promoting_without_a_desktop_confirmation_dialog_leaves_the_folder_unchanged()
+    {
+        using var f = new DesktopFixture();
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+
+        await f.Window.RunCommandAsync(CommandIds.PromoteFolder);
+
+        Assert.Contains("confirmation dialog is unavailable", f.Shell.StatusMessage);
+        Assert.False(File.Exists(Path.Combine(f.Docs, WorkspaceDefinition.FileName)));
+        Assert.False(f.Shell.Workspace!.IsNamedWorkspace);
+    }
+
     [AvaloniaFact]
     public async Task Capture_latest_application_gui_samples_with_synthetic_documents()
     {
@@ -122,7 +138,7 @@ public sealed class GuiWorkspaceFeaturesTests
     }
 
     public static IEnumerable<object[]> Viewports => from size in new[] { (900, 560), (1280, 720), (1440, 900) }
-        from scale in new[] { 1d, 1.5, 2d } from theme in new[] { ThemeChoice.Midnight, ThemeChoice.Paper }
+        from scale in DisplayScales from theme in new[] { ThemeChoice.Midnight, ThemeChoice.Paper }
         select new object[] { size.Item1, size.Item2, scale, theme };
 
     [AvaloniaTheory]
@@ -142,7 +158,7 @@ public sealed class GuiWorkspaceFeaturesTests
         Pump(f);
         if (f.Window.LibraryAutoCollapsed) f.Window.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.B, KeyModifiers = Avalonia.Input.KeyModifiers.Control | Avalonia.Input.KeyModifiers.Shift });
         Pump(f);
-        var controls = new[] { "SourceButton", "SplitButton", "ReadingButton", "AIEntryButton", "SearchBox", "WorkspaceAddButton", "OpenDocumentsButton", "ActivityButton" }
+        var controls = ToolbarControlNames
             .Select(name => f.Window.FindControl<Control>(name)!).ToArray();
         foreach (var c in controls)
         {
@@ -158,7 +174,7 @@ public sealed class GuiWorkspaceFeaturesTests
         using var image = f.Window.CaptureRenderedFrame();
         Assert.NotNull(image);
         var folder = Path.Combine(Screenshots.Folder, "gui-pack"); Directory.CreateDirectory(folder);
-        image.Save(Path.Combine(folder, $"shell-{width}-{height}-{scale}-{theme}.png"));
+        image.Save(Path.Combine(folder, $"shell-{width}-{height}-{scale}-{theme}.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
     }
 
     [AvaloniaFact]
@@ -196,7 +212,7 @@ public sealed class GuiWorkspaceFeaturesTests
         Assert.True(practice.IsDirty);
         var dismiss = f.Window.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content, "Hide Quick Start tips"));
         dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert.True(new SettingsStore(f.Shell.Paths.SettingsDirectory).Load().OnboardingDismissed);
+        Assert.True((await f.WaitForSettingsAsync(settings => settings.OnboardingDismissed)).OnboardingDismissed);
         Assert.Equal("Original text", original.CurrentText);
     }
 

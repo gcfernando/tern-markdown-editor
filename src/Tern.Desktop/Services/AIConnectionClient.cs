@@ -1,34 +1,76 @@
-using System.Net.Http;
+﻿using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Tern.App;
+using Tern.App.AI;
 
 namespace Tern.Desktop.Services;
 
-/// <summary>Explicit, one-shot OpenAI-compatible chat completion. No persistence or logging.</summary>
+/// <summary>Explicit text requests with bounded replies. No persistence or logging.</summary>
 public sealed class AIConnectionClient : IDisposable
 {
+    private sealed record TransportOptions(int MaximumConnections, int LifetimeMinutes, int IdleMinutes, int ConnectSeconds);
+    private sealed class TransportPool(TransportOptions options) : IDisposable
+    {
+        internal readonly SocketsHttpHandler Handler = new()
+        {
+            AllowAutoRedirect = false, UseCookies = false, UseProxy = true, Credentials = null,
+            MaxConnectionsPerServer = options.MaximumConnections,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(options.LifetimeMinutes),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(options.IdleMinutes),
+            ConnectTimeout = TimeSpan.FromSeconds(options.ConnectSeconds),
+        };
+        internal int Clients;
+        internal long LastRelease;
+        public void Dispose() => Handler.Dispose();
+    }
+
+    private static readonly object Gate = new();
+    private static readonly Dictionary<(Uri Endpoint, string? Connection, TransportOptions Options), TransportPool> Pools = [];
+
+    internal static HttpClient OpenTransport(Uri endpoint, string? connection = null)
+    {
+        var options = new TransportOptions(AIConfig.Limit("http.maxConnections"), AIConfig.Limit("http.lifetimeMinutes"),
+            AIConfig.Limit("http.idleMinutes"), AIConfig.Limit("http.connectSeconds"));
+        lock (Gate)
+        {
+            var now = Environment.TickCount64;
+            foreach (var item in Pools.Where(item => item.Value.Clients == 0 &&
+                now - item.Value.LastRelease >= TimeSpan.FromMinutes(item.Key.Options.IdleMinutes).TotalMilliseconds).ToArray())
+            {
+                Pools.Remove(item.Key);
+                item.Value.Dispose();
+            }
+            var key = (endpoint, connection, options);
+            if (!Pools.TryGetValue(key, out var pool)) Pools[key] = pool = new TransportPool(options);
+            pool.Clients++;
+            return new TransportLease(pool) { Timeout = Timeout.InfiniteTimeSpan };
+        }
+    }
+
+    private sealed class TransportLease(TransportPool pool) : HttpClient(pool.Handler, disposeHandler: false)
+    {
+        private int _closed;
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (!disposing || Interlocked.Exchange(ref _closed, 1) != 0) return;
+            lock (Gate)
+                if (--pool.Clients == 0) pool.LastRelease = Environment.TickCount64;
+        }
+    }
+
     public Func<bool>? NetworkAllowed { get; set; }
     private void EnsureNetworkAllowed()
-    { if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException("Offline mode blocks AI requests. Turn Offline off to connect."); }
-    private readonly HttpClient _http;
-    private const int MaximumResponseBytes = 1_048_576;
+    { if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException(AIConfig.Message("err.offlineAI")); }
+    private readonly HttpClient? _injectedHttp;
+    private bool _disposed;
+    private static int MaximumResponseBytes => AIConfig.Limit("responseBytes");
 
-    private static readonly Lazy<HttpMessageHandler> SharedTransport = new(() => new HttpClientHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false, UseProxy = true, Credentials = null,
-        MaxConnectionsPerServer = 4,
-    });
-
-    public AIConnectionClient() : this(SharedTransport.Value, false) { }
-
-    internal AIConnectionClient(HttpMessageHandler handler) : this(handler, true) { }
-
-    private AIConnectionClient(HttpMessageHandler handler, bool disposeHandler)
-    {
-        _http = new HttpClient(handler, disposeHandler) { Timeout = Timeout.InfiniteTimeSpan };
-    }
+    public AIConnectionClient() { }
+    internal AIConnectionClient(HttpMessageHandler handler) =>
+        _injectedHttp = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
 
     public static bool IsAllowedEndpoint(Uri endpoint) => endpoint.IsAbsoluteUri && string.IsNullOrEmpty(endpoint.UserInfo)
         && string.IsNullOrEmpty(endpoint.Query) && string.IsNullOrEmpty(endpoint.Fragment)
@@ -39,7 +81,7 @@ public sealed class AIConnectionClient : IDisposable
 
     public async Task<string> SendAsync(Uri endpoint, string model, string apiKey, string reviewedMessage, IAIProviderAdapter? provider, CancellationToken cancellationToken, string? workspaceId = null, int? timeoutSeconds = null)
     {
-        if (string.IsNullOrWhiteSpace(reviewedMessage)) throw new ArgumentException("Enter a message to send.", nameof(reviewedMessage));
+        if (string.IsNullOrWhiteSpace(reviewedMessage)) throw new ArgumentException(AIConfig.Message("err.enterMessage"), nameof(reviewedMessage));
         return await SendAsync(endpoint, model, apiKey, AIRequest.ConnectionTest(reviewedMessage), provider, cancellationToken, workspaceId, timeoutSeconds).ConfigureAwait(false);
     }
 
@@ -47,172 +89,338 @@ public sealed class AIConnectionClient : IDisposable
         SendAsync(endpoint, model, apiKey, request, null, cancellationToken);
 
     public async Task<string> SendAsync(Uri endpoint, string model, string apiKey, AIRequest request, IAIProviderAdapter? provider, CancellationToken cancellationToken, string? workspaceId = null, int? timeoutSeconds = null)
+        => await SendGuardedAsync(endpoint, model, apiKey, request, provider, null, workspaceId, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Reports incomplete text as ordered deltas; only the returned value is a completed reply.</summary>
+    public Task<string> SendStreamingAsync(Uri endpoint, string model, string apiKey, AIRequest request, IAIProviderAdapter? provider,
+        IProgress<string> partial, CancellationToken cancellationToken, string? workspaceId = null, int? timeoutSeconds = null)
+    {
+        ArgumentNullException.ThrowIfNull(partial);
+        return SendGuardedAsync(endpoint, model, apiKey, request, provider, partial, workspaceId, timeoutSeconds, cancellationToken);
+    }
+
+    private async Task<string> SendGuardedAsync(Uri endpoint, string model, string apiKey, AIRequest request, IAIProviderAdapter? provider,
+        IProgress<string>? partial, string? workspaceId, int? timeoutSeconds, CancellationToken cancellationToken)
     {
         try
         {
-            return await SendCoreAsync(endpoint, model, apiKey, request, provider, workspaceId, timeoutSeconds, cancellationToken).ConfigureAwait(false);
+            return await SendCoreAsync(endpoint, model, apiKey, request, provider, partial, workspaceId, timeoutSeconds, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        { throw new InvalidOperationException("The request timed out. The provider may already have received it; check before sending again."); }
+        { throw new InvalidOperationException(AIConfig.Message("err.timedOut")); }
         catch (HttpRequestException)
         {
-            throw new InvalidOperationException("Connection failed. Check the endpoint, TLS certificate, local server and network connection.");
+            throw new InvalidOperationException(AIConfig.Message("err.connectionFailed"));
         }
         catch (IOException)
         {
-            throw new InvalidOperationException("The response could not be read. Check the service connection and try again.");
+            throw new InvalidOperationException(AIConfig.Message("err.responseUnreadable"));
         }
     }
 
-    private async Task<string> SendCoreAsync(Uri endpoint, string model, string apiKey, AIRequest request, IAIProviderAdapter? provider, string? workspaceId, int? timeoutSeconds, CancellationToken cancellationToken)
+    private async Task<string> SendCoreAsync(Uri endpoint, string model, string apiKey, AIRequest request, IAIProviderAdapter? provider,
+        IProgress<string>? partial, string? workspaceId, int? timeoutSeconds, CancellationToken cancellationToken)
     {
-        if (!IsAllowedEndpoint(endpoint)) throw new ArgumentException("Use HTTPS, or HTTP on localhost only. Credentials, query strings and fragments cannot be part of the address.", nameof(endpoint));
-        if (string.IsNullOrWhiteSpace(model) || model.Length > 256) throw new ArgumentException("Enter a model name of up to 256 characters.", nameof(model));
-        if (apiKey.Length > 4096 || apiKey.Any(c => c < 33 || c > 126)) throw new ArgumentException("The API key must be at most 4,096 printable characters without spaces or line breaks.", nameof(apiKey));
+        if (!IsAllowedEndpoint(endpoint)) throw new ArgumentException(AIConfig.Message("err.endpointNotAllowed"), nameof(endpoint));
+        if (string.IsNullOrWhiteSpace(model) || model.Length > AIConfig.Limit("modelLength")) throw new ArgumentException(AIConfig.Message("err.modelName", ("max", AIConfig.Limit("modelLength").ToString(System.Globalization.CultureInfo.CurrentCulture))), nameof(model));
+        if (apiKey.Length > AIConfig.Limit("credentialLength") || apiKey.Any(c => c < 33 || c > 126)) throw new ArgumentException(AIConfig.Message("err.apiKey", ("max", AIConnectionRules.FormatSendCharacters(AIConfig.Limit("credentialLength")))), nameof(apiKey));
         ArgumentNullException.ThrowIfNull(request);
-        if (!request.HasUserContent) throw new ArgumentException("Enter a message to send.", nameof(request));
-        if (request.CharacterCount > AIConnectionRules.MaximumSendCharacters) throw new ArgumentException("Enter a request of up to 1,000,000 characters, including Tern's instructions.", nameof(request));
+        if (!request.HasUserContent) throw new ArgumentException(AIConfig.Message("err.enterMessage"), nameof(request));
+        if (request.CharacterCount > AIConnectionRules.MaximumSendCharacters) throw new ArgumentException(AIConfig.Message("err.requestTooLong", ("max", AIConnectionRules.FormatSendCharacters(AIConnectionRules.MaximumSendCharacters))), nameof(request));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(RequestTimeout(endpoint, timeoutSeconds));
         cancellationToken = deadline.Token;
-        var adapter = provider ?? AIProviders.All[0];
-        var instructionRole = AIProviders.InstructionRole(adapter, endpoint, model);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        using var leasedHttp = _injectedHttp is null ? OpenTransport(endpoint, request.ConnectionId) : null;
+        var http = _injectedHttp ?? leasedHttp!;
+        var adapter = provider ?? AIProviders.Get(AIConfig.Current.DefaultProtocol);
+        var preset = adapter.Preset;
         var token = deadline.Token;
-        async Task<JsonDocument> PostAsync(string body)
+        async Task<string> PostAsync(string body, bool streaming, int? outputTokens)
         {
+            if (request.Capacity?.InputCeiling(outputTokens) is { } budget
+                && Encoding.UTF8.GetByteCount(body) > budget)
+                throw new AIModelBudgetException(budget);
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint);
-            AddAuthentication(httpRequest, adapter.Id, apiKey, workspaceId);
-            httpRequest.Content = new StringContent(body, Encoding.UTF8, "application/json");
+            AddAuthentication(httpRequest, preset, apiKey, workspaceId);
+            if (streaming)
+            {
+                httpRequest.Headers.Accept.Clear();
+                httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(preset.StreamAccept));
+                httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(preset.W("jsonMediaType"), double.Parse(preset.W("streamFallbackQuality"), System.Globalization.CultureInfo.InvariantCulture)));
+            }
+            httpRequest.Content = new StringContent(body, Encoding.UTF8, preset.W("jsonMediaType"));
             EnsureNetworkAllowed();
-            using var response = await _http.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-            return await ReadJsonAsync(response, apiKey, token).ConfigureAwait(false);
+            using var response = await http.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            if (streaming && response.IsSuccessStatusCode && AIStreamingResponse.Matches(preset, ResponseMediaType(response)))
+            {
+                if (response.Content.Headers.ContentLength > MaximumResponseBytes)
+                    throw new InvalidOperationException(ResponseTooLargeMessage);
+                using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                return await AIStreamingResponse.ReadAsync(adapter, input, partial!, MaximumResponseBytes, token).ConfigureAwait(false);
+            }
+            using var json = await ReadJsonAsync(response, apiKey, preset, token).ConfigureAwait(false);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidOperationException(AIConfig.Message("err.unreadableReply"));
+            AIUsage.Publish(AIUsage.Read(json.RootElement, preset));
+            return adapter.ReadResponse(json.RootElement);
         }
-        var claude = adapter.Id == "anthropic-messages";
-        var modelKey = endpoint.AbsoluteUri + "\n" + model;
-        JsonDocument document;
-        try
+        var capped = adapter is IReplyTokenLimitAdapter && preset.ReplyTokenCap > 0;
+        var wire = AIWireOptions.For(request, endpoint, model, adapter, apiKey, workspaceId);
+        var modelKey = wire.Key;
+        var streaming = partial is not null && wire.Profile.Stream && adapter.SupportsStreaming && wire.CanStream;
+        var replyLimit = KnownReplyLimit(adapter, wire);
+        var capRetried = false;
+        var maximumAttempts = AIConfig.Limit("http.compatibilityAttempts");
+        for (var attempt = 1; ; attempt++)
         {
-            document = await PostAsync(claude && ClaudeReplyLimits.TryGetValue(modelKey, out var known)
-                ? AIProviders.ClaudeRequest(model, request, known) : adapter.CreateRequest(model, request, instructionRole)).ConfigureAwait(false);
+            try
+            {
+                var body = SerializeRequest(adapter, model, wire, streaming, replyLimit);
+                return await PostAsync(body, streaming, replyLimit ?? adapter.RequestedOutputTokens(request)).ConfigureAwait(false);
+            }
+            catch (AIServiceException error) when (attempt < maximumAttempts && capped && !capRetried && error.ReplyTokenLimit >= preset.MinimumReportedReplyCap)
+            {
+                capRetried = true;
+                replyLimit = Math.Min(error.ReplyTokenLimit!.Value, preset.ReplyTokenCap);
+                ReplyLimits.Remember(modelKey, replyLimit.Value);
+            }
+            catch (AIServiceException error) when (attempt < maximumAttempts && !capped && wire.TryDrop(error))
+            {
+                // The service does not support one optional setting; it is remembered and left out from now on.
+            }
+            catch (AIServiceException error) when (attempt < maximumAttempts && streaming && error.StreamingRejected)
+            {
+                // Only a specific pre-generation parameter rejection permits replay.
+                wire.RememberStreamingRejection();
+                streaming = false;
+            }
         }
-        catch (AIServiceException error) when (claude && error.ReplyTokenLimit is >= 256)
-        {
-            // An older model has a lower reply cap. This says nothing about the size of the text that was sent.
-            ClaudeReplyLimits[modelKey] = error.ReplyTokenLimit.Value;
-            document = await PostAsync(AIProviders.ClaudeRequest(model, request, error.ReplyTokenLimit.Value)).ConfigureAwait(false);
-        }
-        using var json = document;
-        if (json.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidOperationException(UnreadableReply);
-        if (AIProviders.PromptWasCut(adapter, endpoint, json.RootElement, request.CharacterCount))
-            throw new AIServiceException(AIServiceException.TooMuchTextMessage, "The local model read less text than it was sent.", 413, sizeRejected: true);
-        return adapter.ReadResponse(json.RootElement);
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> ClaudeReplyLimits = new(StringComparer.Ordinal);
+    private static readonly ReplyLimitCache ReplyLimits = new();
 
-    // A long reply can take minutes on any service, so remote and local connections wait the same time.
-    private const int DefaultRequestSeconds = 300;
+    internal static int? KnownReplyLimit(IAIProviderAdapter adapter, AIWireOptions wire) =>
+        adapter is IReplyTokenLimitAdapter && adapter.Preset.ReplyTokenCap > 0 && ReplyLimits.TryGetValue(wire.Key, out var known)
+            ? Math.Min(known, adapter.Preset.ReplyTokenCap) : null;
+
+    internal static string SerializeRequest(IAIProviderAdapter adapter, string model, AIWireOptions wire, bool streaming, int? replyLimit)
+    {
+        if (adapter is IReplyTokenLimitAdapter capped && replyLimit is { } cap)
+            return capped.CreateCappedRequest(model, wire.Request, cap, streaming);
+        var role = adapter.Preset.W("systemRole");
+        return streaming ? adapter.CreateStreamingRequest(model, wire.Request, role, wire) : adapter.CreateRequest(model, wire.Request, role, wire);
+    }
+
+    private static string? ResponseMediaType(HttpResponseMessage response) => response.Content.Headers.ContentType?.MediaType;
+
+    private static string ResponseTooLargeMessage => AIConfig.Message("err.responseTooLarge", ("mib", (MaximumResponseBytes / AIConfig.Limit("responseBytes.unit")).ToString(System.Globalization.CultureInfo.CurrentCulture)));
 
     internal static TimeSpan RequestTimeout(Uri endpoint, int? seconds)
     {
-        if (seconds is < 1 or > 3600) throw new ArgumentOutOfRangeException(nameof(seconds));
-        return TimeSpan.FromSeconds(seconds ?? DefaultRequestSeconds);
+        if (seconds < AIConfig.Limit("timeout.min") || seconds > AIConfig.Limit("timeout.max")) throw new ArgumentOutOfRangeException(nameof(seconds));
+        // A long reply can take minutes on any service, so remote and local connections wait the same time.
+        return TimeSpan.FromSeconds(seconds ?? AIConfig.Limit("requestSeconds"));
     }
 
-    public const string ValidationMessage = "Reply with exactly: OK.";
-    private const string UnreadableReply = "The AI service sent a reply Tern could not read. Try again, or check this connection in Settings. Your note has not changed.";
+    public static string ValidationMessage => AIConfig.Prompt("connectionTest.message");
+    internal static string StructuredValidationMessage => AIConfig.Prompt("connectionTest.structured");
+
+    internal static AIRequest ValidationRequest(AIConnectionInputs input) =>
+        AIRequest.ConnectionTest(input.CheckStructuredReply ? StructuredValidationMessage : ValidationMessage) with
+        { ReasoningEffort = input.ReasoningEffort, ReasoningToggle = input.ReasoningToggle, Capacity = input.Capacity, ConnectionId = input.ConnectionId };
+
+    internal static bool FitsInputBudget(IAIProviderAdapter adapter, string model, AIWireOptions wire, bool streaming)
+    {
+        var replyLimit = KnownReplyLimit(adapter, wire);
+        if (wire.Request.Capacity?.InputCeiling(replyLimit ?? adapter.RequestedOutputTokens(wire.Request)) is not { } available) return true;
+        var useStream = streaming && adapter.SupportsStreaming && wire.Profile.Stream && wire.CanStream;
+        return Encoding.UTF8.GetByteCount(SerializeRequest(adapter, model, wire, useStream, replyLimit)) <= available;
+    }
 
     /// <summary>Explicit live generation probe. Never includes the user's message or document.</summary>
     public async Task<AIConnectionCheck> ValidateAsync(AIConnectionInputs input, CancellationToken cancellationToken)
     {
+        using var settings = AIConfig.ForRequest(input.Preset.Limits);
         var errors = AIConnectionRules.Errors(input);
         if (errors.Count > 0) throw new ArgumentException(string.Join("\n", errors.Values), nameof(input));
-        var answer = await SendAsync(new Uri(input.Endpoint), input.Model, input.Credential, ValidationMessage,
-            AIProviders.Get(input.Protocol), cancellationToken, input.WorkspaceId, input.TimeoutSeconds).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(answer)) throw new InvalidOperationException("The service returned an empty test response. Generation could not be verified.");
-        return new AIConnectionCheck(DateTimeOffset.Now, "Generation endpoint responded", input.Credential.Length == 0
-            ? "No credential required by this request" : "Supplied credential accepted for generation",
-            "Configured model generated text", "Passed - live test response received", []);
+        var answer = await SendAsync(new Uri(input.Endpoint), input.Model, input.Credential, ValidationRequest(input),
+            AIProviders.Create(input.Preset), cancellationToken, input.WorkspaceId, input.TimeoutSeconds).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(answer)) throw new InvalidOperationException(AIConfig.Message("err.emptyTest"));
+        return new AIConnectionCheck(DateTimeOffset.Now, AIConfig.Message("check.generationResponded"), input.Credential.Length == 0
+            ? AIConfig.Message("check.noCredential") : AIConfig.Message("check.credentialAccepted"),
+            AIConfig.Message("check.modelGenerated"), AIConfig.Message("check.passed"), [])
+        {
+            ValidatedModel = new(input.Model, true, input.CheckStructuredReply ? AnsweredStructuredProbe(answer) : null)
+        };
+    }
+
+    private static bool AnsweredStructuredProbe(string answer)
+    {
+        try
+        {
+            var root = JsonElement.Parse(answer);
+            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("reply", out var value)
+                && value.ValueKind == JsonValueKind.String && value.ValueEquals("OK");
+        }
+        catch (JsonException) { return false; }
+    }
+
+    internal async Task<AIModelCapabilities> ReadOllamaModelAsync(AIConnectionInputs input, CancellationToken cancellationToken)
+    {
+        using var settings = AIConfig.ForRequest(input.Preset.Limits);
+        var errors = AIConnectionRules.Errors(input);
+        if (errors.Count > 0) throw new ArgumentException(string.Join("\n", errors.Values), nameof(input));
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var endpoint = OllamaModelDetails.Endpoint(input.Preset, input.Endpoint)
+            ?? throw new InvalidOperationException(AIConfig.Message("err.modelDetailsEndpoint"));
+        using var leased = _injectedHttp is null ? OpenTransport(endpoint, input.ConnectionId) : null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(RequestTimeout(endpoint, input.TimeoutSeconds));
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { model = input.Model }), Encoding.UTF8, "application/json")
+        };
+        AddAuthentication(request, input.Preset, input.Credential, input.WorkspaceId);
+        EnsureNetworkAllowed();
+        try
+        {
+            using var response = await (_injectedHttp ?? leased!).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            using var document = await ReadJsonAsync(response, input.Credential, input.Preset, timeout.Token).ConfigureAwait(false);
+            return OllamaModelDetails.Read(input.Model, document.RootElement, AIProviders.Create(input.Preset), new Uri(input.Endpoint));
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        { throw new InvalidOperationException(AIConfig.Message("err.checkTimedOut")); }
+        catch (HttpRequestException) { throw new InvalidOperationException(AIConfig.Message("err.cannotReach")); }
     }
 
     public async Task<AIConnectionCheck> CheckAsync(AIConnectionInputs input, CancellationToken cancellationToken)
     {
-        var errors = AIConnectionRules.Errors(input);
+        using var settings = AIConfig.ForRequest(input.Preset.Limits);
+        var errors = AIConnectionRules.Errors(input, requireModel: false);
         if (errors.Count > 0) throw new ArgumentException(string.Join("\n", errors.Values), nameof(input));
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        using var leasedHttp = _injectedHttp is null ? OpenTransport(new Uri(input.Endpoint)) : null;
+        var http = _injectedHttp ?? leasedHttp!;
+        var service = AIServices.Get(input.ServiceId);
         var modelsEndpoint = AIConnectionRules.ModelListEndpoint(input);
         if (modelsEndpoint is null)
-            return new AIConnectionCheck(DateTimeOffset.Now, "Not tested — no documented model-list URL configured", "Not tested",
-                "Model not verified; manual IDs are allowed", "Not tested; no generation request was made", []);
+            return new AIConnectionCheck(DateTimeOffset.Now, AIConfig.Message("check.noModelsUrl"), AIConfig.Message("check.notTested"),
+                AIConfig.Message("check.modelNotVerifiedManual"), AIConfig.Message("check.noGeneration"), []);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(RequestTimeout(new Uri(input.Endpoint), input.TimeoutSeconds));
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, modelsEndpoint);
-            AddAuthentication(request, input.Protocol, input.Credential, input.WorkspaceId);
+            AddAuthentication(request, input.Preset, input.Credential, input.WorkspaceId);
             EnsureNetworkAllowed();
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
-            using var json = await ReadJsonAsync(response, input.Credential, deadline.Token).ConfigureAwait(false);
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            using var json = await ReadJsonAsync(response, input.Credential, input.Preset, deadline.Token).ConfigureAwait(false);
             var root = json.RootElement;
-            var native = root.TryGetProperty("models", out var rows);
-            if (!native && !root.TryGetProperty("data", out rows) || rows.ValueKind != JsonValueKind.Array)
-                throw new InvalidOperationException("The model list could not be read because its format is unsupported. Model and generation remain unverified.");
+            JsonElement rows = default;
+            var native = input.Preset.Opt("modelsNativeField") is { Length: > 0 } nativeField && root.TryGetProperty(nativeField, out rows);
+            if (!native && !root.TryGetProperty(input.Preset.W("modelListField"), out rows) || rows.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException(AIConfig.Message("err.modelListFormat"));
+            var contexts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var capacities = new Dictionary<string, AIModelCapacity>(StringComparer.Ordinal);
+            var support = new Dictionary<string, bool?>(StringComparer.Ordinal);
+            var efforts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            var defaults = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var adapter = AIProviders.Create(input.Preset);
+            var generationEndpoint = new Uri(input.Endpoint);
+            var modelDefaults = Uri.TryCreate(service.Endpoint, UriKind.Absolute, out var defaultEndpoint) && generationEndpoint == defaultEndpoint
+                && modelsEndpoint == service.ModelsEndpoint && input.Protocol == service.Protocol
+                ? AIConfig.Current.Providers.Single(p => p.Id == service.Id).ModelDefaults : [];
             var models = rows.EnumerateArray().Select(item =>
-                item.TryGetProperty(native ? "name" : "id", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null)
-                .Where(name => !string.IsNullOrWhiteSpace(name)).Select(name => name!).Distinct(StringComparer.Ordinal).ToArray();
+            {
+                if (item.ValueKind != JsonValueKind.Object) return null;
+                var id = item.TryGetProperty(native ? input.Preset.W("modelNameField") : input.Preset.W("modelIdField"), out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(id))
+                {
+                    var preset = modelDefaults.FirstOrDefault(model => model.Id == id);
+                    var reported = adapter.ReadCapacity(item);
+                    if (preset is not null)
+                        reported = reported with { ContextTokens = reported.ContextTokens ?? preset.ContextTokens,
+                            MaximumOutputTokens = reported.MaximumOutputTokens ?? preset.MaximumOutputTokens };
+                    if (capacities.TryGetValue(id, out var earlier))
+                        reported = new AIModelCapacity(
+                            SmallerKnownLimit(earlier.MaximumInputTokens, reported.MaximumInputTokens),
+                            SmallerKnownLimit(earlier.ContextTokens, reported.ContextTokens))
+                            { MaximumOutputTokens = SmallerKnownLimit(earlier.MaximumOutputTokens, reported.MaximumOutputTokens) };
+                    if (reported.ContextTokens is { } window) contexts[id] = window;
+                    if (reported.MaximumInputTokens is not null || reported.ContextTokens is not null || reported.MaximumOutputTokens is not null) capacities[id] = reported;
+                    var observed = adapter.SupportsTextGeneration(item, generationEndpoint) ?? (preset is null ? (bool?)null : true);
+                    support[id] = support.TryGetValue(id, out var previous) && previous != observed ? null : observed;
+                    var choices = adapter.ReasoningChoices(item);
+                    if (choices.Count == 0 && preset is not null && !item.TryGetProperty("request_schema", out _))
+                        choices = preset.Reasoning;
+                    var requirement = adapter.ReasoningRequirement(item, choices);
+                    if (requirement.Required)
+                        defaults[id] = defaults.TryGetValue(id, out var existingDefault) && existingDefault != requirement.Default ? null : requirement.Default;
+                    efforts[id] = efforts.TryGetValue(id, out var existing)
+                        ? existing.Intersect(choices, StringComparer.Ordinal).ToArray() : choices;
+                }
+                return id;
+            }).Where(name => !string.IsNullOrWhiteSpace(name)).Select(name => name!).Distinct(StringComparer.Ordinal).ToArray();
             var listed = models.Contains(input.Model, StringComparer.Ordinal)
-                || (input.ServiceId == "ollama" && !input.Model.Contains(':', StringComparison.Ordinal) && models.Contains(input.Model + ":latest", StringComparer.Ordinal));
-            var localMissing = input.ServiceId == "ollama" && native && !listed;
-            return new AIConnectionCheck(DateTimeOffset.Now, "Model-list endpoint responded",
-                input.Credential.Length == 0 ? "No credential sent" : "Model listing succeeded with supplied credential; generation access not tested",
-                listed ? "Model is listed by this service" : localMissing ? "Model is not installed on this Ollama server" : "Model not verified — not in this possibly incomplete list; manual IDs are allowed",
-                "Not tested; listing models does not prove generation compatibility or available credits", models, localMissing);
+                || (service.ModelTagSuffix is { Length: > 0 } suffix && !input.Model.Contains(':', StringComparison.Ordinal) && models.Contains(input.Model + suffix, StringComparer.Ordinal));
+            var localMissing = input.Model.Length > 0 && service.InstalledModelsOnly && native && !listed;
+            return new AIConnectionCheck(DateTimeOffset.Now, AIConfig.Message("check.modelsResponded"),
+                input.Credential.Length == 0 ? AIConfig.Message("check.noCredentialSent") : AIConfig.Message("check.listingSucceeded"),
+                listed ? AIConfig.Message("check.modelListed") : localMissing ? AIConfig.Message("check.modelNotInstalled") : AIConfig.Message("check.modelNotInList"),
+                AIConfig.Message("check.listingNotGeneration"), models, localMissing) { ContextTokens = contexts, TextGeneration = support, ReasoningChoices = efforts, RequiredReasoningDefaults = defaults, Capacities = capacities };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        { throw new InvalidOperationException("The connection check timed out. No generation request was made."); }
-        catch (HttpRequestException) { throw new InvalidOperationException("Cannot reach the service. Check its address, network, local server and TLS certificate."); }
-        catch (IOException) { throw new InvalidOperationException("The model list could not be read. No generation request was made."); }
+        { throw new InvalidOperationException(AIConfig.Message("err.checkTimedOut")); }
+        catch (HttpRequestException) { throw new InvalidOperationException(AIConfig.Message("err.cannotReach")); }
+        catch (IOException) { throw new InvalidOperationException(AIConfig.Message("err.modelListUnreadable")); }
     }
 
-    private static void AddAuthentication(HttpRequestMessage request, string protocol, string apiKey, string? workspaceId)
+    private static int? SmallerKnownLimit(int? first, int? second) =>
+        first is int a && second is int b ? Math.Min(a, b) : first ?? second;
+
+    private static void AddAuthentication(HttpRequestMessage request, AIProtocolPreset preset, string apiKey, string? workspaceId)
     {
-        if (protocol == "anthropic-messages")
+        foreach (var (name, value) in preset.StaticHeaders) request.Headers.Add(name, value);
+        if (!string.IsNullOrWhiteSpace(apiKey))
         {
-            request.Headers.Add("anthropic-version", "2023-06-01");
-            if (!string.IsNullOrWhiteSpace(apiKey)) request.Headers.Add("x-api-key", apiKey);
-            if (!string.IsNullOrWhiteSpace(workspaceId)) request.Headers.Add("anthropic-workspace-id", workspaceId);
+            if (preset.Auth.Scheme.Length == 0) request.Headers.Add(preset.Auth.Header, apiKey);
+            else if (string.Equals(preset.Auth.Header, "Authorization", StringComparison.OrdinalIgnoreCase)) request.Headers.Authorization = new AuthenticationHeaderValue(preset.Auth.Scheme, apiKey);
+            else request.Headers.Add(preset.Auth.Header, preset.Auth.Scheme + " " + apiKey);
         }
-        else if (!string.IsNullOrWhiteSpace(apiKey)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (preset.WorkspaceHeader is { Length: > 0 } workspaceHeader && !string.IsNullOrWhiteSpace(workspaceId)) request.Headers.Add(workspaceHeader, workspaceId);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(preset.W("jsonMediaType")));
     }
 
-    private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response, string apiKey, CancellationToken cancellationToken)
+    private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response, string apiKey, AIProtocolPreset preset, CancellationToken cancellationToken)
     {
-        if (response.Content.Headers.ContentLength > MaximumResponseBytes) throw new InvalidOperationException("The service response exceeds the 1 MiB limit.");
+        var byteLimit = MaximumResponseBytes;
+        if (response.Content.Headers.ContentLength > byteLimit) throw new InvalidOperationException(ResponseTooLargeMessage);
         using var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         using var bytes = new MemoryStream();
-        var buffer = new byte[8192];
+        var buffer = new byte[AIConfig.Limit("io.bufferBytes")];
         while (true)
         {
             var count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
             if (count == 0) break;
-            if (bytes.Length + count > MaximumResponseBytes) throw new InvalidOperationException("The service response exceeds the 1 MiB limit.");
+            if (bytes.Length + count > byteLimit) throw new InvalidOperationException(ResponseTooLargeMessage);
             bytes.Write(buffer, 0, count);
         }
+        var payload = bytes.GetBuffer().AsMemory(0, checked((int)bytes.Length));
         if (!response.IsSuccessStatusCode)
-            throw ServiceError(response, Encoding.UTF8.GetString(bytes.ToArray()), apiKey);
-        try { return JsonDocument.Parse(bytes.ToArray()); }
-        catch (JsonException) { throw new InvalidOperationException(UnreadableReply); }
+            throw ServiceError(response, Encoding.UTF8.GetString(payload.Span), apiKey, preset);
+        try { return JsonDocument.Parse(payload); }
+        catch (JsonException) { throw new InvalidOperationException(AIConfig.Message("err.unreadableReply")); }
     }
 
-    internal static AIServiceException ServiceError(HttpResponseMessage response, string body, string secret)
+    internal static AIServiceException ServiceError(HttpResponseMessage response, string body, string secret, AIProtocolPreset? preset = null)
     {
-        var requestId = new[] { "x-request-id", "request-id", "anthropic-request-id" }
+        var requestId = (preset?.RequestIdHeaders ?? AIConfig.Current.Protocols.Values.SelectMany(p => p.RequestIdHeaders)).Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(name => response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null)
             .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
         var retry = response.Headers.RetryAfter;
         var retryAt = retry?.Date ?? (retry?.Delta is { } delay ? DateTimeOffset.UtcNow + delay : (DateTimeOffset?)null);
-        return AIServiceException.From((int)response.StatusCode, body, secret, requestId, retryAt);
+        return AIServiceException.From((int)response.StatusCode, body, secret, requestId, retryAt, preset);
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose() { _disposed = true; _injectedHttp?.Dispose(); }
 }

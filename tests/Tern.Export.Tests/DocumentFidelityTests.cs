@@ -73,4 +73,49 @@ public sealed class DocumentFidelityTests
         Assert.Contains("Last paragraph.", html);
         StrictExportedHtml.AssertSafe(html, "Export formatting must not enable active content");
     }
+
+    [Fact]
+    public void Large_table_and_list_exports_are_not_limited_by_reading_parts()
+    {
+        var table = "| Name | Value |\n|---|---|\n" + string.Join("\n", Enumerable.Range(1, 10_000).Select(i => $"| Row{i:D5} | Value{i:D5} |"));
+        var list = string.Join("\n", Enumerable.Range(1, 10_000).Select(i => $"- Item{i:D5}"));
+        var result = HtmlExporter.Export(table + "\n\n" + list, new HtmlExportOptions
+        {
+            Preview = new PreviewOptions { MaxBuildTime = TimeSpan.FromSeconds(30) },
+        });
+        Assert.False(result.Truncated);
+        Assert.Equal(10_001, Regex.Count(result.Html, "<tr>"));
+        Assert.Equal(10_000, Regex.Count(result.Html, "<li>"));
+        Assert.Contains("Row00001", result.Html, StringComparison.Ordinal);
+        Assert.Contains("Row10000", result.Html, StringComparison.Ordinal);
+        Assert.Contains("Item00001", result.Html, StringComparison.Ordinal);
+        Assert.Contains("Item10000", result.Html, StringComparison.Ordinal);
+        var plain = PlainTextExporter.Export(table + "\n\n" + list, new PlainTextExportOptions
+        {
+            Preview = new PreviewOptions { MaxBuildTime = TimeSpan.FromSeconds(30) },
+        });
+        Assert.Contains("Row00001", plain, StringComparison.Ordinal);
+        Assert.Contains("Row10000", plain, StringComparison.Ordinal);
+        Assert.Contains("Item00001", plain, StringComparison.Ordinal);
+        Assert.Contains("Item10000", plain, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Large_table_and_list_pdf_contains_the_last_rows_and_items()
+    {
+        var table = "| Name | Value |\n|---|---|\n" + string.Join("\n", Enumerable.Range(1, 10_000).Select(i => $"| Row{i:D5} | Value{i:D5} |"));
+        var list = string.Join("\n", Enumerable.Range(1, 10_000).Select(i => $"- Item{i:D5}"));
+        var result = PdfExporter.Export(table + "\n\n" + list, new PdfExportOptions
+        {
+            Preview = new PreviewOptions { MaxBuildTime = TimeSpan.FromSeconds(30) },
+        });
+        Assert.False(result.Truncated);
+        using var pdf = PdfText.Open(result.Data);
+        var first = PdfText.PageText(pdf.Pages[0]);
+        var last = PdfText.PageText(pdf.Pages[pdf.PageCount - 1]);
+        Assert.Contains("Row00001", first, StringComparison.Ordinal);
+        Assert.Contains("Item10000", last, StringComparison.Ordinal);
+        Assert.Contains(Enumerable.Range(0, pdf.PageCount), index => PdfText.PageText(pdf.Pages[index]).Contains("Row10000", StringComparison.Ordinal));
+        Assert.Contains(Enumerable.Range(0, pdf.PageCount), index => PdfText.PageText(pdf.Pages[index]).Contains("Item00001", StringComparison.Ordinal));
+    }
 }

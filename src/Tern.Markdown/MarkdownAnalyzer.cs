@@ -23,16 +23,23 @@ public static partial class MarkdownAnalyzer
     [GeneratedRegex("(?<name>[A-Za-z_:][-A-Za-z0-9_:.]*)(?:\\s*=\\s*(?:\"(?<double>[^\"]*)\"|'(?<single>[^']*)'|(?<bare>[^\\s\"'=<>`]+)))?", RegexOptions.CultureInvariant, 200)]
     private static partial Regex HtmlAttribute();
 
-    public static MarkdownAnalysis Analyze(string text, MarkdownProfile profile)
+    public static MarkdownAnalysis Analyze(string text, MarkdownProfile profile) =>
+        Analyze(text, profile, CancellationToken.None);
+
+    public static MarkdownAnalysis Analyze(string text, MarkdownProfile profile, CancellationToken cancellationToken)
     {
-        var pipeline = MarkdownPipelines.For(profile);
-        var document = Markdig.Markdown.Parse(text, pipeline);
-        return Analyze(text, document, profile);
+        var document = MarkdownPipelines.Parse(text, profile, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Analyze(text, document, profile, cancellationToken);
     }
 
-    public static MarkdownAnalysis Analyze(string text, MarkdownDocument document, MarkdownProfile profile)
+    public static MarkdownAnalysis Analyze(string text, MarkdownDocument document, MarkdownProfile profile) =>
+        Analyze(text, document, profile, CancellationToken.None);
+
+    public static MarkdownAnalysis Analyze(string text, MarkdownDocument document, MarkdownProfile profile, CancellationToken cancellationToken)
     {
-        var lines = new LineIndex(text);
+        cancellationToken.ThrowIfCancellationRequested();
+        var lines = new LineIndex(text, cancellationToken);
         var headings = new List<HeadingInfo>();
         var links = new List<LinkInfo>();
         var remoteImageCount = 0;
@@ -43,12 +50,13 @@ public static partial class MarkdownAnalyzer
         var tables = new List<TableInfo>();
         var footnotes = new List<FootnoteInfo>();
         var anchors = new HeadingAnchors();
-        var htmlMetadata = new HtmlMetadata(text, lines, headings, anchors, links);
+        var htmlMetadata = new HtmlMetadata(text, lines, headings, anchors, links, cancellationToken);
         FrontMatterInfo? frontMatter = null;
         var excluded = new List<SourceRange>();
 
         foreach (var node in document.Descendants())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             switch (node)
             {
                 case YamlFrontMatterBlock fm when frontMatter is null && fm.Span.Start == 0:
@@ -56,7 +64,7 @@ public static partial class MarkdownAnalyzer
                     excluded.Add(Range(fm.Span));
                     break;
                 case HeadingBlock heading:
-                    var headingText = PlainText(heading.Inline);
+                    var headingText = PlainText(heading.Inline, cancellationToken);
                     headings.Add(new HeadingInfo(heading.Level, headingText, anchors.Next(headingText), lines.LineOf(heading.Span.Start), Range(heading.Span)));
                     break;
                 case HtmlBlock html:
@@ -90,9 +98,9 @@ public static partial class MarkdownAnalyzer
                     links.Add(new LinkInfo(LinkKind.Autolink, auto.Url ?? string.Empty, Range(auto.Span), lines.LineOf(auto.Span.Start), auto.Url ?? string.Empty));
                     break;
                 case LinkInline link:
-                    CollectLink(text, link, lines, links);
+                    CollectLink(text, link, lines, links, cancellationToken);
                     if (link.IsImage && link.Span.Start >= 0 && link.Span.End < text.Length)
-                        images.Add(new(link.Url ?? "", PlainText(link), lines.LineOf(link.Span.Start), Range(link.Span)));
+                        images.Add(new(link.Url ?? "", PlainText(link, cancellationToken), lines.LineOf(link.Span.Start), Range(link.Span)));
                     if (link.IsImage && Uri.TryCreate(link.Url, UriKind.Absolute, out var imageUrl) && imageUrl.Scheme is "http" or "https") remoteImageCount++;
                     break;
                 case TaskList task:
@@ -101,8 +109,10 @@ public static partial class MarkdownAnalyzer
             }
         }
 
-        CollectWikiLinks(text, lines, excluded, links);
+        CollectWikiLinks(text, lines, excluded, links, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         links.Sort((a, b) => a.Range.Start.CompareTo(b.Range.Start));
+        cancellationToken.ThrowIfCancellationRequested();
 
         var body = frontMatter is null ? text : text[frontMatter.Range.End..];
         return new MarkdownAnalysis
@@ -110,24 +120,24 @@ public static partial class MarkdownAnalyzer
             Profile = profile,
             Lines = lines,
             FrontMatter = frontMatter,
-            Headings = headings,
-            ExplicitAnchors = htmlMetadata.ExplicitAnchors,
-            Links = links,
+            Headings = headings.AsReadOnly(),
+            ExplicitAnchors = new System.Collections.ObjectModel.ReadOnlyDictionary<string, SourceRange>(htmlMetadata.ExplicitAnchors),
+            Links = links.AsReadOnly(),
             RemoteImageCount = remoteImageCount,
-            Tasks = tasks,
-            Images = images,
-            CodeBlocks = codeBlocks,
-            CodeSpans = codeSpans,
-            Tables = tables,
-            Footnotes = footnotes,
-            WordCount = CountWords(body),
+            Tasks = tasks.AsReadOnly(),
+            Images = images.AsReadOnly(),
+            CodeBlocks = codeBlocks.AsReadOnly(),
+            CodeSpans = codeSpans.AsReadOnly(),
+            Tables = tables.AsReadOnly(),
+            Footnotes = footnotes.AsReadOnly(),
+            WordCount = CountWords(body, cancellationToken),
             CharacterCount = text.Length,
         };
     }
 
     /// <summary>Reads inert metadata from Markdig's already-classified HTML spans. Markdig's
     /// HTML scanner supplies tag boundaries; this does not parse or execute document HTML.</summary>
-    private sealed class HtmlMetadata(string text, LineIndex lines, List<HeadingInfo> headings, HeadingAnchors anchors, List<LinkInfo> links)
+    private sealed class HtmlMetadata(string text, LineIndex lines, List<HeadingInfo> headings, HeadingAnchors anchors, List<LinkInfo> links, CancellationToken cancellationToken)
     {
         private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal)
         {
@@ -156,6 +166,7 @@ public static partial class MarkdownAnalyzer
             var offset = Math.Clamp(range.Start, 0, end);
             while (offset < end)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var next = text.IndexOf('<', offset, end - offset);
                 if (next < 0) { AddText(text[offset..end]); break; }
                 AddText(text[offset..next]);
@@ -249,9 +260,9 @@ public static partial class MarkdownAnalyzer
         return new FrontMatterInfo(new SourceRange(range.Start, end), yaml);
     }
 
-    private static void CollectLink(string text, LinkInline link, LineIndex lines, List<LinkInfo> links)
+    private static void CollectLink(string text, LinkInline link, LineIndex lines, List<LinkInfo> links, CancellationToken cancellationToken)
     {
-        var label = PlainText(link);
+        var label = PlainText(link, cancellationToken);
         if (link.IsAutoLink)
         {
             links.Add(new LinkInfo(LinkKind.Autolink, link.Url ?? string.Empty, Range(link.Span), lines.LineOf(link.Span.Start), label));
@@ -275,7 +286,7 @@ public static partial class MarkdownAnalyzer
         links.Add(new LinkInfo(link.IsImage ? LinkKind.Image : LinkKind.Inline, raw, range, lines.LineOf(range.Start), label));
     }
 
-    private static void CollectWikiLinks(string text, LineIndex lines, List<SourceRange> excluded, List<LinkInfo> links)
+    private static void CollectWikiLinks(string text, LineIndex lines, List<SourceRange> excluded, List<LinkInfo> links, CancellationToken cancellationToken)
     {
         if (!text.Contains("[[", StringComparison.Ordinal))
         {
@@ -284,6 +295,7 @@ public static partial class MarkdownAnalyzer
 
         foreach (Match match in WikiLinkPattern().Matches(text))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var whole = new SourceRange(match.Index, match.Index + match.Length);
             if (excluded.Any(r => r.Intersects(whole)))
             {
@@ -305,21 +317,25 @@ public static partial class MarkdownAnalyzer
         return new TaskItemInfo(line, task.Checked, marker, itemText);
     }
 
-    public static string PlainText(ContainerInline? container)
+    public static string PlainText(ContainerInline? container) => PlainText(container, CancellationToken.None);
+
+    public static string PlainText(ContainerInline? container, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (container is null)
         {
             return string.Empty;
         }
 
         var builder = new StringBuilder();
-        Append(container, builder);
+        Append(container, builder, cancellationToken);
         return builder.ToString().Trim();
 
-        static void Append(ContainerInline parent, StringBuilder sb)
+        static void Append(ContainerInline parent, StringBuilder sb, CancellationToken cancellationToken)
         {
             for (var child = parent.FirstChild; child is not null; child = child.NextSibling)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 switch (child)
                 {
                     case LiteralInline literal:
@@ -335,19 +351,24 @@ public static partial class MarkdownAnalyzer
                         sb.Append(' ');
                         break;
                     case ContainerInline nested:
-                        Append(nested, sb);
+                        Append(nested, sb, cancellationToken);
                         break;
                 }
             }
         }
     }
 
-    public static int CountWords(string text)
+    public static int CountWords(string text) => CountWords(text, CancellationToken.None);
+
+    public static int CountWords(string text, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var count = 0;
+        var processed = 0;
         var inWord = false;
         foreach (var rune in text.EnumerateRunes())
         {
+            if ((processed++ & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
             var isWordChar = Rune.IsLetterOrDigit(rune) || rune.Value == '\'';
             if (isWordChar && !inWord)
             {
@@ -357,6 +378,7 @@ public static partial class MarkdownAnalyzer
             inWord = isWordChar;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return count;
     }
 }

@@ -6,6 +6,8 @@ namespace Tern.App.Tests;
 /// <summary>Verified quotes must retain their real displayed source identity and date after restoration.</summary>
 public sealed class ManagementEvidenceProvenanceTests
 {
+    private static readonly int[] EvidenceIds = [1];
+
     [Theory]
     [InlineData("path")]
     [InlineData("label")]
@@ -19,7 +21,7 @@ public sealed class ManagementEvidenceProvenanceTests
         {
             headline = "Pilot effort",
             recommendation = "Review the staffing commitment.",
-            findings = new[] { new { title = "Staffing", kind = "Fact", detail = "Staff time is separate.", evidenceIds = new[] { 1 } } },
+            findings = new[] { new { title = "Staffing", kind = "Fact", detail = "Staff time is separate.", evidenceIds = EvidenceIds } },
             evidence = new[] { new { id = 1, sourceId = 1, fact = "Staffing", quote = "Staff time is separate.", line = 3 } },
         });
         var report = KnowledgeReportBuilder.Read(reply, "What effort is needed?", [(source, note)], "", DateTimeOffset.UnixEpoch).Report;

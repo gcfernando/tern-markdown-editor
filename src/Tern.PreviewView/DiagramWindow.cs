@@ -17,7 +17,7 @@ internal sealed class DiagramWindow : Window
         var toolbar = new WrapPanel { Orientation = Orientation.Horizontal };
         void Action(string text, System.Action action)
         {
-            var button = new Button { Content = text, Margin = new Thickness(4) };
+            var button = InspectorWindowGeometry.Action(text);
             button.Click += (_, _) => action(); toolbar.Children.Add(button);
         }
         Action("Zoom in", () => diagram.SetZoom(zoom = Math.Min(4, (diagram.Zoom ?? zoom) * 1.25)));
@@ -25,15 +25,15 @@ internal sealed class DiagramWindow : Window
         Action("Fit width", () => { diagram.FitToWidth = true; diagram.SetZoom(null); });
         Action("Reset", () => diagram.SetZoom(zoom = 1));
         Action("Close", Close);
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), Margin = new Thickness(12) };
-        grid.Children.Add(toolbar);
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Margin = new Thickness(12) };
         var description = new TextBlock { Text = original.Description, TextWrapping = Avalonia.Media.TextWrapping.Wrap, Margin = new Thickness(4) };
-        Grid.SetRow(description, 1); grid.Children.Add(description);
+        grid.Children.Add(InspectorWindowGeometry.Header(this, toolbar, description));
         var scroller = new ScrollViewer { Content = new FitScroller(diagram, showDiagramTools: false),
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
-        Grid.SetRow(scroller, 2); grid.Children.Add(scroller);
+        Grid.SetRow(scroller, 1); grid.Children.Add(scroller);
         Content = grid;
+        _ = InspectorWindowGeometry.Attach(this);
         KeyDown += (_, e) => { if (e.Key == Key.Escape) { Close(); e.Handled = true; } };
         Opened += (_, _) => toolbar.Children.OfType<Button>().First().Focus();
     }

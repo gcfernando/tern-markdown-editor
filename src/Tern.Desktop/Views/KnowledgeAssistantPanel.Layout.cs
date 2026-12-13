@@ -19,7 +19,7 @@ internal sealed partial class KnowledgeAssistantPanel
     private static readonly (string Title, string Step, string Tip)[] Guides =
     [
         ("Ask your notes", "Step 1 of 3", "Tip: Use names, dates or project names. Choose a suggestion if you are not sure what to ask."),
-        ("Check your notes", "Step 2 of 3", "Tip: AI ticked the notes that fit best. Untick anything private or unrelated, or add a note."),
+        ("Check your notes", "Step 2 of 3", "Tip: Suggested notes are ticked. Untick anything private or unrelated, or add a note."),
         ("Your answer", "Step 3 of 3", "Tip: Read the answer before you share it. Open a note if you want to check a fact."),
         ("We could not find this in your notes", "Step 3 of 3", "Tip: Use a word you remember from the note, such as a name, date or project."),
         ("Check your report", "Last step", "Tip: Read it as your manager would. Change anything that is not right before you continue."),
@@ -33,6 +33,15 @@ internal sealed partial class KnowledgeAssistantPanel
         ("WRITE", [("Update email", "Write a short update about [topic].", "Draft outline"), ("Meeting summary", "Summarize the meeting about [topic].", "Summarize notes"), ("Key facts", "List the key facts about [topic].", AnswerTask)]),
     ];
 
+    private static readonly (string Prefix, string Slot)[] StarterSlots = Starters
+        .SelectMany(group => group.Items)
+        .SelectMany(item => StarterSlotPattern().Matches(item.Question)
+            .Select(match => (item.Question[..item.Question.IndexOf('[')], match.Value)))
+        .Distinct().ToArray();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\[[^\[\]]+\]")]
+    private static partial System.Text.RegularExpressions.Regex StarterSlotPattern();
+
     private readonly TextBlock _title = GuideParts.Title("");
     private readonly TextBlock _usingAI = GuideParts.Caption("");
     private readonly TextBlock _journey = GuideParts.Caption("");
@@ -44,7 +53,8 @@ internal sealed partial class KnowledgeAssistantPanel
     private readonly TextBlock _chooseTitle = GuideParts.Body("");
     private readonly TextBlock _reviewQuestion = GuideParts.Caption("");
     private readonly Button _back = new() { Content = "Back" };
-    private readonly Button _allowOnline = new() { Content = "Yes, use online AI", IsVisible = false };
+    private readonly CheckBox _allowTaskAI = new() { Content = GuideParts.Body("Allow online AI for this question"), IsVisible = false };
+    private readonly TextBlock _permissionNotice = GuideParts.Caption("");
     private readonly Button _selectAll = new() { Content = "Select all" };
     private readonly Button _selectNone = new() { Content = "Select none" };
     private readonly Button _showMore = new() { IsVisible = false };
@@ -84,20 +94,28 @@ internal sealed partial class KnowledgeAssistantPanel
         NameControl(_loading, "Progress"); NameControl(_usingAI, "AI in use");
         NameControl(_journey, "Step"); NameControl(_title, "Screen title");
         NameControl(_tip, "Tip"); NameControl(_askBar.Label, "Help for your question"); NameControl(_chooseBar.Label, "Help for choosing notes");
-        NameControl(_allowOnline, "Yes, use online AI"); NameControl(_selectAll, "Select all");
+        NameControl(_taskBar.Label, "Explore task status");
+        NameControl(_allowTaskAI, "Allow online AI for this question"); NameControl(_permissionNotice, "Explore AI sharing");
+        NameControl(_selectAll, "Select all");
         NameControl(_selectNone, "Select none"); NameControl(_showMore, "Show more notes");
         NameControl(_newQuestion, "Ask a new question"); NameControl(_back, "Back");
         NameControl(_otherFolder, "Search a different folder");
         NameControl(_done, "Done with this task"); NameControl(_retry, "Retry interrupted step"); NameControl(_refreshNotes, "Refresh notes");
+        NameControl(_resolveTaskConflict, "Choose which Explore task to keep");
+        NameControl(_resolveUnreadableTask, "Resolve unreadable Explore task");
+        NameControl(_manageRetainedTasks, "Manage kept Explore tasks");
         ToolTip.SetTip(_done, "Finish this task and clear its saved question, choices and draft. Copied or exported files stay where you put them.");
         ToolTip.SetShowOnDisabled(_done, true);
         _done.Click += (_, _) => DoneTask();
+        _resolveTaskConflict.Click += async (_, _) => await ResolveTaskConflictAsync();
+        _resolveUnreadableTask.Click += async (_, _) => await ResolveUnreadableTaskAsync();
+        _manageRetainedTasks.Click += async (_, _) => await ManageRetainedTasksAsync();
         _retry.Click += async (_, _) => await RetryTaskAsync();
         _refreshNotes.Click += async (_, _) => { if (_work is null) await RunAsync(RefreshTaskNotesAsync); };
         ToolTip.SetTip(_usingAI, "To change the AI, use the AI button at the top of Tern.");
         var helpContent = GuideParts.Vertical(GuideParts.Title("How it works"),
             GuideParts.Body("1. Ask: type what you want to know, or choose a suggestion."),
-            GuideParts.Body("2. Check: AI ticks the notes that fit. Untick any, or add a note. AI reads only the ticked notes."),
+            GuideParts.Body("2. Check: Tern suggests notes, with AI help when allowed. Untick any, or add a note. AI reads only the ticked notes."),
             GuideParts.Body("3. Answer: read the answer, then copy it, save a PDF, add it to a note or print it."),
             GuideParts.Caption("To change the AI, use the AI button at the top of Tern. Your notes never change unless you choose Add to my note."));
         helpContent.MaxWidth = 460;
@@ -128,17 +146,23 @@ internal sealed partial class KnowledgeAssistantPanel
         _back.Click += (_, _) => GoBack();
         _newQuestion.Click += (_, _) => { if (_work is null) { DoneTask(); _question.Focus(); } };
         _otherFolder.Click += (_, _) => { if (_work is null) { ShowStage(AskStage); _scope.Focus(); _scope.IsDropDownOpen = true; } };
-        _allowOnline.Click += (_, _) =>
+        var notices = new StackPanel { Spacing = 6 };
+        notices.Children.Add(_permissionNotice); notices.Children.Add(_allowTaskAI);
+        notices.Children.Add(_askBar); notices.Children.Add(_chooseBar); notices.Children.Add(_reportBar);
+        notices.Children.Add(_taskBar); notices.Children.Add(_loading); notices.Children.Add(_statusBar);
+        var noticeViewport = new ScrollViewer
         {
-            _shell.Settings.KnowledgeAllowRemote = true;
-            if (!_shell.SaveSettings()) _status.Text = "Online AI is on for now, but Tern must ask again next time.";
-            RefreshPrepared();
+            Content = notices,
+            MaxHeight = GuideParts.Scaled(112),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         };
-        var footer = new StackPanel { Spacing = 6 };
-        footer.Children.Add(_askBar); footer.Children.Add(_chooseBar); footer.Children.Add(_reportBar);
-        footer.Children.Add(GuideParts.ButtonRow(_allowOnline, _configure, _openSettings, _back, _otherFolder, _newQuestion, _find, _send, _shareRun, _reportRun, _refreshNotes, _retry, _done, _cancel));
-        footer.Children.Add(_taskBar);
-        footer.Children.Add(_loading); footer.Children.Add(_statusBar);
+        NameControl(noticeViewport, "Explore messages; scroll for details");
+        var footer = new StackPanel { Spacing = 6, Children =
+        {
+            noticeViewport,
+            GuideParts.ButtonRow(_configure, _openSettings, _back, _otherFolder, _newQuestion,
+                _find, _send, _shareRun, _reportRun, _refreshNotes, _retry, _resolveTaskConflict, _resolveUnreadableTask, _manageRetainedTasks, _done, _cancel)
+        } };
         var frame = GuideParts.Frame(header, _pages, footer);
         var viewport = new ScrollViewer { Content = frame, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         viewport.AddHandler(RequestBringIntoViewEvent, (_, e) =>
@@ -149,7 +173,7 @@ internal sealed partial class KnowledgeAssistantPanel
             var stage = _stage;
             Dispatcher.UIThread.Post(() =>
             {
-                if (_disposed || stage != _stage) return;
+                if (_disposed || stage != _stage || target is null) return;
                 viewport.UpdateLayout();
                 if (target.TranslatePoint(rectangle.Position, viewport) is not { } point) return;
                 var offset = viewport.Offset.Y;
@@ -187,7 +211,9 @@ internal sealed partial class KnowledgeAssistantPanel
         _askSuggestionsArea = GuideParts.Card(GuideParts.Vertical(GuideParts.Body("This question is a little broad. Try one of these:"), _askSuggestions, GuideParts.ButtonRow(_searchAnyway)));
         NameControl(_askSuggestionsArea, "Clearer questions");
         _askSuggestionsArea.IsVisible = false;
-        var columns = new Grid { ColumnDefinitions = new("*,*,*,*"), [!Grid.ColumnSpacingProperty] = GuideParts.Space(8).ToBinding() };
+        var columns = new Grid { [!Grid.ColumnSpacingProperty] = GuideParts.Space(8).ToBinding() };
+        NameControl(columns, "Starter suggestions");
+        var groups = new List<Control>(Starters.Length);
         for (var column = 0; column < Starters.Length; column++)
         {
             var group = new StackPanel { Spacing = 6 };
@@ -203,10 +229,32 @@ internal sealed partial class KnowledgeAssistantPanel
                 group.Children.Add(starter);
                 _starters.Add(starter);
             }
-            var groupCard = GuideParts.Card(group);
-            Grid.SetColumn(groupCard, column);
-            columns.Children.Add(groupCard);
+            groups.Add(GuideParts.Card(group));
         }
+        void FitStarterColumns()
+        {
+            var minimumCardWidth = GuideParts.Scaled(220);
+            var spacing = GuideParts.SpaceValue(8);
+            var width = columns.Bounds.Width;
+            var count = width >= minimumCardWidth * 4 + spacing * 3 ? 4
+                : width >= minimumCardWidth * 2 + spacing ? 2 : 1;
+            if (columns.ColumnDefinitions.Count == count) return;
+            columns.ColumnDefinitions = new ColumnDefinitions(string.Join(",", Enumerable.Repeat("*", count)));
+            var rows = (groups.Count + count - 1) / count;
+            columns.RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", rows)));
+            for (var index = 0; index < groups.Count; index++)
+            {
+                Grid.SetColumn(groups[index], index % count);
+                Grid.SetRow(groups[index], index / count);
+                if (!columns.Children.Contains(groups[index])) columns.Children.Add(groups[index]);
+            }
+        }
+        columns.SizeChanged += (_, _) => FitStarterColumns();
+        _question.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.FontSizeProperty) FitStarterColumns();
+        };
+        FitStarterColumns();
         var page = GuideParts.Vertical(label, _question, scopeRow, _nextCard, _askSuggestionsArea, GuideParts.Body("Not sure what to ask? Choose one"), columns);
         NameControl(page, "Ask your notes");
         return page;
@@ -215,6 +263,7 @@ internal sealed partial class KnowledgeAssistantPanel
     private void UseStarter(string question, string task)
     {
         if (_work is not null) return;
+        RevokeTaskConsent();
         _refreshing = true; _question.Text = question; _refreshing = false;
         _task = task; _starterPrefix = question[..question.IndexOf('[')]; _vagueChecked = null;
         ClearAskSuggestions();
@@ -222,11 +271,17 @@ internal sealed partial class KnowledgeAssistantPanel
         _question.Focus();
         _question.SelectionStart = question.IndexOf('[');
         _question.SelectionEnd = question.IndexOf(']') + 1;
+        QueueCheckpoint();
     }
 
     private StackPanel BuildChoosePage()
     {
         _chooseTitle.FontWeight = FontWeight.SemiBold;
+        NameControl(_streamedReportText, "Incomplete report preview");
+        _streamedReportCard = GuideParts.Card(GuideParts.Vertical(
+            GuideParts.Caption("AI draft: incomplete and unchecked. Do not rely on or share it until checking finishes."),
+            _streamedReportText));
+        _streamedReportCard.IsVisible = false;
         _selectedCount.VerticalAlignment = VerticalAlignment.Center;
         _selectAll.Click += (_, _) => SetAllChoices(true);
         _selectNone.Click += (_, _) => SetAllChoices(false);
@@ -238,7 +293,7 @@ internal sealed partial class KnowledgeAssistantPanel
         NameControl(_addNote, "Add a note"); NameControl(_coverageBar.Label, "What Tern searched");
         ToolTip.SetTip(_addNote, "Choose another note from this folder.");
         _addNote.Click += async (_, _) => await RunAsync(AddNoteAsync);
-        var page = GuideParts.Vertical(GuideParts.Title("Which notes should AI read?"), _chooseTitle, _reviewQuestion, _coverageBar, bar, _noteRows, _moreRows, GuideParts.ButtonRow(_showMore, _addNote),
+        var page = GuideParts.Vertical(GuideParts.Title("Which notes should AI read?"), _streamedReportCard, _chooseTitle, _reviewQuestion, _coverageBar, bar, _noteRows, _moreRows, GuideParts.ButtonRow(_showMore, _addNote),
             GuideParts.Caption("Only the ticked notes are read by AI. To choose them, AI saw the names and headings of possible notes."));
         NameControl(page, "Check your notes");
         return page;
@@ -251,6 +306,7 @@ internal sealed partial class KnowledgeAssistantPanel
         _refreshing = false;
         if (selected && _moreRows.Children.Count > 0) { _moreRows.IsVisible = true; _showMore.IsVisible = false; }
         RefreshPrepared();
+        QueueCheckpoint();
     }
 
     private (Control Row, CheckBox Include) NoteRow(WorkspaceSession root, KnowledgeSource source, bool ticked)
@@ -430,8 +486,13 @@ internal sealed partial class KnowledgeAssistantPanel
     private void ShowStage(int stage)
     {
         var changed = _stage != stage;
+        var wasOutputStage = _stage is AnswerStage or ReportStage;
         _stage = stage;
-        if (changed) { CheckConnection(); _printerChecked = false; }
+        if (changed)
+        {
+            CheckConnection();
+            if (!wasOutputStage || stage is not (AnswerStage or ReportStage)) ResetPrinterCheck();
+        }
         for (var index = 0; index < _pages.Children.Count; index++)
         {
             var page = _pages.Children[index]; page.IsVisible = index == stage;

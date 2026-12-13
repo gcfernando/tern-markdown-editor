@@ -6,6 +6,8 @@ namespace Tern.App.Tests;
 
 public sealed class TableEditingTests
 {
+    private static readonly string[] ExpectedHeader = ["A", "B", "C"];
+
     private const string Source = "before\n\n|A|B|C|\n|---|---:|:---:|\n|z|10|r|\n|a|2|s|\n\nafter";
 
     public static IEnumerable<object[]> Operations() => TableEditingService.Commands.Select(id => new object[] { id });
@@ -33,7 +35,7 @@ public sealed class TableEditingTests
         var above = TableEditingService.Execute(CommandIds.TableInsertRowAbove, Source, Source.IndexOf('A'), analysis, "\n")!.ApplyTo(Source);
         var table = MarkdownTable.TryParse(above[above.IndexOf('|')..above.LastIndexOf("\n\nafter", StringComparison.Ordinal)])!;
         Assert.All(table.Header, value => Assert.Equal("", value));
-        Assert.Equal(new[] { "A", "B", "C" }, table.Rows[0]);
+        Assert.Equal(ExpectedHeader, table.Rows[0]);
         var deleted = TableEditingService.Execute(CommandIds.TableDeleteRow, Source, Source.IndexOf('A'), analysis, "\n")!.ApplyTo(Source);
         Assert.Equal("z", MarkdownTable.TryParse(deleted[deleted.IndexOf('|')..deleted.LastIndexOf("\n\nafter", StringComparison.Ordinal)])!.Header[0]);
     }

@@ -33,8 +33,15 @@ public sealed class PreviewDocument
 
     internal PreviewDocument(IReadOnlyList<BlockNode> blocks, IReadOnlyList<OutlineEntry> outline, TruncationReason truncation, int nodeCount, int sourceLength, int lineCount,
         IReadOnlyDictionary<string, SourceLocation>? anchors = null, IReadOnlyDictionary<string, SourceLocation>? detachedAnchors = null)
+        : this(blocks, outline, truncation, nodeCount, sourceLength, lineCount, anchors, detachedAnchors, CancellationToken.None)
     {
-        Blocks = blocks;
+    }
+
+    internal PreviewDocument(IReadOnlyList<BlockNode> blocks, IReadOnlyList<OutlineEntry> outline, TruncationReason truncation, int nodeCount, int sourceLength, int lineCount,
+        IReadOnlyDictionary<string, SourceLocation>? anchors, IReadOnlyDictionary<string, SourceLocation>? detachedAnchors,
+        CancellationToken cancellationToken)
+    {
+        Blocks = Array.AsReadOnly(blocks.ToArray());
         Outline = outline;
         Truncation = truncation;
         NodeCount = nodeCount;
@@ -42,14 +49,21 @@ public sealed class PreviewDocument
         LineCount = lineCount;
         Anchors = anchors ?? new Dictionary<string, SourceLocation>(StringComparer.Ordinal);
         DetachedAnchors = detachedAnchors ?? new Dictionary<string, SourceLocation>(StringComparer.Ordinal);
-        _sortedIndexes = [.. Enumerable.Range(0, blocks.Count).OrderBy(i => blocks[i].Source.StartLine).ThenBy(i => i)];
-        _sortedStartLines = [.. _sortedIndexes.Select(i => blocks[i].Source.StartLine)];
-        _navigationBlocks = [.. Descendants(blocks).OrderBy(b => b.Source.StartOffset).ThenByDescending(b => b.Source.EndOffset)];
+        _sortedIndexes = [.. Enumerable.Range(0, Blocks.Count).OrderBy(i => Blocks[i].Source.StartLine).ThenBy(i => i)];
+        _sortedStartLines = [.. _sortedIndexes.Select(i => Blocks[i].Source.StartLine)];
+        _navigationBlocks = [.. Descendants(Blocks).OrderBy(b => b.Source.StartOffset).ThenByDescending(b => b.Source.EndOffset)];
         _navigationStarts = [.. _navigationBlocks.Select(b => b.Source.StartOffset)];
+        var fingerprints = new PreviewFingerprint[Blocks.Count];
+        for (var index = 0; index < Blocks.Count; index++)
+            fingerprints[index] = PreviewFingerprintBuilder.Compute(Blocks[index], cancellationToken);
+        BlockFingerprints = Array.AsReadOnly(fingerprints);
     }
 
     /// <summary>Top-level blocks in source order.</summary>
     public IReadOnlyList<BlockNode> Blocks { get; }
+
+    /// <summary>Content and relative-source identities prepared alongside the model, in block order.</summary>
+    public IReadOnlyList<PreviewFingerprint> BlockFingerprints { get; }
 
     /// <summary>All headings in document order, including those nested in quotes and lists.</summary>
     public IReadOnlyList<OutlineEntry> Outline { get; }

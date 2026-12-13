@@ -8,11 +8,12 @@ public sealed record WorkspaceTag(string Name, int Documents);
 
 public static class KnowledgeNavigation
 {
-    public static IReadOnlyList<WikiLinkCandidate> WikiLinks(LinkGraph graph, string source)
+    public static IReadOnlyList<WikiLinkCandidate> WikiLinks(LinkGraph graph, string source, CancellationToken cancellationToken = default)
     {
         var candidates = new List<WikiLinkCandidate>();
         foreach (var path in graph.Documents)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (graph.GetDocument(path) is not { } document) continue;
             var destination = WorkspacePaths.GetRelative(graph.Root, path).Replace('\\', '/');
             if (!Resolves(destination, path))
@@ -20,10 +21,16 @@ public static class KnowledgeNavigation
             if (!Resolves(destination, path)) continue;
             candidates.Add(new(document.Title, destination, path));
             foreach (var alias in document.Aliases.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 candidates.Add(new(alias + " (alias)", Resolves(alias, path) ? alias : destination, path));
+            }
             foreach (var heading in document.Headings)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (Resolves(destination + "#" + heading.Anchor, path))
                     candidates.Add(new(document.Title + " #" + heading.Text, destination + "#" + heading.Anchor, path));
+            }
         }
         return candidates;
 

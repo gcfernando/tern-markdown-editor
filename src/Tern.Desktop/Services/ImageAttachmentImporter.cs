@@ -27,12 +27,14 @@ internal static class ImageAttachmentImporter
         InsertLink(tab, document, source, Path.GetFileName(path), offset, altText);
     }
 
-    public static string SuggestUniqueName(string folder, string name)
+    public static string SuggestUniqueName(string folder, string name, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!File.Exists(Path.Combine(folder, name)) && !Directory.Exists(Path.Combine(folder, name))) return name;
         var stem = Path.GetFileNameWithoutExtension(name); var extension = Path.GetExtension(name);
         for (var number = 2; number < 10000; number++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var candidate = $"{stem}-{number}{extension}";
             if (!File.Exists(Path.Combine(folder, candidate)) && !Directory.Exists(Path.Combine(folder, candidate))) return candidate;
         }
@@ -56,8 +58,13 @@ internal static class ImageAttachmentImporter
     public static async Task<string> InsertAsync(DocumentTab tab, byte[] bytes, string folder, string name, int offset, long revision, bool allowExternalDestination = false, string? altText = null, Func<bool>? isCurrent = null, Func<string, Task<bool>>? confirmReplace = null, ILocalFileDeletion? recycleBin = null)
     {
         if (tab.IsReadOnly || tab.FilePath is not { } document) throw new IOException("Save a writable document before inserting an attachment.");
-        ValidateImage(bytes, name);
-        if (isCurrent?.Invoke() == false || !tab.Session.IsCurrent(revision)) throw new IOException("The intended document changed. Insert the image again.");
+        bool Current() => isCurrent?.Invoke() != false && tab.Session.IsCurrent(revision) && tab.FilePath == document && !tab.IsReadOnly;
+        void EnsureCurrent()
+        {
+            if (!Current()) throw new IOException("The intended document changed. Insert the image again.");
+        }
+        await Task.Run(() => ValidateImage(bytes, name));
+        EnsureCurrent();
         var targetFolder = FileIdentity.ResolvePhysicalPath(folder);
         var root = FileIdentity.ResolvePhysicalPath(Path.GetDirectoryName(document)!);
         if (!allowExternalDestination && !WorkspacePaths.IsSameOrUnder(root, targetFolder))
@@ -76,14 +83,16 @@ internal static class ImageAttachmentImporter
                 if (previous.Length > MaxBytes) throw new IOException("The existing destination exceeds 16 MiB. Choose another filename; the existing file was kept.");
                 previousHash = await System.Security.Cryptography.SHA256.HashDataAsync(previous);
             }
+            EnsureCurrent();
             if (!await confirmReplace(target)) throw new IOException("Image replacement cancelled. The existing file was kept.");
+            EnsureCurrent();
         }
         var staged = Path.Combine(targetFolder, ".tern-image-" + Guid.NewGuid().ToString("N") + ".tmp");
         var committed = false;
         try
         {
             await File.WriteAllBytesAsync(staged, bytes);
-            if (isCurrent?.Invoke() == false || !tab.Session.IsCurrent(revision) || tab.FilePath != document || tab.IsReadOnly) throw new IOException("The document changed while choosing the attachment. Try again.");
+            EnsureCurrent();
             // Re-resolve the directory before committing so a changed link cannot redirect the copy.
             if (FileIdentity.ResolvePhysicalPath(folder) != targetFolder) throw new IOException("The attachment folder changed. Try again.");
             if (previousHash is not null)
@@ -92,10 +101,13 @@ internal static class ImageAttachmentImporter
                 using (var previous = File.OpenRead(target))
                     if (!(await System.Security.Cryptography.SHA256.HashDataAsync(previous)).SequenceEqual(previousHash))
                         throw new IOException("The destination changed after confirmation. Insert the image again.");
+                EnsureCurrent();
                 try { await recycleBin!.MoveToRecycleBinAsync(target); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException or NotSupportedException or System.ComponentModel.Win32Exception)
                 { throw new IOException("The existing image could not be moved to the Recycle Bin, so it was kept: " + ex.Message, ex); }
                 if (File.Exists(target)) throw new IOException("The existing image is still in place after the Recycle Bin request, so it was kept.");
+                if (!Current())
+                    throw new IOException("The document changed while replacing the image. The old image was moved to the Recycle Bin; restore it there and insert the new image again.");
             }
             try { File.Move(staged, target, overwrite: false); }
             catch (Exception ex) when (previousHash is not null && ex is IOException or UnauthorizedAccessException)
@@ -132,7 +144,7 @@ internal static class ImageAttachmentImporter
         tab.LinkedImageFiles = [.. tab.LinkedImageFiles, path];
     }
 
-    internal static void ValidateImage(byte[] bytes, string name)
+    internal static (int Width, int Height) ValidateImage(byte[] bytes, string name)
     {
         if (bytes.Length == 0 || bytes.Length > MaxBytes) throw new IOException("Images must be at most 16 MiB.");
         var extension = Path.GetExtension(name).ToLowerInvariant();
@@ -145,6 +157,7 @@ internal static class ImageAttachmentImporter
                 throw new IOException("The image is invalid or exceeds 16 million pixels.");
             var actual = codec.EncodedFormat switch { SKEncodedImageFormat.Png => ".png", SKEncodedImageFormat.Jpeg => ".jpg", SKEncodedImageFormat.Gif => ".gif", SKEncodedImageFormat.Webp => ".webp", SKEncodedImageFormat.Bmp => ".bmp", _ => string.Empty };
             if (actual != extension && !(actual == ".jpg" && extension == ".jpeg")) throw new IOException("Image contents do not match the filename extension.");
+            return (codec.Info.Width, codec.Info.Height);
         }
     }
 }

@@ -147,7 +147,7 @@ public sealed class DocumentSearchWorkflowTests
         f.Shell.Settings.UiScale = scale;
         f.Window.ApplySettings();
         f.Window.Width = 900;
-        f.Window.Height = 560;
+        f.Window.Height = 800;
         f.Shell.NewDocument("A needle here and another needle.");
         await f.Window.RunCommandAsync(CommandIds.ViewReading);
         await f.Window.RebuildPreviewAsync();
@@ -169,7 +169,7 @@ public sealed class DocumentSearchWorkflowTests
         Directory.CreateDirectory(folder);
         using var frame = f.Window.CaptureRenderedFrame();
         Assert.NotNull(frame);
-        frame.Save(Path.Combine(folder, $"compact-{scale.ToString(System.Globalization.CultureInfo.InvariantCulture)}.png"));
+        frame.Save(Path.Combine(folder, $"compact-{scale.ToString(System.Globalization.CultureInfo.InvariantCulture)}.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
         Assert.True(f.Window.PreviewControl.Bounds.Height > 60, $"Reading viewport height: {f.Window.PreviewControl.Bounds.Height}");
     }
 
@@ -202,7 +202,7 @@ public sealed class DocumentSearchWorkflowTests
             AvaloniaHeadlessPlatform.ForceRenderTimerTick(3);
             using var frame = f.Window.CaptureRenderedFrame();
             Assert.NotNull(frame);
-            frame.Save(Path.Combine(folder, $"{theme.ToString().ToLowerInvariant()}-{mode.Replace("view.", "")}.png"));
+            frame.Save(Path.Combine(folder, $"{theme.ToString().ToLowerInvariant()}-{mode.Replace("view.", "")}.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
         }
     }
 

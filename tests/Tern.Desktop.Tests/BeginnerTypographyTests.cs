@@ -2,12 +2,35 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
+using Tern.App.Commands;
 using Tern.App.Settings;
 
 namespace Tern.Desktop.Tests;
 
 public sealed class BeginnerTypographyTests
 {
+    [AvaloniaFact]
+    public async Task Zoom_preserves_the_full_editor_size_range_used_by_settings()
+    {
+        using var fixture = new DesktopFixture();
+        fixture.Shell.NewDocument();
+        fixture.Shell.Settings.EditorFontSize = 44;
+        fixture.Window.ApplySettings();
+
+        await fixture.Window.RunCommandAsync(CommandIds.ZoomIn);
+        Assert.Equal(45, fixture.Shell.Settings.EditorFontSize);
+        Assert.Equal(45, fixture.Window.EditorControl.FontSize);
+        await fixture.Window.RunCommandAsync(CommandIds.ZoomOut);
+        Assert.Equal(44, fixture.Shell.Settings.EditorFontSize);
+
+        fixture.Shell.Settings.EditorFontSize = 48;
+        await fixture.Window.RunCommandAsync(CommandIds.ZoomIn);
+        Assert.Equal(48, fixture.Shell.Settings.EditorFontSize);
+        fixture.Shell.Settings.EditorFontSize = 8;
+        await fixture.Window.RunCommandAsync(CommandIds.ZoomOut);
+        Assert.Equal(8, fixture.Shell.Settings.EditorFontSize);
+    }
+
     [AvaloniaTheory]
     [InlineData(900, 560, 1.0, ThemeChoice.Paper)]
     [InlineData(1440, 900, 1.0, ThemeChoice.Midnight)]

@@ -12,13 +12,18 @@ public readonly record struct TextToken(int Start, int Length, string Folded);
 /// </summary>
 public static class Tokenizer
 {
-    public static List<TextToken> Tokenize(string text)
+    public static List<TextToken> Tokenize(string text) => Tokenize(text, CancellationToken.None);
+
+    public static List<TextToken> Tokenize(string text, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var tokens = new List<TextToken>();
         var start = -1;
         var index = 0;
+        var processed = 0;
         foreach (var rune in text.EnumerateRunes())
         {
+            if ((processed++ & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
             var isWordChar = Rune.IsLetterOrDigit(rune) || IsCombiningMark(rune);
             if (isWordChar && start < 0)
             {
@@ -33,6 +38,7 @@ public static class Tokenizer
             index += rune.Utf16SequenceLength;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         if (start >= 0)
         {
             tokens.Add(new TextToken(start, index - start, Fold(text.AsSpan(start, index - start))));
@@ -66,14 +72,23 @@ public static class Tokenizer
             });
         }
 
-        var decomposed = word.ToString().Normalize(NormalizationForm.FormD);
-        var builder = new StringBuilder(decomposed.Length);
-        foreach (var c in decomposed)
+        // unicode61 removes diacritics on Latin letters. Folding accents on other
+        // scripts here would ask FTS for a different word from the indexed text.
+        var composed = word.ToString().Normalize(NormalizationForm.FormC);
+        var builder = new StringBuilder(composed.Length);
+        foreach (var rune in composed.EnumerateRunes())
         {
-            if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
+            if (rune.IsAscii)
             {
-                builder.Append(char.ToLowerInvariant(c));
+                builder.Append(char.ToLowerInvariant((char)rune.Value));
+                continue;
             }
+            var lower = Rune.ToLowerInvariant(rune).ToString();
+            var parts = lower.Normalize(NormalizationForm.FormD);
+            if (parts.Length > 1 && parts[0] is >= 'a' and <= 'z'
+                && parts.Skip(1).All(c => CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark))
+                builder.Append(parts[0]);
+            else builder.Append(lower);
         }
 
         return builder.ToString();

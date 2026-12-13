@@ -20,12 +20,14 @@ try {
         throw 'Preserve existing release outputs. Choose fresh build and output directories.'
     }
     if ($RequireSigned -and -not $SigningCertificateThumbprint) { throw 'Signing credentials are required to sign the freshly built MSI and standalone EXE.' }
-    & (Join-Path $PSScriptRoot 'UpdateDocumentationScreenshots.ps1')
+    & (Join-Path $PSScriptRoot 'UpdateDocumentationScreenshots.ps1') -ResultsDirectory (Join-Path $build 'documentation-capture')
     $publish = Join-Path $build 'publish'
     # Separate from scripts/publish.ps1: a fresh release directory cannot contain stale files.
-    dotnet publish src/Tern.Desktop/Tern.Desktop.csproj -c Release -r win-x64 --self-contained true --no-restore -p:RestoreLockedMode=true -p:UseSharedCompilation=false --output $publish -m:1
-    if ($LASTEXITCODE -ne 0) { throw 'Self-contained Windows publish failed.' }
-    $packageArguments = @('tools/package_release.py', '--publish', $publish, '--output', $output)
+    & (Join-Path $PSScriptRoot 'PublishWindowsRelease.ps1') -OutputDirectory $publish
+    & (Join-Path $PSScriptRoot 'TestReleaseSymbols.ps1') -PublishDirectory $publish | Set-Content -LiteralPath (Join-Path $build 'release-symbols.json') -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw 'Release debug symbol verification failed.' }
+    $packageArguments = @('tools/package_release.py', '--publish', $publish, '--output', $output,
+        '--assets', 'src/Tern.Desktop/obj/distribution/project.assets.json')
     if ($SigningCertificateThumbprint) {
         if (-not $TimestampServer) { throw 'A timestamp server is required for signed releases.' }
         & (Join-Path $PSScriptRoot 'SignRelease.ps1') -PublishDirectory $publish -CertificateThumbprint $SigningCertificateThumbprint -TimestampServer $TimestampServer -SignToolPath $SignToolPath
@@ -42,8 +44,7 @@ try {
     python tools/prepare_bundled_content.py $payload $content
     if ($LASTEXITCODE -ne 0) { throw 'Bundled documentation preparation failed.' }
     $single = Join-Path $build 'standalone'
-    dotnet publish src/Tern.Desktop/Tern.Desktop.csproj -c Release -r win-x64 --self-contained true --no-restore -p:RestoreLockedMode=true -p:UseSharedCompilation=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false "-p:TernBundledContent=$([IO.Path]::GetFullPath($content))" --output $single -m:1
-    if ($LASTEXITCODE -ne 0) { throw 'Standalone publish failed.' }
+    & (Join-Path $PSScriptRoot 'PublishWindowsRelease.ps1') -OutputDirectory $single -BundledContent $content
     Copy-Item -LiteralPath (Join-Path $single 'Tern.exe') -Destination (Join-Path $output 'Tern.exe')
     $version = ([xml](Get-Content -LiteralPath 'Directory.Build.props' -Raw)).Project.PropertyGroup.Version
     $msi = Join-Path $build "Tern-$version.msi"

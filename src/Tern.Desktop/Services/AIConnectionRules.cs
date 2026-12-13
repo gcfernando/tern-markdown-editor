@@ -1,56 +1,138 @@
+using Tern.App;
+using Tern.App.AI;
+
 namespace Tern.Desktop.Services;
 
 public sealed record AIServiceDefinition(string Id, string Name, string Protocol, string Endpoint, string? ModelsEndpoint,
-    bool RequiresCredential, string Prerequisites, string Documentation);
+    bool RequiresCredential, string Prerequisites, string Documentation)
+{
+    /// <summary>Null accepts any protocol; otherwise only these.</summary>
+    public IReadOnlyList<string>? AllowedProtocols { get; init; }
+    public bool ProtocolSelectable { get; init; }
+    public bool Custom { get; init; }
+    public bool Local { get; init; }
+    public string? LegacyMatch { get; init; }
+    public IReadOnlyDictionary<string, string> ProtocolEndpoints { get; init; } = new Dictionary<string, string>();
+    public string? ModelTagSuffix { get; init; }
+    public bool InstalledModelsOnly { get; init; }
+}
 
 public static class AIServices
 {
-    public static IReadOnlyList<AIServiceDefinition> All { get; } =
-    [
-        new("openai", "OpenAI API", "chat-completions", "https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/models", true,
-            "Use an API key and a model available to your API account. API usage and billing are managed separately from signing into the ChatGPT website.", "https://developers.openai.com/api/docs/quickstart"),
-        new("anthropic", "Anthropic API (Claude)", "anthropic-messages", "https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/models", true,
-            "Use an Anthropic API key and an available Claude model. This connection uses the Messages API and the supported 2023-06-01 API version.", "https://platform.claude.com/docs/en/api/overview"),
-        new("ollama", "Ollama (local)", "ollama-chat", "http://localhost:11434/api/chat", "http://localhost:11434/api/tags", false,
-            "Start your local Ollama server and install a model. Local Ollama normally needs no API key. Tern does not install or start models.", "https://docs.ollama.com/quickstart"),
-        new("deepseek", "DeepSeek API", "chat-completions", "https://api.deepseek.com/chat/completions", "https://api.deepseek.com/models", true,
-            "Use a DeepSeek API key and an available model, such as deepseek-flash or deepseek-v4-pro. API usage is billed by DeepSeek.", "https://api-docs.deepseek.com/"),
-        new("compatible", "Custom AI Connection", "chat-completions", "", null, false,
-            "Connect your own AI service. You need: 1. its full API endpoint URL, 2. its protocol, 3. the exact model ID, and 4. an API key if it requires one. Bearer tokens, Anthropic API keys and unauthenticated local servers are supported; other authentication flows need their own integration. Validate connection sends a short test message so you can confirm it works before saving.", "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create"),
-    ];
+    private sealed record Catalog(AIConfiguration Source, IReadOnlyList<AIServiceDefinition> Services);
+    private static volatile Catalog? _catalog;
+
+    /// <summary>The services in the AI configuration, rebuilt when the configuration changes.</summary>
+    public static IReadOnlyList<AIServiceDefinition> All
+    {
+        get
+        {
+            var config = AIConfig.Current;
+            if (_catalog is { } cached && ReferenceEquals(cached.Source, config)) return cached.Services;
+            var services = config.Providers.Select(p => new AIServiceDefinition(p.Id, p.Name, p.Protocol, p.Endpoint, p.ModelsEndpoint, p.RequiresCredential, p.Prerequisites, p.Documentation)
+            {
+                AllowedProtocols = p.AllowedProtocols, ProtocolSelectable = p.ProtocolSelectable, Custom = p.Custom, Local = p.Local,
+                LegacyMatch = p.LegacyMatch, ProtocolEndpoints = p.ProtocolEndpoints, ModelTagSuffix = p.ModelTagSuffix, InstalledModelsOnly = p.InstalledModelsOnly,
+            }).ToArray();
+            _catalog = new Catalog(config, services);
+            return services;
+        }
+    }
 
     public static AIServiceDefinition Get(string id) => All.FirstOrDefault(s => s.Id == id)
-        ?? throw new ArgumentException("Choose a supported AI service.", nameof(id));
+        ?? throw new ArgumentException(AIConfig.Message("err.chooseService"), nameof(id));
 
-    public static string ServiceFor(AIConnectionProfile profile) => profile.ServiceId ?? (profile.Provider switch
+    /// <summary>The service a connection saved before service ids existed belongs to, found by the matching rule each service declares.</summary>
+    public static string ServiceFor(AIConnectionProfile profile)
     {
-        "anthropic-messages" when profile.Endpoint == Get("anthropic").Endpoint => "anthropic",
-        "ollama-chat" => "ollama",
-        "chat-completions" when profile.Endpoint == Get("openai").Endpoint => "openai",
-        "chat-completions" when profile.Endpoint == Get("deepseek").Endpoint => "deepseek",
-        _ => "compatible",
-    });
+        if (profile.ServiceId is { } saved) return saved;
+        var services = All;
+        var protocol = services.Where(service => service.Protocol == profile.Provider).ToArray();
+        var endpoints = protocol.Where(service => service.LegacyMatch is "endpoint" or "protocol" && service.Endpoint == profile.Endpoint).ToArray();
+        var matches = endpoints.Length > 0 ? endpoints : protocol.Where(service => service.LegacyMatch == "protocol").ToArray();
+        // An ambiguous legacy definition stays on its stored protocol and endpoint as a custom connection.
+        return matches.Length == 1 ? matches[0].Id : services.Single(service => service.Custom).Id;
+    }
 
-    public static string DefaultEndpoint(string serviceId, string protocol) => serviceId == "ollama" && protocol == "chat-completions"
-        ? "http://localhost:11434/v1/chat/completions" : Get(serviceId).Endpoint;
+    public static string DefaultEndpoint(string serviceId, string protocol)
+    {
+        var service = Get(serviceId);
+        return service.ProtocolEndpoints.TryGetValue(protocol, out var endpoint) ? endpoint : service.Endpoint;
+    }
 }
 
 public sealed record AIConnectionInputs(string ServiceId, string Protocol, string Endpoint, string Model, string Credential,
-    string DiscoveryEndpoint = "", string WorkspaceId = "", int? TimeoutSeconds = null)
+    string DiscoveryEndpoint = "", string WorkspaceId = "", int? TimeoutSeconds = null, string FastModel = "", AIProtocolPreset? Settings = null)
 {
-    public override string ToString() => $"{ServiceId} · {Protocol} · {Endpoint} · {Model} · credential hidden";
+    public string? ReasoningEffort { get; init; }
+    public bool? ReasoningToggle { get; init; }
+    public bool CheckStructuredReply { get; init; }
+    public AIModelCapacity? Capacity { get; init; }
+    public string? ConnectionId { get; init; }
+
+    /// <summary>The connection's own protocol settings. Without them (a connection not yet saved with any) the data-file template of the protocol is the starting point.</summary>
+    public AIProtocolPreset Preset => Settings ?? AIConfig.Current.Protocol(Protocol);
+    public override string ToString()
+    {
+        var origin = Uri.TryCreate(Endpoint, UriKind.Absolute, out var address) && address.Scheme is "http" or "https"
+            ? address.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped) : "";
+        return AIConfig.Message("ui.inputsSummary", ("service", ServiceId), ("protocol", Protocol), ("endpoint", origin), ("model", Model));
+    }
 }
 
 public static class AIConnectionRules
 {
-    public const int DefaultSendCharacters = 256_000;
-    public const int MinimumSendCharacters = 8_000;
-    public const int MaximumSendCharacters = 1_000_000;
-    public const string SendCharactersProblem = "Enter a number from 8,000 to 1,000,000.";
-    private static readonly System.Text.RegularExpressions.Regex SendCharactersText = new(@"^(\d{1,3}(,\d{3})+|\d+)$",
-        System.Text.RegularExpressions.RegexOptions.ECMAScript | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    public static int DefaultSendCharacters => AIConfig.Limit("sendCharacters.default");
+    public static int MinimumSendCharacters => AIConfig.Limit("sendCharacters.min");
+    public static int MaximumSendCharacters => AIConfig.Limit("sendCharacters.max");
 
-    public static bool IsValidSendCharacters(int? value) => value is >= MinimumSendCharacters and <= MaximumSendCharacters;
+    /// <summary>Use available provider defaults first. For other catalogues prefer confirmed text models,
+    /// then the largest advertised input ceiling for the Smart role. Catalogue order breaks ties.</summary>
+    public static (string Fast, string Smart) RecommendModels(IReadOnlyList<string> models,
+        IReadOnlyDictionary<string, bool?> textGeneration, IReadOnlyDictionary<string, AIModelCapacity>? capacities = null, string? serviceId = null)
+    {
+        var eligible = models.Where(id => textGeneration.GetValueOrDefault(id) != false).ToArray();
+        if (eligible.Length == 0) return ("", "");
+        var confirmed = eligible.Where(id => textGeneration.GetValueOrDefault(id) == true).ToArray();
+        if (confirmed.Length > 0) eligible = confirmed;
+        var defaults = AIConfig.Current.Providers.FirstOrDefault(p => p.Id == serviceId)?.ModelDefaults;
+        string? Preferred(AIModelTier tier) => defaults?.FirstOrDefault(m => m.Tier == tier && eligible.Contains(m.Id, StringComparer.Ordinal))?.Id;
+        return (Preferred(AIModelTier.Fast) ?? eligible[0], Preferred(AIModelTier.Smart) ??
+            eligible.MaxBy(id => capacities?.GetValueOrDefault(id)?.InputCeiling(0) ?? 0)!);
+    }
+    /// <summary>A tier's own model, or the other tier's model when its own field is blank.</summary>
+    public static string EffectiveModel(string? own, string? other) =>
+        !string.IsNullOrWhiteSpace(own) ? own.Trim() : other?.Trim() ?? "";
+
+    public static string SummarizeModels(string? fast, string? smart)
+    {
+        var fastModel = EffectiveModel(fast, smart);
+        var smartModel = EffectiveModel(smart, fast);
+        return string.Equals(fastModel, smartModel, StringComparison.Ordinal) ? smartModel : AIConfig.Message("ui.modelsSummary", ("fast", fastModel), ("smart", smartModel));
+    }
+
+    /// <summary>Each distinct effective model once, with the tier names it serves, so a shared or fallback model is tested only once.</summary>
+    public static IReadOnlyList<(string Model, string Tiers)> DistinctModels(string? fast, string? smart)
+    {
+        var fastModel = EffectiveModel(fast, smart);
+        var smartModel = EffectiveModel(smart, fast);
+        if (fastModel.Length == 0 && smartModel.Length == 0) return [];
+        return string.Equals(fastModel, smartModel, StringComparison.Ordinal)
+            ? [(smartModel, AIConfig.Message("ui.tierBoth"))]
+            : [(fastModel, AIConfig.Message("ui.tierFast")), (smartModel, AIConfig.Message("ui.tierSmart"))];
+    }
+
+    public static string TierFailure(string tiers, string model, string reason) => AIConfig.Message("err.tierFailure", ("tiers", tiers), ("model", model), ("reason", reason));
+
+    /// <summary>Total input a user can submit in one operation; larger text is split automatically.</summary>
+    public static int MaximumTotalCharacters => AIConfig.Limit("total.characters");
+    public static string TotalSizeNote => AIConfig.Message("ui.totalSizeNote",
+        ("words", FormatSendCharacters(AIInputSize.MaximumWords)), ("characters", FormatSendCharacters(MaximumTotalCharacters)));
+    public static string SendCharactersProblem => AIConfig.Message("ui.sendLimitProblem",
+        ("min", FormatSendCharacters(MinimumSendCharacters)), ("max", FormatSendCharacters(MaximumSendCharacters)));
+    private const string SendCharactersPattern = @"^(\d{1,3}(,\d{3})+|\d+)$";
+
+    public static bool IsValidSendCharacters(int? value) => value is { } v && v >= MinimumSendCharacters && v <= MaximumSendCharacters;
     public static int NormalizeSendCharacters(int? value) => IsValidSendCharacters(value) ? value!.Value : DefaultSendCharacters;
     public static string FormatSendCharacters(int value) => value.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
 
@@ -59,57 +141,64 @@ public static class AIConnectionRules
     {
         value = 0;
         var trimmed = text?.Trim() ?? "";
-        if (trimmed.Length is 0 or > 12 || !SendCharactersText.IsMatch(trimmed)) return false;
+        if (trimmed.Length is 0 or > 12 || !System.Text.RegularExpressions.Regex.IsMatch(trimmed, SendCharactersPattern,
+            System.Text.RegularExpressions.RegexOptions.ECMAScript | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(AIConfig.Limit("regexMilliseconds")))) return false;
         return int.TryParse(trimmed.Replace(",", "", StringComparison.Ordinal), System.Globalization.NumberStyles.None,
             System.Globalization.CultureInfo.InvariantCulture, out value) && IsValidSendCharacters(value);
     }
 
     /// <summary>True when a saved file has a connection whose value is missing or unusable, so it must be written back once.</summary>
-    internal static bool NeedsSendCharactersUpdate(byte[] json, Func<System.Text.Json.JsonElement, bool> hasLimit)
+    internal static bool NeedsSendCharactersUpdate(byte[] json, IReadOnlyList<int?> effective)
     {
         using var document = System.Text.Json.JsonDocument.Parse(json);
         if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array) return false;
-        return document.RootElement.EnumerateArray().Where(hasLimit).Any(item =>
-            !item.TryGetProperty("SendCharacters", out var saved) || saved.ValueKind != System.Text.Json.JsonValueKind.Number
-            || !saved.TryGetInt32(out var number) || !IsValidSendCharacters(number));
+        return document.RootElement.EnumerateArray().Select((item, index) => effective[index] is { } limit &&
+            (!item.TryGetProperty("SendCharacters", out var saved) || saved.ValueKind != System.Text.Json.JsonValueKind.Number
+            || !saved.TryGetInt32(out var number) || number != limit)).Any(changed => changed);
     }
 
     public static bool SameOrigin(string first, string second) => Uri.TryCreate(first, UriKind.Absolute, out var a)
         && Uri.TryCreate(second, UriKind.Absolute, out var b) && a.Scheme == b.Scheme
         && a.Host.Equals(b.Host, StringComparison.OrdinalIgnoreCase) && a.Port == b.Port;
 
-    public static IReadOnlyDictionary<string, string> Errors(AIConnectionInputs input)
+    public static IReadOnlyDictionary<string, string> Errors(AIConnectionInputs input, bool requireModel = true, bool requireCredential = true)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         var service = AIServices.Get(input.ServiceId);
-        if (input.TimeoutSeconds is < 1 or > 3600) errors["timeout"] = "Choose a timeout from 1 to 3,600 seconds, or use the service default.";
-        if (string.IsNullOrWhiteSpace(input.Model) || input.Model.Length > 256)
-            errors["model"] = "Enter the model ID supplied by your service (up to 256 characters). A name alone is not proof the model exists.";
+        if (input.TimeoutSeconds < AIConfig.Limit("timeout.min") || input.TimeoutSeconds > AIConfig.Limit("timeout.max"))
+            errors["timeout"] = AIConfig.Message("err.timeoutRange", ("min", FormatSendCharacters(AIConfig.Limit("timeout.min"))), ("max", FormatSendCharacters(AIConfig.Limit("timeout.max"))));
+        var maximumModelLength = AIConfig.Limit("modelLength");
+        if ((requireModel && string.IsNullOrWhiteSpace(input.Model))
+            || input.Model.Length > maximumModelLength || input.FastModel.Length > maximumModelLength)
+            errors["model"] = AIConfig.Message("err.modelId", ("max", FormatSendCharacters(maximumModelLength)));
         if (!Uri.TryCreate(input.Endpoint, UriKind.Absolute, out var endpoint) || !AIConnectionClient.IsAllowedEndpoint(endpoint))
-            errors["endpoint"] = "Enter a full HTTPS API endpoint, or HTTP on localhost. Do not include credentials, a query string or a fragment in the URL.";
+            errors["endpoint"] = AIConfig.Message("err.endpointFull");
         else
         {
             var path = endpoint.AbsolutePath.TrimEnd('/');
-            if ((path == "/api/chat" && input.Protocol != "ollama-chat")
-                || (path.EndsWith("/chat/completions", StringComparison.Ordinal) && input.Protocol != "chat-completions")
-                || (endpoint.Host == "api.openai.com" && path == "/v1/responses")
-                || (endpoint.Host == "api.anthropic.com" && path == "/v1/messages" && input.Protocol != "anthropic-messages"))
-                errors["endpoint"] = "This endpoint does not match the selected protocol. Responses, Chat Completions, Anthropic Messages and native Ollama need different adapters.";
+            // Each protocol names the endpoint paths that belong to it and the ones it can never use.
+            var own = input.Settings ?? AIConfig.Current.Protocols.GetValueOrDefault(input.Protocol);
+            bool MatchesPath(string suffix) => path.EndsWith(suffix, StringComparison.Ordinal);
+            if (own?.RejectPathSuffixes.Any(MatchesPath) == true ||
+                (own?.PathSuffixes.Any(MatchesPath) != true &&
+                 AIConfig.Current.Protocols.Values.Any(p => p.Id != input.Protocol && p.PathSuffixes.Any(MatchesPath))))
+                errors["endpoint"] = AIConfig.Message("ui.endpointMismatch");
         }
-        if (!AIProviders.All.Any(p => p.Id == input.Protocol)
-            || (service.Id is "openai" or "anthropic" or "deepseek" && input.Protocol != service.Protocol)
-            || (service.Id == "ollama" && input.Protocol is not ("ollama-chat" or "chat-completions")))
-            errors["protocol"] = "Choose a protocol implemented for this service.";
-        if (service.RequiresCredential && string.IsNullOrWhiteSpace(input.Credential))
-            errors["credential"] = "An API key is required for this service. Enter a key or keep the stored credential.";
-        else if (input.Credential.Length > 4096 || input.Credential.Any(c => c < 33 || c > 126))
-            errors["credential"] = "The API key contains unsupported whitespace or control characters, or exceeds 4,096 characters.";
-        if (input.WorkspaceId.Length > 256 || input.WorkspaceId.Any(c => c < 33 || c > 126))
-            errors["workspace"] = "The workspace ID must contain up to 256 printable characters without spaces or line breaks.";
+        if (input.Settings is not null && AIConfig.CheckProtocol(input.Settings) is { } settingsProblem)
+            errors["settings"] = settingsProblem;
+        if ((input.Settings is null && !AIProviders.All.Any(p => p.Id == input.Protocol))
+            || (service.AllowedProtocols is { } allowed && !allowed.Contains(input.Protocol)))
+            errors["protocol"] = AIConfig.Message("err.protocolChoose");
+        if (requireCredential && service.RequiresCredential && string.IsNullOrWhiteSpace(input.Credential))
+            errors["credential"] = AIConfig.Message("err.credentialRequired");
+        else if (input.Credential.Length > AIConfig.Limit("credentialLength") || input.Credential.Any(c => c < 33 || c > 126))
+            errors["credential"] = AIConfig.Message("err.credentialInvalid", ("max", FormatSendCharacters(AIConfig.Limit("credentialLength"))));
+        if (input.WorkspaceId.Length > AIConfig.Limit("workspaceLength") || input.WorkspaceId.Any(c => c < 33 || c > 126))
+            errors["workspace"] = AIConfig.Message("err.workspaceInvalid", ("max", FormatSendCharacters(AIConfig.Limit("workspaceLength"))));
         if (!string.IsNullOrWhiteSpace(input.DiscoveryEndpoint)
             && (!Uri.TryCreate(input.DiscoveryEndpoint, UriKind.Absolute, out var models) || !AIConnectionClient.IsAllowedEndpoint(models)
                 || !SameOrigin(input.Endpoint, input.DiscoveryEndpoint)))
-            errors["discovery"] = "Use a documented full model-list URL on the same origin as this API endpoint.";
+            errors["discovery"] = AIConfig.Message("err.discoveryInvalid");
         return errors;
     }
 
@@ -141,5 +230,13 @@ internal sealed class SendCharactersJsonConverter : System.Text.Json.Serializati
 public sealed record AIConnectionCheck(DateTimeOffset CheckedAt, string Connectivity, string Authentication, string Model,
     string Generation, IReadOnlyList<string> Models, bool ModelInvalid = false)
 {
-    public string Describe() => $"Local settings: valid\nConnectivity: {Connectivity}\nAuthentication: {Authentication}\nModel: {Model}\nGeneration: {Generation}\nChecked: {CheckedAt:yyyy-MM-dd HH:mm:ss zzz}";
+    /// <summary>Context window in tokens per model id, when the service's model list publishes it.</summary>
+    public IReadOnlyDictionary<string, int> ContextTokens { get; init; } = new Dictionary<string, int>();
+    public IReadOnlyDictionary<string, bool?> TextGeneration { get; init; } = new Dictionary<string, bool?>();
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> ReasoningChoices { get; init; } = new Dictionary<string, IReadOnlyList<string>>();
+    public IReadOnlyDictionary<string, string?> RequiredReasoningDefaults { get; init; } = new Dictionary<string, string?>();
+    public IReadOnlyDictionary<string, AIModelCapacity> Capacities { get; init; } = new Dictionary<string, AIModelCapacity>();
+    public AIModelCapabilities? ValidatedModel { get; init; }
+
+    public string Describe() => AIConfig.Message("check.describe", ("connectivity", Connectivity), ("authentication", Authentication), ("model", Model), ("generation", Generation), ("checked", CheckedAt.ToString(AIConfig.Message("ui.dateTimeFormat"), System.Globalization.CultureInfo.CurrentCulture)));
 }

@@ -30,6 +30,12 @@ public sealed class WorkspaceScanOptions
     /// <summary>Maximum directory depth below the root (0 = root only). Null means unlimited.</summary>
     public int? MaxDepth { get; init; }
 
+    /// <summary>Maximum number of filesystem entries examined. Null disables the scan cap.</summary>
+    public int? MaxEntries { get; init; } = 1_000_000;
+
+    /// <summary>Per-item warnings kept in a snapshot; further ones are counted in a single summary warning.</summary>
+    public int MaxDetailedWarnings { get; init; } = 1000;
+
     /// <summary>Files larger than this are skipped. The default matches the editor’s eager-load limit. Null disables the scan cap.</summary>
     public long? MaxFileSizeBytes { get; init; } = Tern.Filesystem.DocumentFileService.MaximumEagerLoadBytes;
 
@@ -41,6 +47,23 @@ public sealed class WorkspaceScanOptions
 
     /// <summary>Omit directories that contain no matching files from the tree.</summary>
     public bool PruneEmptyDirectories { get; init; } = true;
+
+    /// <summary>Captures a stable set of options with the supplied exclusion patterns.</summary>
+    public WorkspaceScanOptions WithExcludePatterns(IEnumerable<string> patterns) => new()
+    {
+        Extensions = Array.AsReadOnly(Extensions.ToArray()),
+        IncludeTextFiles = IncludeTextFiles,
+        ExcludedDirectoryNames = Array.AsReadOnly(ExcludedDirectoryNames.ToArray()),
+        ExcludeHiddenDirectories = ExcludeHiddenDirectories,
+        ExcludePatterns = Array.AsReadOnly(patterns.ToArray()),
+        UseIgnoreFile = UseIgnoreFile,
+        MaxDepth = MaxDepth,
+        MaxEntries = MaxEntries,
+        MaxDetailedWarnings = MaxDetailedWarnings,
+        MaxFileSizeBytes = MaxFileSizeBytes,
+        FollowDirectoryLinks = FollowDirectoryLinks,
+        PruneEmptyDirectories = PruneEmptyDirectories,
+    };
 
     internal HashSet<string> EffectiveExtensions()
     {
@@ -108,12 +131,22 @@ public sealed class FileTreeNode
 /// <summary>Result of scanning a workspace: the explorer tree, the flat file list and anything that could not be read.</summary>
 public sealed class WorkspaceSnapshot
 {
-    public WorkspaceSnapshot(string root, FileTreeNode tree, IReadOnlyList<WorkspaceFile> files, IReadOnlyList<ScanWarning> warnings)
+    public WorkspaceSnapshot(string root, FileTreeNode tree, IReadOnlyList<WorkspaceFile> files, IReadOnlyList<ScanWarning> warnings,
+        WorkspaceFilter? policy = null)
     {
         Root = root;
         Tree = tree;
         Files = files;
         Warnings = warnings;
+        Policy = policy;
+        IsComplete = !warnings.Any(warning => warning.Kind is ScanWarningKind.UnreadableDirectory or ScanWarningKind.FileTooLarge
+            or ScanWarningKind.OnlineOnly or ScanWarningKind.EntryLimit or ScanWarningKind.DepthLimit
+            or ScanWarningKind.IgnorePolicyUnavailable)
+            && !files.Any(file => file.IsOnlineOnly);
+        IncompleteItemCount = warnings.Count(warning => warning.Kind is ScanWarningKind.UnreadableDirectory
+            or ScanWarningKind.FileTooLarge or ScanWarningKind.OnlineOnly or ScanWarningKind.EntryLimit
+            or ScanWarningKind.DepthLimit or ScanWarningKind.IgnorePolicyUnavailable)
+            + files.Count(file => file.IsOnlineOnly);
     }
 
     public string Root { get; }
@@ -123,6 +156,9 @@ public sealed class WorkspaceSnapshot
     public IReadOnlyList<WorkspaceFile> Files { get; }
 
     public IReadOnlyList<ScanWarning> Warnings { get; }
+    public WorkspaceFilter? Policy { get; }
+    public bool IsComplete { get; }
+    public int IncompleteItemCount { get; }
 }
 
 public enum ScanWarningKind
@@ -132,6 +168,11 @@ public enum ScanWarningKind
     SkippedLink,
     InvalidWorkspaceDefinition,
     OnlineOnly,
+    EntryLimit,
+    DepthLimit,
+    IgnorePolicyUnavailable,
+    /// <summary>Per-item warnings beyond <see cref="WorkspaceScanOptions.MaxDetailedWarnings"/> were counted instead of listed.</summary>
+    WarningsSuppressed,
 }
 
 public sealed record ScanWarning(ScanWarningKind Kind, string Path, string Message);

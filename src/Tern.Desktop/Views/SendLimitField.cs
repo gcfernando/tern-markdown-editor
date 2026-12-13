@@ -3,6 +3,8 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Tern.App;
+using Tern.App.AI;
 using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
@@ -25,7 +27,7 @@ internal sealed class SendLimitField
         AutomationProperties.SetName(Input, LabelText);
         AutomationProperties.SetLabeledBy(Input, label);
         AutomationProperties.SetName(Message.Label, "Characters to send message");
-        View = GuideParts.Vertical(label, Input, Message, GuideParts.Caption(TipText));
+        View = GuideParts.Vertical(label, Input, GuideParts.Caption("Per request, including Tern's instructions. Larger text is split automatically."), Message, GuideParts.Caption(TipText));
         Input.PropertyChanged += (_, e) =>
         {
             if (e.Property != TextBox.TextProperty) return;
@@ -36,8 +38,30 @@ internal sealed class SendLimitField
     }
 
     /// <summary>The saved number, or null while the field holds something that cannot be saved.</summary>
-    public int? Value => AIConnectionRules.TryParseSendCharacters(Input.Text, out var value) ? value : null;
-    public string? Problem => Value is null ? AIConnectionRules.SendCharactersProblem : null;
+    private IReadOnlyDictionary<string, int>? _limits;
+
+    public void SetLimits(IReadOnlyDictionary<string, int>? limits)
+    {
+        _limits = limits;
+        Refresh();
+    }
+
+    public int? Value
+    {
+        get
+        {
+            using var settings = AIConfig.ForRequest(_limits);
+            return AIConnectionRules.TryParseSendCharacters(Input.Text, out var value) ? value : null;
+        }
+    }
+    public string? Problem
+    {
+        get
+        {
+            using var settings = AIConfig.ForRequest(_limits);
+            return Value is null ? AIConnectionRules.SendCharactersProblem : null;
+        }
+    }
 
     public void Set(int value) => Input.Text = AIConnectionRules.FormatSendCharacters(value);
 
@@ -49,6 +73,6 @@ internal sealed class SendLimitField
         if (problem is null) { Message.Clear(); return; }
         Message.Show(MessageTone.Error, problem);
         // The field can sit at the bottom of a scrolling form, so make sure the reason is on screen.
-        if (!wasShown) Dispatcher.UIThread.Post(() => { if (Message.IsVisible) View.BringIntoView(); }, DispatcherPriority.Loaded);
+        if (!wasShown) Dispatcher.UIThread.Post(() => { if (Message.IsVisible) Message.BringIntoView(); }, DispatcherPriority.Loaded);
     }
 }

@@ -1,10 +1,12 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Tern.App.AI;
 
 namespace Tern.Desktop.Services;
 
 public sealed class AIServiceException(string message, string details, int statusCode,
-    bool modelInvalid = false, bool authenticationInvalid = false, DateTimeOffset? retryAt = null, bool sizeRejected = false, int? replyTokenLimit = null) : InvalidOperationException(message)
+    bool modelInvalid = false, bool authenticationInvalid = false, DateTimeOffset? retryAt = null, bool sizeRejected = false, int? replyTokenLimit = null,
+    bool streamingRejected = false) : InvalidOperationException(message)
 {
     public string Details { get; } = details;
     public int StatusCode { get; } = statusCode;
@@ -15,73 +17,75 @@ public sealed class AIServiceException(string message, string details, int statu
     public bool SizeRejected { get; } = sizeRejected;
     /// <summary>The largest reply this model allows, when the service refused the requested reply size.</summary>
     public int? ReplyTokenLimit { get; } = replyTokenLimit;
-    public const string TooMuchTextMessage = "This AI could not accept that much text at once. Select less, or lower Characters to send at one time for this connection. Your note has not changed.";
+    /// <summary>The provider explicitly rejected the stream parameter before generation.</summary>
+    public bool StreamingRejected { get; } = streamingRejected;
+    /// <summary>The request field the service named in a 400 error, for dropping an unsupported optional setting. Never shown.</summary>
+    internal string Parameter { get; private init; } = "";
+    internal string ProviderMessage { get; private init; } = "";
+    public static string TooMuchTextMessage => AIConfig.Message("err.tooMuchText");
 
-    public static AIServiceException From(int statusCode, string body, string secret, string? requestId = null, DateTimeOffset? retryAt = null)
+    public static AIServiceException From(int statusCode, string body, string secret, string? requestId = null, DateTimeOffset? retryAt = null, AIProtocolPreset? preset = null)
     {
-        string code = "", type = "", providerMessage = "";
+        preset ??= AIConfig.Current.DefaultProtocolPreset;
+        bool Matches(string key, string text) => preset.Pattern(key) is { } pattern && pattern.IsMatch(text);
+        string code = "", type = "", parameter = "", providerMessage = "";
         try
         {
             using var json = JsonDocument.Parse(body);
-            if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("error", out var error))
+            if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty(preset.W("errorField"), out var error))
             {
                 if (error.ValueKind == JsonValueKind.String) providerMessage = error.GetString() ?? "";
                 else if (error.ValueKind == JsonValueKind.Object)
                 {
-                    code = String(error, "code"); type = String(error, "type"); providerMessage = String(error, "message");
+                    code = String(error, preset.W("errorCodeField")); type = String(error, preset.W("errorTypeField")); parameter = String(error, preset.W("errorParamField")); providerMessage = String(error, preset.W("errorMessageField"));
                 }
             }
         }
         catch (JsonException) { /* HTML and non-JSON errors still have an actionable HTTP category. */ }
         var identity = (code + " " + type).ToLowerInvariant();
         var messageText = providerMessage.ToLowerInvariant();
-        var invalidModel = identity.Contains("model_not_found", StringComparison.Ordinal) || identity.Contains("invalid_model", StringComparison.Ordinal)
-            || (statusCode == 404 && (messageText.StartsWith("model:", StringComparison.Ordinal)
-                || System.Text.RegularExpressions.Regex.IsMatch(messageText, "model ['\"][^'\"]+['\"] (?:was )?not found")));
-        var invalidAuth = statusCode == 401 || identity.Contains("invalid_api_key", StringComparison.Ordinal)
-            || identity.Contains("authentication_error", StringComparison.Ordinal);
-        var billing = statusCode == 402 || messageText.Contains("insufficient balance", StringComparison.Ordinal)
-            || identity.Contains("insufficient_quota", StringComparison.Ordinal) || identity.Contains("credit", StringComparison.Ordinal)
-            || identity.Contains("spend_limit", StringComparison.Ordinal) || identity.Contains("usage_limit", StringComparison.Ordinal)
-            || identity.Contains("billing", StringComparison.Ordinal) || messageText.Contains("credit balance", StringComparison.Ordinal);
-        var replyCap = Regex.Match(providerMessage, @"max_tokens\D{0,8}\d+\s*>\s*(\d+)|max_tokens.{0,60}?(?:less than or equal to|at most|maximum(?: is| of)?)\s*(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+        var streamingRejected = statusCode == 400 && parameter.Equals(preset.W("streamField"), StringComparison.OrdinalIgnoreCase)
+            && Matches("patternStreamIdentity", identity) && Matches("patternStreamMessage", messageText);
+        var invalidModel = Matches("patternModelIdentity", identity) || (statusCode == 404 && Matches("patternModelMessage", messageText));
+        var invalidAuth = statusCode == 401 || Matches("patternAuthIdentity", identity);
+        var billing = statusCode == 402 || Matches("patternBillingMessage", messageText) || Matches("patternBillingIdentity", identity);
+        var replyCap = preset.Pattern("patternReplyCap")?.Match(providerMessage) ?? Match.Empty;
         int? replyTokenLimit = statusCode == 400 && replyCap.Success && int.TryParse(replyCap.Groups[1].Success ? replyCap.Groups[1].Value : replyCap.Groups[2].Value, out var cap) ? cap : null;
         var sizeWords = identity + " " + messageText;
         var sizeRejected = replyTokenLimit is null && !invalidAuth && !invalidModel && !billing && (statusCode == 413
-            || statusCode is 400 or 422 && Regex.IsMatch(sizeWords, @"context_length_exceeded|maximum context length|string_above_max_length|request_too_large|(?:prompt|input|messages?) (?:is|are) too (?:long|large)|too many tokens|exceeds? the (?:maximum )?context", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200))
-            || statusCode == 429 && Regex.IsMatch(sizeWords, @"request[_ ]too[_ ]large", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200)));
+            || statusCode is 400 or 422 && Matches("patternSizeWords", sizeWords)
+            || statusCode == 429 && Matches("patternSizeWords429", sizeWords));
         if (sizeRejected) retryAt = null;
         string message;
         if (sizeRejected) message = TooMuchTextMessage;
-        else if (invalidAuth) message = "The API key was rejected. Replace the key and check its account access.";
-        else if (invalidModel) message = "This model is unavailable or not accessible with this connection. Correct the model ID or its permissions before sending again.";
-        else if (identity.Contains("spend_limit", StringComparison.Ordinal) || identity.Contains("billing_hard_limit", StringComparison.Ordinal))
-            message = "The request failed because the account reached a spending cap. Review the provider's project or organization spending limit; retrying will not restore access.";
-        else if (identity.Contains("usage_limit", StringComparison.Ordinal))
-            message = "The request failed because the account reached its approved usage limit. Review that limit with the provider before sending again.";
-        else if (billing) message = "The request failed because the provider reported exhausted credits or an account quota. Review its billing and credit balance; creating another key will not add credits.";
+        else if (invalidAuth) message = AIConfig.Message("err.keyRejected");
+        else if (invalidModel) message = AIConfig.Message("err.modelUnavailable");
+        else if (Matches("patternSpendIdentity", identity)) message = AIConfig.Message("err.spendCap");
+        else if (Matches("patternUsageIdentity", identity)) message = AIConfig.Message("err.usageLimit");
+        else if (billing) message = AIConfig.Message("err.billing");
         else message = statusCode switch
         {
-            403 => "Permission denied. Check that this key is allowed to use the selected service, workspace and model.",
-            404 => "The request failed because the API resource was not found. Check the full endpoint and selected protocol.",
-            429 => "The provider is temporarily rate limiting requests. Wait before trying again; this response does not establish a billing problem.",
-            400 or 422 => "The provider rejected the request format or settings. Check the selected protocol, endpoint and model.",
-            408 or 504 => "The provider timed out. It may already have received the request; check before sending again.",
-            301 or 302 or 307 or 308 =>
-                "The request failed because the service redirected it. Redirects are not followed; use its documented full endpoint.",
-            _ when statusCode >= 500 => "The request failed because the provider is failing or overloaded. Try again later.",
-            _ => $"The request failed with HTTP {statusCode}. Review the sanitized technical details.",
+            403 => AIConfig.Message("err.http403"),
+            404 => AIConfig.Message("err.http404"),
+            429 => AIConfig.Message("err.http429"),
+            400 or 422 => AIConfig.Message("err.http400"),
+            408 or 504 => AIConfig.Message("err.http408"),
+            301 or 302 or 307 or 308 => AIConfig.Message("err.redirect"),
+            _ when statusCode >= 500 => AIConfig.Message("err.http5xx"),
+            _ => AIConfig.Message("err.httpOther", ("status", statusCode.ToString(System.Globalization.CultureInfo.InvariantCulture))),
         };
         if (billing) retryAt = null;
-        if (retryAt is not null) message += $" Try again after {retryAt.Value.ToLocalTime():HH:mm:ss}.";
+        if (retryAt is not null) message += AIConfig.Message("err.retryAfter", ("time", retryAt.Value.ToLocalTime().ToString(AIConfig.Message("ui.timeFormat"), System.Globalization.CultureInfo.CurrentCulture)));
         string Safe(string value)
         {
-            if (!string.IsNullOrEmpty(secret)) value = value.Replace(secret, "[hidden]", StringComparison.Ordinal);
-            value = Regex.Replace(value, @"[^a-zA-Z0-9_.:\-\[\] ]", "");
-            return value[..Math.Min(value.Length, 160)];
+            if (!string.IsNullOrEmpty(secret)) value = value.Replace(secret, AIConfig.Message("err.hidden"), StringComparison.Ordinal);
+            value = Regex.Replace(value, @"[^a-zA-Z0-9_.:\-\[\] ]", "", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(AIConfig.Limit("regexMilliseconds")));
+            return value[..Math.Min(value.Length, AIConfig.Limit("providerDetailLength"))];
         }
-        var details = $"HTTP {statusCode}\nProvider code: {Safe(code.Length == 0 ? "not supplied" : code)}\nProvider type: {Safe(type.Length == 0 ? "not supplied" : type)}\nRequest ID: {Safe(requestId ?? "not supplied")}";
-        return new AIServiceException(message, details, statusCode, invalidModel, invalidAuth, retryAt, sizeRejected, replyTokenLimit);
+        var notSupplied = AIConfig.Message("err.notSupplied");
+        var details = AIConfig.Message("err.details", ("status", statusCode.ToString(System.Globalization.CultureInfo.InvariantCulture)), ("code", Safe(code.Length == 0 ? notSupplied : code)), ("type", Safe(type.Length == 0 ? notSupplied : type)), ("requestId", Safe(requestId ?? notSupplied)));
+        return new AIServiceException(message, details, statusCode, invalidModel, invalidAuth, retryAt, sizeRejected, replyTokenLimit, streamingRejected)
+        { Parameter = parameter, ProviderMessage = providerMessage };
     }
 
     private static string String(JsonElement element, string name) => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";

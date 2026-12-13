@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -56,6 +56,24 @@ public sealed class CopilotTextTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendAsync(installed.Path, "auto", "test-key", "How do I export?", TestContext.Current.CancellationToken));
         Assert.Equal(expectedCalls, calls);
         Assert.All(scopes, scope => Assert.False(Directory.Exists(scope)));
+    }
+
+    [Fact]
+    public void Cli_managed_selection_omits_model_argument_and_explicit_models_round_trip()
+    {
+        using var installed = new FakeExecutable();
+        var model = Guid.NewGuid().ToString("N");
+        foreach (var choice in new[] { "", model })
+        {
+            var profile = new IntegrationProfile("fixture", IntegrationProfile.CopilotKind, "Writer", installed.Path, choice);
+            var saved = JsonSerializer.Deserialize<IntegrationProfile>(JsonSerializer.Serialize(profile))!;
+            Assert.Equal(choice, saved.Model);
+            CopilotTextClient.ValidateInputs(installed.Path, saved.Model, "fixture-token", "Hello");
+            var start = CopilotTextClient.CreateStartInfo(installed.Path, saved.Model, "fixture-token", "work", "config");
+            var arguments = start.ArgumentList.Where(a => a.StartsWith("--model=", StringComparison.Ordinal)).ToArray();
+            if (choice.Length == 0) Assert.Empty(arguments);
+            else Assert.Equal("--model=" + choice, Assert.Single(arguments));
+        }
     }
 
     [Fact]
@@ -153,7 +171,7 @@ public sealed class CopilotTextTests
     }
 
     [AvaloniaFact]
-    public async Task Edited_reviewed_prompt_requires_fresh_consent_before_any_process_runs()
+    public async Task Send_request_uses_the_current_message_and_needs_no_separate_consent()
     {
         using var installed = new FakeExecutable(); using var fixture = new DesktopFixture(); var calls = 0;
         var client = new CopilotTextClient((_, _) => { calls++; return Task.FromResult(new CopilotProcessResult(0, "unexpected")); });
@@ -165,15 +183,23 @@ public sealed class CopilotTextTests
             var fields = window.GetVisualDescendants().OfType<TextBox>().ToArray();
             fields.Single(t => AutomationProperties.GetName(t) == "Installed native copilot.exe").Text = installed.Path;
             fields.Single(t => AutomationProperties.GetName(t)?.StartsWith("GitHub token", StringComparison.Ordinal) == true).Text = "artificial-test-key";
-            var prompt = fields.Single(t => AutomationProperties.GetName(t) == "Exact reviewed text to send"); prompt.Text = "First reviewed text";
             Dispatcher.UIThread.RunJobs();
-            var consent = window.GetVisualDescendants().OfType<CheckBox>().Single(); consent.IsChecked = true;
-            var send = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send reviewed text")); Assert.True(send.IsEnabled);
-            prompt.Text = "Changed text is not approved";
+            Assert.Empty(window.GetVisualDescendants().OfType<CheckBox>());
+            var connect = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Validate key"));
+            connect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (var pass = 0; pass < 100 && calls < 1; pass++) { Dispatcher.UIThread.RunJobs(); await Task.Delay(10, TestContext.Current.CancellationToken); }
+            Dispatcher.UIThread.RunJobs(); await Task.Delay(30, TestContext.Current.CancellationToken); Dispatcher.UIThread.RunJobs();
+            for (var i = 0; i < 3; i++) window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Next")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try a message (optional)")).IsExpanded = true;
+            window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
+            window.GetVisualDescendants().OfType<ProseBox>().Single(t => AutomationProperties.GetName(t) == "Exact reviewed text to send").Text = "Current text";
+            Dispatcher.UIThread.RunJobs();
+            var before = calls;
+            var send = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Send request")); Assert.True(send.IsEnabled);
+            Assert.Equal(1, before);
             send.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Dispatcher.UIThread.RunJobs(); await Task.Delay(30, TestContext.Current.CancellationToken);
-            Assert.Equal(0, calls); Assert.False(consent.IsChecked);
-            Assert.DoesNotContain(send.GetVisualAncestors(), ancestor => ancestor is ScrollViewer);
+            for (var pass = 0; pass < 100 && calls < 2; pass++) { Dispatcher.UIThread.RunJobs(); await Task.Delay(10, TestContext.Current.CancellationToken); }
+            Assert.Equal(2, calls);
         }
         finally { window.Close(); }
     }
@@ -182,7 +208,7 @@ public sealed class CopilotTextTests
     public async Task Prompt_edits_keep_connection_validation_but_failed_retest_blocks_save()
     {
         using var installed = new FakeExecutable(); using var fixture = new DesktopFixture(); var calls = 0;
-        var client = new CopilotTextClient((_, _) => Task.FromResult(++calls == 1
+        var client = new CopilotTextClient((_, _) => Task.FromResult(++calls <= 2
             ? new CopilotProcessResult(0, "OK") : new CopilotProcessResult(3, "authentication failed")));
         var directory = System.IO.Path.GetDirectoryName(installed.Path)!;
         var window = new CopilotConnectionWindow(client, directory); window.Show(fixture.Window);
@@ -197,7 +223,10 @@ public sealed class CopilotTextTests
             Dispatcher.UIThread.RunJobs();
             Button Button(string content) => window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, content));
             void Click(string content) => Button(content).RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-            Click("Continue"); Click("Validate connection");
+            Click("Validate key");
+            for (var pass = 0; pass < 100 && !window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith("Key is valid.", StringComparison.Ordinal) == true); pass++)
+            { Dispatcher.UIThread.RunJobs(); await Task.Delay(10, TestContext.Current.CancellationToken); }
+            Click("Next"); Click("Next"); Click("Next"); Click("Validate connection");
             async Task Finish()
             {
                 for (var pass = 0; pass < 100 && !Button("Validate connection").IsEnabled; pass++)
@@ -207,8 +236,14 @@ public sealed class CopilotTextTests
             await Finish();
             bool Has(string prefix) => window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith(prefix, StringComparison.Ordinal) == true);
             Assert.True(Has("Validation passed."));
-            fields.Single(t => AutomationProperties.GetName(t) == "Exact reviewed text to send").Text = "New question";
+            window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try a message (optional)")).IsExpanded = true; window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
+            window.GetVisualDescendants().OfType<ProseBox>().Single(t => AutomationProperties.GetName(t) == "Exact reviewed text to send").Text = "New question";
             Dispatcher.UIThread.RunJobs(); Assert.True(Has("Validation passed."));
+            Click("Back");
+            var budget = window.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == SendLimitField.LabelText);
+            budget.Text = (AIConnectionRules.DefaultSendCharacters - 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Click("Next");
+            Assert.False(Button("Save connection").IsEnabled);
             Click("Validate connection"); await Finish(); Assert.True(Has("Validation failed."));
             Click("Save connection"); Dispatcher.UIThread.RunJobs();
             Assert.True(Has("Validate these settings successfully before saving."));

@@ -1,9 +1,11 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -11,8 +13,8 @@ public sealed record TableDimensions(int Rows, int Columns);
 
 public sealed class InsertTableWindow : Window
 {
-    internal TextBox RowsInput { get; } = new() { Text = "3", Width = 120 };
-    internal TextBox ColumnsInput { get; } = new() { Text = "3", Width = 120 };
+    internal TextBox RowsInput { get; } = new() { Text = "3", Width = GuideParts.Scaled(120) };
+    internal TextBox ColumnsInput { get; } = new() { Text = "3", Width = GuideParts.Scaled(120) };
     internal Button InsertButton { get; } = new() { Content = "Insert table", IsDefault = true };
     private readonly TextBlock _validation = MessageTones.Follow(new() { TextWrapping = TextWrapping.Wrap });
     private readonly TextBlock _summary = new() { TextWrapping = TextWrapping.Wrap };
@@ -20,23 +22,31 @@ public sealed class InsertTableWindow : Window
 
     public InsertTableWindow(bool replacesSelection = false)
     {
-        DialogParts.Setup(this, "Insert table", 540, 460, DialogGuidance.Table);
+        DialogParts.Setup(this, "Insert table", 540, 460, DialogGuidance.Table, fitContentOnFirstOpen: true, sizeFamily: DialogSizeFamily.InsertTable);
         var cancel = new Button { Content = "Cancel", IsCancel = true };
         cancel.Click += (_, _) => Close(null);
         InsertButton.Click += (_, _) => { if (Dimensions is { } dimensions) Close(dimensions); };
         var buttons = GuideParts.Actions(InsertButton, cancel);
-        Content = new StackPanel
+        var fields = new StackPanel
         {
-            Margin = new Avalonia.Thickness(20), [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding(),
+            [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding(),
             Children =
             {
                 new TextBlock { Text = "Rows include the header. Choose 1–100 rows and 1–20 columns.", TextWrapping = TextWrapping.Wrap },
                 new TextBlock { Text = replacesSelection ? "This table will replace the selected text." : "The table will be inserted at the cursor.", TextWrapping = TextWrapping.Wrap },
                 DialogParts.Labeled("Rows (including header)", RowsInput),
                 DialogParts.Labeled("Columns", ColumnsInput), _validation, _summary, _preview,
-                new TextBlock { Text = "Edit Column 1, Column 2… headings in Source after insertion. Preview shows at most 6 rows and 6 columns.", TextWrapping = TextWrapping.Wrap }, buttons,
+                new TextBlock { Text = "Edit Column 1, Column 2… headings in Source after insertion. Preview shows at most 6 rows and 6 columns.", TextWrapping = TextWrapping.Wrap },
             },
         };
+        var scroll = new ScrollViewer { Content = fields, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var frame = new Grid
+        {
+            Margin = new Thickness(20), RowDefinitions = new RowDefinitions("*,Auto"),
+            [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding(), Children = { scroll, buttons },
+        };
+        Grid.SetRow(buttons, 1);
+        Content = frame;
         AutomationProperties.SetName(InsertButton, "Insert table");
         // TextChanged is deferred by TextBox. Availability must follow the text
         // property immediately, including keyboard/default-button activation.
@@ -72,6 +82,5 @@ public sealed class InsertTableWindow : Window
                 }
             }
         }
-        if (IsVisible) DialogParts.FitContentHeight(this, 460);
     }
 }

@@ -6,6 +6,8 @@ namespace Tern.Security.Tests;
 
 public class PathTraversalTests
 {
+    private static readonly string[] ExpectedOutsideFiles = ["secret.md", "secret.png"];
+
     [Theory]
     [InlineData("..\\evil.md")]
     [InlineData("../evil.md")]
@@ -62,7 +64,7 @@ public class PathTraversalTests
         Assert.Equal(FileOperationError.OutsideWorkspace, ops.Duplicate(Path.Combine(box.Outside, "secret.md")).Error);
 
         Assert.True(File.Exists(Path.Combine(box.Outside, "secret.md")));
-        Assert.Equal(new[] { "secret.md", "secret.png" }, Directory.GetFiles(box.Outside).Select(Path.GetFileName).Order().ToArray());
+        Assert.Equal(ExpectedOutsideFiles, Directory.GetFiles(box.Outside).Select(Path.GetFileName).Order().ToArray());
     }
 
     [Fact]
@@ -83,7 +85,7 @@ public class PathTraversalTests
     {
         using var box = new Sandbox();
         var link = Path.Combine(box.Workspace, "portal");
-        Assert.True(box.TryLinkDirectory(link, box.Outside), "Could not create a directory junction/symlink for the test.");
+        Assert.True(Sandbox.TryLinkDirectory(link, box.Outside), "Could not create a directory junction/symlink for the test.");
         var ops = new WorkspaceFileOperations(box.Workspace);
 
         var result = ops.CreateFile(link, "planted.md", "planted");
@@ -99,7 +101,7 @@ public class PathTraversalTests
     {
         using var box = new Sandbox();
         var link = Path.Combine(box.Workspace, "portal");
-        Assert.True(box.TryLinkDirectory(link, box.Outside));
+        Assert.True(Sandbox.TryLinkDirectory(link, box.Outside));
         var inside = box.Write("mine.md");
         var ops = new WorkspaceFileOperations(box.Workspace);
 
@@ -121,7 +123,7 @@ public class PathTraversalTests
     {
         using var box = new Sandbox();
         var link = Path.Combine(box.Workspace, "portal");
-        Assert.True(box.TryLinkDirectory(link, box.Outside));
+        Assert.True(Sandbox.TryLinkDirectory(link, box.Outside));
         var ops = new WorkspaceFileOperations(box.Workspace);
 
         var renamed = await ops.RenameAsync(link, "portal2");
@@ -135,7 +137,7 @@ public class PathTraversalTests
     {
         using var box = new Sandbox();
         box.Write("a.md");
-        Assert.True(box.TryLinkDirectory(Path.Combine(box.Workspace, "portal"), box.Outside));
+        Assert.True(Sandbox.TryLinkDirectory(Path.Combine(box.Workspace, "portal"), box.Outside));
 
         var snapshot = await new WorkspaceScanner().ScanAsync(box.Workspace);
 
@@ -149,7 +151,7 @@ public class PathTraversalTests
         box.Write("a.md");
         var inner = Path.Combine(box.Workspace, "loop");
         Directory.CreateDirectory(inner);
-        Assert.True(box.TryLinkDirectory(Path.Combine(inner, "back"), box.Workspace));
+        Assert.True(Sandbox.TryLinkDirectory(Path.Combine(inner, "back"), box.Workspace));
 
         var snapshot = await new WorkspaceScanner().ScanAsync(box.Workspace).WaitAsync(TimeSpan.FromSeconds(30));
 
@@ -232,7 +234,7 @@ public class PathTraversalTests
     public void A_junction_that_points_outside_is_not_followed_for_links_or_images()
     {
         using var box = new Sandbox();
-        Assert.True(box.TryLinkDirectory(Path.Combine(box.Workspace, "portal"), box.Outside));
+        Assert.True(Sandbox.TryLinkDirectory(Path.Combine(box.Workspace, "portal"), box.Outside));
         var resolver = ResolverFor(box);
 
         Assert.IsType<Blocked>(resolver.ResolveImage("portal/secret.png"));
@@ -244,7 +246,7 @@ public class PathTraversalTests
     public void A_file_symlink_that_points_outside_is_not_followed()
     {
         using var box = new Sandbox();
-        Assert.True(box.TryLinkFile(Path.Combine(box.Workspace, "pic.png"), Path.Combine(box.Outside, "secret.png")),
+        Assert.True(Sandbox.TryLinkFile(Path.Combine(box.Workspace, "pic.png"), Path.Combine(box.Outside, "secret.png")),
             "UNMET prerequisite: enable file symlink creation for the path acceptance suite. This case was not exercised.");
 
         Assert.IsType<Blocked>(ResolverFor(box).ResolveImage("pic.png"));
@@ -255,7 +257,7 @@ public class PathTraversalTests
     {
         using var box = new Sandbox();
         box.Write("real\\pic.png", "x");
-        Assert.True(box.TryLinkDirectory(Path.Combine(box.Workspace, "alias"), Path.Combine(box.Workspace, "real")));
+        Assert.True(Sandbox.TryLinkDirectory(Path.Combine(box.Workspace, "alias"), Path.Combine(box.Workspace, "real")));
 
         var local = Assert.IsType<LocalFile>(ResolverFor(box).ResolveImage("alias/pic.png"));
         Assert.StartsWith(Path.Combine(box.Workspace, "real"), local.CanonicalPath, StringComparison.OrdinalIgnoreCase);

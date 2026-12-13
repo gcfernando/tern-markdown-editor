@@ -65,7 +65,9 @@ public sealed partial class AIWritingWorkflowTests
         var panel = Assert.Single(KnowledgePanels(f.Window));
         Find<TextBox>(panel, "Your question").Text = "zebra";
         Click(Find<Button>(panel, "Find my notes"));
-        await Until(() => Find<TextBlock>(panel, "Why we could not find it").IsEffectivelyVisible && !Find<Button>(panel, "Cancel").IsEnabled);
+        await Until(() => !Find<Button>(panel, "Cancel").IsEnabled &&
+            panel.GetVisualDescendants().OfType<TextBlock>().Any(label => label.IsEffectivelyVisible &&
+                Avalonia.Automation.AutomationProperties.GetName(label) == "Why we could not find it"));
         Pump(f.Window);
         var main = Assert.Single(panel.GetLogicalDescendants().OfType<Button>(), button => button.IsEffectivelyVisible && button.Classes.Contains("accent"));
         Assert.Equal("Change my question", main.Content);
@@ -114,7 +116,7 @@ public sealed partial class AIWritingWorkflowTests
         using (f)
         {
             panel.DefaultPrinterName = () => "Office_Printer";
-            panel.PrintPdf = (_, _, _) => Task.CompletedTask;
+            panel.PrintPdf = (_, _, _, _) => Task.CompletedTask;
             await GetAnswer(panel);
             await PrepareReport(panel, "Print");
             var words = panel.GetLogicalDescendants().OfType<TextBlock>().Select(text => text.Text ?? "").ToArray();

@@ -1,5 +1,9 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Tern.App.Shell;
@@ -11,6 +15,242 @@ namespace Tern.Desktop.Tests;
 
 public sealed class LibrarySelectionOrderTests
 {
+    [AvaloniaTheory]
+    [InlineData(false, "row")]
+    [InlineData(true, "row")]
+    [InlineData(false, "padding")]
+    [InlineData(true, "enter")]
+    [InlineData(false, "space")]
+    public async Task Activating_an_already_selected_tree_file_reactivates_its_tab(bool workspace, string activation)
+    {
+        using var f = new DesktopFixture();
+        var path = await f.WriteAsync("first.md", "# First\n");
+        Assert.True(workspace ? await f.Shell.OpenWorkspaceAsync(f.Docs) : await f.Shell.OpenFolderAsync(f.Docs));
+        await f.Window.ShowNavAsync("Files");
+        Pump(f);
+        var section = Assert.Single(f.Window.FileTree.Items.OfType<TreeRow>());
+        section.IsExpanded = true;
+        Pump(f);
+        var row = Assert.Single(section.Children, item => item.FullPath == path);
+        var container = Assert.Single(f.Window.FileTree.GetVisualDescendants().OfType<TreeViewItem>(),
+            item => ReferenceEquals(item.DataContext, row));
+        var grid = Assert.Single(container.GetVisualDescendants().OfType<Grid>(),
+            item => item.ContextMenu is not null && item.FindAncestorOfType<TreeViewItem>() == container);
+        var point = grid.TranslatePoint(new Point(35, 15), f.Window)!.Value;
+
+        f.Window.MouseMove(point);
+        f.Window.MouseDown(point, MouseButton.Left);
+        f.Window.MouseUp(point, MouseButton.Left);
+        await Until(f, () => f.Shell.ActiveTab?.FilePath == path);
+        var original = f.Shell.ActiveTab;
+        Assert.Same(row, f.Window.FileTree.SelectedItem);
+
+        var other = f.Shell.NewDocument();
+        Pump(f);
+        Assert.Same(other, f.Shell.ActiveTab);
+        Assert.Same(row, f.Window.FileTree.SelectedItem);
+        var count = f.Shell.Tabs.Count;
+
+        container.BringIntoView();
+        Pump(f);
+        if (activation is "enter" or "space")
+        {
+            Assert.True(container.Focus());
+            f.Window.KeyPress(activation == "enter" ? Key.Enter : Key.Space, RawInputModifiers.None, default, null);
+        }
+        else
+        {
+            point = activation == "padding"
+                ? container.TranslatePoint(new Point(2, 15), f.Window)!.Value
+                : grid.TranslatePoint(new Point(35, 15), f.Window)!.Value;
+            var origin = f.Window.FileTree.TranslatePoint(default, f.Window)!.Value;
+            Assert.True(new Rect(origin, f.Window.FileTree.Bounds.Size).Contains(point),
+                $"Row point {point}; tree {f.Window.FileTree.Bounds} at {origin}.");
+            f.Window.MouseMove(point);
+            f.Window.MouseDown(point, MouseButton.Left);
+            f.Window.MouseUp(point, MouseButton.Left);
+        }
+        await Until(f, () => ReferenceEquals(original, f.Shell.ActiveTab));
+        Assert.Equal(count, f.Shell.Tabs.Count);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Closing_a_selected_tree_file_does_not_reopen_or_activate_it(bool keyboard)
+    {
+        using var f = new DesktopFixture();
+        var path = await f.WriteAsync("first.md", "# First\n");
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+        await f.Window.ShowNavAsync("Files");
+        Pump(f);
+        var section = Assert.Single(f.Window.FileTree.Items.OfType<TreeRow>());
+        section.IsExpanded = true;
+        Pump(f);
+        var row = Assert.Single(section.Children, item => item.FullPath == path);
+        f.Window.FileTree.SelectedItem = row;
+        await Until(f, () => f.Shell.ActiveTab?.FilePath == path && row.IsOpen);
+        var original = f.Shell.ActiveTab;
+        var other = f.Shell.NewDocument();
+        Pump(f);
+        var close = Assert.Single(f.Window.FileTree.GetVisualDescendants().OfType<Button>(),
+            button => ReferenceEquals(button.DataContext, row)
+                && Avalonia.Automation.AutomationProperties.GetName(button) == "Close document");
+        close.BringIntoView();
+        Pump(f);
+        var point = close.TranslatePoint(new Point(close.Bounds.Width / 2, close.Bounds.Height / 2), f.Window)!.Value;
+        var treeOrigin = f.Window.FileTree.TranslatePoint(default, f.Window)!.Value;
+        Assert.True(close.IsEffectivelyVisible && new Rect(treeOrigin, f.Window.FileTree.Bounds.Size).Contains(point),
+            $"Close button {close.Bounds} at {point}; tree {f.Window.FileTree.Bounds} at {treeOrigin}.");
+        if (keyboard)
+        {
+            Assert.True(close.Focus());
+            f.Window.KeyPress(Key.Enter, RawInputModifiers.None, default, null);
+        }
+        else
+        {
+            f.Window.MouseMove(point);
+            f.Window.MouseDown(point, MouseButton.Left);
+            f.Window.MouseUp(point, MouseButton.Left);
+        }
+        await Until(f, () => !f.Shell.Tabs.Contains(original!));
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Pump(f);
+        Assert.Same(other, f.Shell.ActiveTab);
+        Assert.DoesNotContain(f.Shell.Tabs, tab => tab.FilePath == path);
+        Assert.True(File.Exists(path));
+    }
+
+    [AvaloniaFact]
+    public async Task Clicking_the_selected_row_reopens_a_file_closed_from_its_tab()
+    {
+        using var f = new DesktopFixture();
+        var path = await f.WriteAsync("first.md", "# First\n");
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+        await f.Window.ShowNavAsync("Files");
+        Pump(f);
+        var section = Assert.Single(f.Window.FileTree.Items.OfType<TreeRow>());
+        section.IsExpanded = true;
+        Pump(f);
+        var row = Assert.Single(section.Children, item => item.FullPath == path);
+        f.Window.FileTree.SelectedItem = row;
+        await Until(f, () => f.Shell.ActiveTab?.FilePath == path);
+        var original = f.Shell.ActiveTab!;
+        var other = f.Shell.NewDocument();
+        Assert.True(await f.Shell.CloseTabAsync(original));
+        Pump(f);
+        Assert.Same(other, f.Shell.ActiveTab);
+        Assert.Same(row, f.Window.FileTree.SelectedItem);
+        var container = Assert.Single(f.Window.FileTree.GetVisualDescendants().OfType<TreeViewItem>(),
+            item => ReferenceEquals(item.DataContext, row));
+        container.BringIntoView();
+        Pump(f);
+        var grid = Assert.Single(container.GetVisualDescendants().OfType<Grid>(),
+            item => item.ContextMenu is not null && item.FindAncestorOfType<TreeViewItem>() == container);
+        var point = grid.TranslatePoint(new Point(35, 15), f.Window)!.Value;
+        f.Window.MouseMove(point);
+        f.Window.MouseDown(point, MouseButton.Left);
+        f.Window.MouseUp(point, MouseButton.Left);
+        await Until(f, () => f.Shell.ActiveTab?.FilePath == path);
+        Assert.NotSame(original, f.Shell.ActiveTab);
+        Assert.Equal("# First\n", f.Shell.ActiveTab!.CurrentText);
+        Assert.True(File.Exists(path));
+    }
+
+    [AvaloniaFact]
+    public async Task Enter_activates_the_focused_tree_file_not_a_different_selected_file()
+    {
+        using var f = new DesktopFixture();
+        var first = await f.WriteAsync("first.md", "# First\n");
+        var second = await f.WriteAsync("second.md", "# Second\n");
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+        await f.Window.ShowNavAsync("Files");
+        Pump(f);
+        var section = Assert.Single(f.Window.FileTree.Items.OfType<TreeRow>());
+        section.IsExpanded = true;
+        Pump(f);
+        var firstRow = Assert.Single(section.Children, item => item.FullPath == first);
+        var secondRow = Assert.Single(section.Children, item => item.FullPath == second);
+        f.Window.FileTree.SelectedItem = firstRow;
+        await Until(f, () => f.Shell.ActiveTab?.FilePath == first);
+        var container = Assert.Single(f.Window.FileTree.GetVisualDescendants().OfType<TreeViewItem>(),
+            item => ReferenceEquals(item.DataContext, secondRow));
+        container.BringIntoView();
+        Pump(f);
+        Assert.True(container.Focus());
+        Assert.Same(firstRow, f.Window.FileTree.SelectedItem);
+        f.Window.KeyPress(Key.Enter, RawInputModifiers.None, default, null);
+        await Until(f, () => f.Shell.ActiveTab?.FilePath == second);
+        Assert.Same(secondRow, f.Window.FileTree.SelectedItem);
+        Assert.Equal("# Second\n", f.Shell.ActiveTab!.CurrentText);
+    }
+
+    [AvaloniaFact]
+    public async Task Right_clicking_a_selected_tree_file_does_not_activate_it()
+    {
+        using var f = new DesktopFixture();
+        var path = await f.WriteAsync("first.md", "# First\n");
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+        await f.Window.ShowNavAsync("Files");
+        Pump(f);
+        var section = Assert.Single(f.Window.FileTree.Items.OfType<TreeRow>());
+        section.IsExpanded = true;
+        Pump(f);
+        var row = Assert.Single(section.Children, item => item.FullPath == path);
+        f.Window.FileTree.SelectedItem = row;
+        await Until(f, () => f.Shell.ActiveTab?.FilePath == path);
+        var other = f.Shell.NewDocument();
+        Pump(f);
+        var container = Assert.Single(f.Window.FileTree.GetVisualDescendants().OfType<TreeViewItem>(),
+            item => ReferenceEquals(item.DataContext, row));
+        container.BringIntoView();
+        Pump(f);
+        var grid = Assert.Single(container.GetVisualDescendants().OfType<Grid>(),
+            item => item.ContextMenu is not null && item.FindAncestorOfType<TreeViewItem>() == container);
+        var point = grid.TranslatePoint(new Point(35, 15), f.Window)!.Value;
+        f.Window.MouseMove(point);
+        f.Window.MouseDown(point, MouseButton.Right);
+        f.Window.MouseUp(point, MouseButton.Right);
+        Pump(f);
+        Assert.True(grid.ContextMenu!.IsOpen);
+        Assert.Same(other, f.Shell.ActiveTab);
+        grid.ContextMenu.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task Dragging_a_selected_tree_file_does_not_activate_it()
+    {
+        using var f = new DesktopFixture();
+        var path = await f.WriteAsync("first.md", "# First\n");
+        Assert.True(await f.Shell.OpenFolderAsync(f.Docs));
+        await f.Window.ShowNavAsync("Files");
+        Pump(f);
+        var section = Assert.Single(f.Window.FileTree.Items.OfType<TreeRow>());
+        section.IsExpanded = true;
+        Pump(f);
+        var row = Assert.Single(section.Children, item => item.FullPath == path);
+        f.Window.FileTree.SelectedItem = row;
+        await Until(f, () => f.Shell.ActiveTab?.FilePath == path);
+        var other = f.Shell.NewDocument();
+        Pump(f);
+        var container = Assert.Single(f.Window.FileTree.GetVisualDescendants().OfType<TreeViewItem>(),
+            item => ReferenceEquals(item.DataContext, row));
+        container.BringIntoView();
+        Pump(f);
+        var grid = Assert.Single(container.GetVisualDescendants().OfType<Grid>(),
+            item => item.ContextMenu is not null && item.FindAncestorOfType<TreeViewItem>() == container);
+        var start = grid.TranslatePoint(new Point(35, 15), f.Window)!.Value;
+        var end = start + new Vector(25, 0);
+        f.Window.MouseMove(start);
+        f.Window.MouseDown(start, MouseButton.Left);
+        f.Window.MouseMove(end);
+        f.Window.MouseUp(end, MouseButton.Left);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Pump(f);
+        Assert.Same(other, f.Shell.ActiveTab);
+        Assert.True(File.Exists(path));
+    }
+
     [AvaloniaTheory]
     [InlineData(true, false)]
     [InlineData(false, false)]
@@ -144,7 +384,8 @@ public sealed class LibrarySelectionOrderTests
         var renamed = Path.Combine(f.Docs, "unavailable", "readme.md");
         f.Shell.Recent.AddFile(original);
         Pump(f);
-        var originalRow = Assert.Single(f.Window.SideList.Items.OfType<SideRow>());
+        var originalRow = await f.WaitForReferenceAsync(original);
+        Assert.Single(f.Window.SideList.Items.OfType<SideRow>());
         Assert.True(originalRow.IsMissing);
         f.Shell.Recent.AddFile(original.ToUpperInvariant());
         Pump(f);
@@ -155,7 +396,8 @@ public sealed class LibrarySelectionOrderTests
         await f.Window.ShowNavAsync("Files");
         Pump(f);
 
-        var row = Assert.Single(f.Window.SideList.Items.OfType<SideRow>());
+        var row = await f.WaitForReferenceAsync(renamed);
+        Assert.Single(f.Window.SideList.Items.OfType<SideRow>());
         Assert.Equal(renamed, row.Path);
         Assert.EndsWith("readme.md", row.Title, StringComparison.Ordinal);
         Assert.True(row.IsMissing);

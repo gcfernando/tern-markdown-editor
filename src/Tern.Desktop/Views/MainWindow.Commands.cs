@@ -1,4 +1,6 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -11,6 +13,7 @@ using Tern.App.Palette;
 using Tern.App.Settings;
 using Tern.Desktop.Services;
 using Tern.Markdown;
+using Tern.PreviewView;
 using Tern.Search;
 using Tern.Workspaces;
 
@@ -19,7 +22,13 @@ namespace Tern.Desktop.Views;
 public partial class MainWindow
 {
     private QuickPicker? _picker;
+    private WorkspaceSession? _pickerSearchWorkspace;
+    private bool _pickerTracksWorkspaceFiles;
+    private (bool Preparing, WorkspaceContentReadiness Readiness, bool Available, int Incomplete, string? PolicyBlock) _pickerSearchContentState;
     private Control? _overlayReturnFocus;
+    private double _overlayPreferredWidth = double.PositiveInfinity;
+    private readonly SemaphoreSlim _resultActivationGate = new(1, 1);
+    private CancellationTokenSource? _resultActivationCancellation;
 
     internal bool IsOverlayOpen => OverlayLayer.IsVisible;
 
@@ -47,8 +56,7 @@ public partial class MainWindow
             return;
         }
 
-        if (IsOverlayOpen && (e.Key == Key.F10 || e.KeyModifiers == KeyModifiers.Alt || e.Key is Key.LeftAlt or Key.RightAlt && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Alt)
-            && !OverlayLayer.Children.OfType<AIPromptPanel>().Any())
+        if (IsOverlayOpen && (e.Key == Key.F10 || e.KeyModifiers == KeyModifiers.Alt || e.Key is Key.LeftAlt or Key.RightAlt && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Alt))
         {
             e.Handled = true;
             return;
@@ -85,8 +93,7 @@ public partial class MainWindow
             return;
         if (IsOverlayOpen)
         {
-            // SB-03: registry shortcuts are suspended while an overlay is open; only the prompt panel's own toggle stays live.
-            if (commandId == CommandIds.AskAI && OverlayLayer.Children.OfType<AIPromptPanel>().Any()) { HideOverlay(); e.Handled = true; }
+            // SB-03: registry shortcuts are suspended while an overlay is open.
             return;
         }
         // Avalonia can name Enter as Return. Use the same alias normalization
@@ -166,7 +173,7 @@ public partial class MainWindow
             && !_shown.IsReadOnly && !_shell.IsBusy && !IsOverlayOpen)
         {
             var line = Editor.TextArea.Caret.Line;
-            if (_shown.Analysis?.Tables.Any(table => line >= table.Line && line <= table.Line + table.Rows) == true)
+            if (CurrentDocumentAnalysis(_shown)?.Tables.Any(table => line >= table.Line && line <= table.Line + table.Rows) == true)
             {
                 e.Handled = true;
                 _ = NavigateTableAsync(e.KeyModifiers == KeyModifiers.Shift);
@@ -192,8 +199,10 @@ public partial class MainWindow
         {
             var text = Editor.Document.Text;
             var newline = _shown.Session.Format.NewLineText;
+            var analysis = CurrentDocumentAnalysis(_shown);
             var result = Editor.TextArea.Selection.IsEmpty
-                ? ListContinuation.OnEnter(text, Editor.CaretOffset, newline, _shown.Analysis?.CodeBlocks) : null;
+                && (analysis is not null || HasNoPossibleFenceBefore(text, Editor.CaretOffset))
+                ? ListContinuation.OnEnter(text, Editor.CaretOffset, newline, analysis?.CodeBlocks) : null;
             if (result is not null)
             {
                 ApplyEdit(result);
@@ -209,6 +218,9 @@ public partial class MainWindow
             }
         }
     }
+
+    private static bool HasNoPossibleFenceBefore(string text, int offset) =>
+        offset <= 64 * 1024 && text.AsSpan(0, Math.Clamp(offset, 0, text.Length)).IndexOfAny('`', '~') < 0;
 
     private void ApplyEdit(EditResult result)
     {
@@ -285,6 +297,8 @@ public partial class MainWindow
             case CommandIds.AIConnections: await ShowSettingsAsync("AI connections"); break;
             case CommandIds.AskAI: ShowAIWritingPrompt(); break;
             case CommandIds.AskKnowledge: ShowKnowledgeAssistant(); break;
+            case CommandIds.ExploreNotes: await ShowExploreAsync(); break;
+            case CommandIds.ConnectWithMcp: await ShowConnectMcpAsync(); break;
             case CommandIds.Reset: await new ResetWindow(_shell).ShowDialog(this); ApplySettings(); ApplyTheme(); RefreshWorkspace(); break;
             case CommandIds.ClearRecent:
                 if (await PromptWindow.AskAsync(this, "Clear recent history?",
@@ -349,7 +363,7 @@ public partial class MainWindow
             case CommandIds.MoveSectionUp:
             case CommandIds.MoveSectionDown:
             case CommandIds.PromoteSection:
-            case CommandIds.DemoteSection: ApplyOutlineCommand(id); break;
+            case CommandIds.DemoteSection: await ApplyOutlineCommandAsync(id); break;
             case CommandIds.CommandPalette: ShowPalette(); break;
             case CommandIds.GoToLine: ShowGoToLine(); break;
             case CommandIds.FindInWorkspace: ShowWorkspaceSearch(); break;
@@ -364,14 +378,18 @@ public partial class MainWindow
             case CommandIds.ViewSource: SetMode(ViewMode.Source); break;
             case CommandIds.ViewSplit: SetMode(ViewMode.Split); break;
             case CommandIds.ViewReading: SetMode(ViewMode.Reading); break;
+            case CommandIds.LinkBack:
+            case CommandIds.LinkForward:
+                if (!await _shell.NavigateLinkHistoryAsync(id == CommandIds.LinkBack) && !_shell.CanGoBackInLinks && !_shell.CanGoForwardInLinks)
+                    _shell.StatusMessage = "There is no earlier or later note to go to.";
+                break;
             case CommandIds.ReadCurrentLine: AnnounceDocumentInformation(currentLine: true); break;
             case CommandIds.ReadDocumentStatus: AnnounceDocumentInformation(currentLine: false); break;
-            case CommandIds.ToggleSidebar: ToggleSidebar(); break;
-            case CommandIds.ShowHistory: await ShowHistoryAsync(); break;
+            case CommandIds.ToggleSidebar: ToggleSidebar(); await _shell.SaveSettingsAsync(); break;
             case CommandIds.ToggleReference: ToggleReferencePane(); break;
             case CommandIds.ToggleFocus: ToggleFocusMode(); break;
-            case CommandIds.ToggleRightPanel: SetInspectorVisibility(!RightPanel.IsVisible); break;
-            case CommandIds.ResetLayout: ResetLayout(); break;
+            case CommandIds.ToggleRightPanel: await SetInspectorVisibilityAsync(!RightPanel.IsVisible); break;
+            case CommandIds.ResetLayout: await ResetLayoutAsync(); break;
             case CommandIds.Welcome: ReplayWelcome(); break;
             case CommandIds.ToggleTheme: ToggleTheme(); break;
             case CommandIds.ZoomIn: Zoom(1); break;
@@ -403,7 +421,13 @@ public partial class MainWindow
         }
 
         var text = Editor.Document.Text;
-        var result = FormattingService.Execute(id, text, Editor.SelectionStart, Editor.SelectionLength, _shown.Analysis, _shown.Session.Format.NewLineText,
+        var analysis = CurrentDocumentAnalysis(_shown);
+        if (id == CommandIds.ToggleTaskAtCaret && analysis is null)
+        {
+            _shell.StatusMessage = "Task analysis is unavailable or updating. Wait for analysis, or run it for this large note.";
+            return;
+        }
+        var result = FormattingService.Execute(id, text, Editor.SelectionStart, Editor.SelectionLength, analysis, _shown.Session.Format.NewLineText,
             _shell.Settings.TabSize, _shell.Settings.InsertSpacesForTab);
         if (result is not null)
         {
@@ -416,17 +440,23 @@ public partial class MainWindow
     private void SetMode(ViewMode mode)
     {
         var changed = _shell.ViewMode != mode;
+        _preferredPane = mode == ViewMode.Split ? ResponsivePane.Reading : ResponsivePane.None;
         _shell.ViewMode = mode;
         ApplyViewMode();
-        if (changed) _shell.StatusMessage = mode + " view";
+        if (mode == ViewMode.Split && _previewSpaceSuppressed)
+            _shell.StatusMessage = "Not enough room for Split view. Enlarge the window or hide another pane.";
+        else if (changed) _shell.StatusMessage = mode + " view";
     }
 
     private void ToggleSidebar()
     {
         if (_focusMode) ToggleFocusMode();
-        if (_libraryAutoCollapsed) _libraryForcedOpen = !_libraryForcedOpen;
-        else _shell.Settings.SidebarVisible = !_shell.Settings.SidebarVisible;
+        var show = !Sidebar.IsVisible;
+        _shell.Settings.SidebarVisible = show;
+        _libraryForcedOpen = show;
+        _preferredPane = show ? ResponsivePane.Library : ResponsivePane.None;
         ApplySettings();
+        if (show && !Sidebar.IsVisible) _shell.StatusMessage = "Not enough room for Library. Enlarge the window or hide another pane.";
     }
 
     private void ToggleTheme()
@@ -438,7 +468,7 @@ public partial class MainWindow
 
     private void Zoom(int step)
     {
-        _shell.Settings.EditorFontSize = Math.Clamp(_shell.Settings.EditorFontSize + step, 8, 40);
+        _shell.Settings.EditorFontSize = Math.Clamp(_shell.Settings.EditorFontSize + step, 8, 48);
         ApplySettings();
     }
 
@@ -448,6 +478,9 @@ public partial class MainWindow
         Func<string, CancellationToken, Task<IReadOnlyList<PickerItem>>>? asyncProvider = null, Func<bool>? isCurrent = null, Func<string?>? errorProvider = null,
         Func<string?>? scopeStatusProvider = null)
     {
+        _resultActivationCancellation?.Cancel();
+        _pickerSearchWorkspace = null;
+        _pickerTracksWorkspaceFiles = false;
         _picker ??= new QuickPicker();
         ShowOverlay(_picker);
         _picker.Open(watermark, initialText, provider, accept, HideOverlay, emptyText, emptyTextProvider, asyncProvider, isCurrent, errorProvider, scopeStatusProvider);
@@ -455,23 +488,55 @@ public partial class MainWindow
 
     private void ShowOverlay(Control panel)
     {
+        if (!ReferenceEquals(panel, _picker)) { _pickerSearchWorkspace = null; _pickerTracksWorkspaceFiles = false; }
         if (!IsOverlayOpen) _overlayReturnFocus = FocusManager?.GetFocusedElement() as Control;
+        OverlayLayer.SizeChanged -= OnOverlaySizeChanged;
+        OverlayLayer.SizeChanged += OnOverlaySizeChanged;
+        _overlayPreferredWidth = panel is Border border ? border.MaxWidth : double.PositiveInfinity;
         OverlayLayer.Children.Clear();
         OverlayLayer.IsVisible = true;
         OverlayLayer.Children.Add(panel);
+        if (OverlayLayer.Bounds.Width > 0 && OverlayLayer.Bounds.Height > 0)
+            FitOverlayToOwner(OverlayLayer.Bounds.Size);
         Tern.Desktop.Services.MotionPolicy.Enter(OverlayLayer);
         Tern.Desktop.Services.MotionPolicy.Enter(panel);
+    }
+
+    private void OnOverlaySizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        FitOverlayToOwner(e.NewSize);
+    }
+
+    private void FitOverlayToOwner(Size available)
+    {
+        var panel = OverlayLayer.Children.FirstOrDefault();
+        if (panel is QuickPicker picker) picker.FitAvailableBounds(available);
+        else if (panel is AIPromptPanel prompt) prompt.FitAvailableBounds(available);
+        else if (panel is AIEditReview review) review.FitAvailableBounds(available);
+        else if (panel is Border border)
+        {
+            var width = Math.Max(0, available.Width - border.Margin.Left - border.Margin.Right - 24);
+            var height = Math.Max(0, available.Height - border.Margin.Top - border.Margin.Bottom - 48);
+            border.MaxWidth = Math.Min(_overlayPreferredWidth, width);
+            border.MaxHeight = height;
+        }
     }
 
     internal void HideOverlay()
     {
         if (!IsOverlayOpen) return;
+        _resultActivationCancellation?.Cancel();
+        _pickerSearchWorkspace = null;
+        _pickerTracksWorkspaceFiles = false;
+        OverlayLayer.SizeChanged -= OnOverlaySizeChanged;
+        _overlayPreferredWidth = double.PositiveInfinity;
         _replayingWelcome = false;
         UpdateFirstNoteChecklist();
         var target = _overlayReturnFocus;
         _overlayReturnFocus = null;
         OverlayLayer.IsVisible = false;
         OverlayLayer.Children.Clear();
+        _picker = null; // a reused picker's realized rows kept the closed tab reachable
         if (target?.Focus() != true && _shown is not null)
         {
             FocusVisibleContent();
@@ -509,17 +574,117 @@ public partial class MainWindow
                 }
             });
 
+    private static readonly SemaphoreSlim QuickOpenWorkers = new(2, 2);
+    private readonly SemaphoreSlim _quickOpenGate = new(1, 1);
+    internal bool ResultActivationInProgress => _resultActivationCancellation is not null;
+
+    private async Task<(bool Current, string? Problem)> ValidateResultActivationAsync(WorkspaceSession workspace, Func<bool> isCurrent)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var previous = _resultActivationCancellation;
+        _resultActivationCancellation = cancellation;
+        previous?.Cancel();
+        try
+        {
+            await _resultActivationGate.WaitAsync(cancellation.Token);
+            string? problem;
+            try { problem = await workspace.ValidateCurrentPolicyAsync(cancellation.Token); }
+            finally { _resultActivationGate.Release(); }
+            return !cancellation.IsCancellationRequested && ReferenceEquals(_resultActivationCancellation, cancellation) && isCurrent()
+                ? (true, problem) : (false, null);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!cancellation.IsCancellationRequested && isCurrent())
+                _shell.SetStatus("The workspace check was canceled. Choose the result again.", StatusSeverity.Info);
+            return (false, null);
+        }
+        catch (ObjectDisposedException)
+        {
+            if (isCurrent()) _shell.SetStatus("The workspace is no longer available.", StatusSeverity.Warning);
+            return (false, null);
+        }
+        finally
+        {
+            if (ReferenceEquals(_resultActivationCancellation, cancellation)) _resultActivationCancellation = null;
+        }
+    }
+
     internal void ShowQuickOpen(string initial)
     {
         var workspace = _shell.Workspace;
-        var files = (workspace is null ? _shell.Recent.Files.Select(f => f.Path) : workspace.Snapshot.Files.Select(f => f.RelativePath)).ToArray();
-        var headings = (workspace is not null ? HeadingCandidate.FromGraph(workspace.Graph)
-            : _shell.Tabs.Where(t => t.FilePath is not null).SelectMany(t => (t.Analysis?.Headings ?? []).Select(h => new HeadingCandidate(t.FilePath!, h.Text, h.Level, h.Line)))).ToArray();
-        bool IsCurrentScope() => ReferenceEquals(workspace, _shell.Workspace) && (workspace is null || _shell.OpenWorkspaces.Contains(workspace));
-        void Forget(string path) { RemoveQuickOpenReference(path); files = files.Where(f => !string.Equals(f, path, StringComparison.OrdinalIgnoreCase)).ToArray(); }
-        ShowPicker("Go to file…  (# for headings)", initial, QuickOpenItems, item =>
+        bool IsCurrentScope() => !_windowClosed && ReferenceEquals(workspace, _shell.Workspace) && (workspace is null || _shell.OpenWorkspaces.Contains(workspace));
+        async Task<IReadOnlyList<PickerItem>> FindAsync(string query, CancellationToken token)
+        {
+            var headingMode = query.TrimStart().StartsWith('#');
+            string[] recentFiles = workspace is null && !headingMode ? _shell.Recent.Files.Select(f => f.Path).ToArray() : [];
+            (string Path, IReadOnlyList<HeadingInfo> Headings)[] openHeadings = workspace is null && headingMode
+                ? _shell.Tabs.Where(t => t.FilePath is not null).Select(t => (t.FilePath!, t.Analysis?.Headings ?? [])).ToArray()
+                : [];
+            await _quickOpenGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                await QuickOpenWorkers.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    return await Task.Run<IReadOnlyList<PickerItem>>(() =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var result = workspace is null
+                            ? Tern.Search.QuickOpen.Search(query, recentFiles,
+                                openHeadings.SelectMany(tab => tab.Headings.Select(h => new HeadingCandidate(tab.Path, h.Text, h.Level, h.Line))), 40, token)
+                            : workspace.QuickOpen(query, 40, token);
+                        if (result.Error is { } error) throw new InvalidOperationException(error);
+                        if (result.Mode == QuickOpenMode.Headings)
+                            return result.Headings.Select(h => new PickerItem(h.Item.Text, Path.GetFileName(h.Item.Path), "H" + h.Item.Level, h.Item)).ToArray();
+                        return result.Files.Select(f =>
+                        {
+                            var full = workspace is null ? f.Item : workspace.ToFullPath(f.Item);
+                            return new PickerItem(Path.GetFileName(f.Item), Path.GetDirectoryName(f.Item) ?? "", "", full,
+                                workspace is null ? () => RemoveQuickOpenReference(full) : null);
+                        }).ToArray();
+                    }, token).ConfigureAwait(false);
+                }
+                finally { QuickOpenWorkers.Release(); }
+            }
+            finally { _quickOpenGate.Release(); }
+        }
+        async Task AcceptAsync(PickerItem item)
         {
             if (!IsCurrentScope()) return;
+            var picker = _picker;
+            if (workspace is not null && picker is not null)
+            {
+                var validation = await ValidateResultActivationAsync(workspace,
+                    () => IsCurrentScope() && IsOverlayOpen && ReferenceEquals(_picker, picker) && picker.IsCurrentSelection(item));
+                if (!validation.Current) return;
+                if (validation.Problem is { } problem)
+                {
+                    _shell.SetStatus(problem, StatusSeverity.Warning);
+                    picker.SuspendResults(problem);
+                    return;
+                }
+            }
+            if (workspace?.PolicyBlockReason is { } blocked)
+            {
+                _shell.SetStatus(blocked, StatusSeverity.Warning);
+                return;
+            }
+            if (workspace is not null && item.Payload is string candidate
+                && !workspace.Snapshot.Files.Any(file => WorkspacePaths.PathsEqual(file.FullPath, candidate)))
+            {
+                _shell.SetStatus("The workspace changed. Search again to choose a current file.", StatusSeverity.Info);
+                _picker?.RefreshResults();
+                return;
+            }
+            if (workspace is not null && item.Payload is HeadingCandidate selectedHeading
+                && workspace.Graph.GetDocument(selectedHeading.Path)?.Headings.Any(heading =>
+                    heading.Line == selectedHeading.Line && heading.Text == selectedHeading.Text) != true)
+            {
+                _shell.SetStatus("The heading changed. Search again to choose a current heading.", StatusSeverity.Info);
+                _picker?.RefreshResults();
+                return;
+            }
             HideOverlay();
             switch (item.Payload)
             {
@@ -530,46 +695,12 @@ public partial class MainWindow
                     _ = OpenDocumentPathAsync(path);
                     break;
             }
-        }, asyncProvider: files.Length <= 500 && headings.Length <= 500 ? null : (query, token) => Task.Run<IReadOnlyList<PickerItem>>(() =>
-        {
-            token.ThrowIfCancellationRequested();
-            var result = Tern.Search.QuickOpen.Search(query, files, headings, 40);
-            if (result.Mode == QuickOpenMode.Headings)
-                return result.Headings.Select(h => new PickerItem(h.Item.Text, Path.GetFileName(h.Item.Path), "H" + h.Item.Level, h.Item)).ToArray();
-            return result.Files.Select(f =>
-            {
-                var full = workspace is null ? f.Item : workspace.ToFullPath(f.Item);
-                return new PickerItem(Path.GetFileName(f.Item), Path.GetDirectoryName(f.Item) ?? "", "", full,
-                    workspace is null ? () => Forget(full) : null);
-            }).ToArray();
-        }, token), isCurrent: IsCurrentScope);
-    }
-
-    private IReadOnlyList<PickerItem> QuickOpenItems(string query)
-    {
-        var workspace = _shell.Workspace;
-        IEnumerable<string> files = workspace is null
-            ? _shell.Recent.Files.Select(f => f.Path)
-            : workspace.Snapshot.Files.Select(f => f.RelativePath);
-        IEnumerable<HeadingCandidate> headings = workspace is not null
-            ? HeadingCandidate.FromGraph(workspace.Graph)
-            : _shell.Tabs.Where(t => t.FilePath is not null).SelectMany(t => (t.Analysis?.Headings ?? []).Select(h => new HeadingCandidate(t.FilePath!, h.Text, h.Level, h.Line)));
-
-        var results = Tern.Search.QuickOpen.Search(query, files, headings, 40);
-        if (results.Mode == QuickOpenMode.Headings)
-        {
-            return [.. results.Headings.Select(h => new PickerItem(h.Item.Text, Path.GetFileName(h.Item.Path), "H" + h.Item.Level, h.Item))];
         }
-
-        return
-        [
-            .. results.Files.Select(f =>
-            {
-                var full = workspace is null ? f.Item : workspace.ToFullPath(f.Item);
-                return new PickerItem(Path.GetFileName(f.Item), Path.GetDirectoryName(f.Item) ?? string.Empty, string.Empty, full,
-                    workspace is null ? () => RemoveQuickOpenReference(full) : null);
-            }),
-        ];
+        ShowPicker("Go to file…  (# for headings)", initial, _ => [], item => _ = AcceptAsync(item),
+            asyncProvider: FindAsync, isCurrent: IsCurrentScope, errorProvider: () => workspace?.PolicyBlockReason);
+        _pickerSearchWorkspace = workspace;
+        _pickerTracksWorkspaceFiles = workspace is not null;
+        if (workspace is not null) _pickerSearchContentState = PickerContentState(workspace);
     }
 
     private void RemoveQuickOpenReference(string path)
@@ -751,9 +882,42 @@ public partial class MainWindow
 
         string? searchError = null;
         var searchWorkspace = _shell.Workspace!;
-        bool CurrentWorkspace() => ReferenceEquals(searchWorkspace, _shell.Workspace) && _shell.OpenWorkspaces.Contains(searchWorkspace);
+        string? pageQuery = null;
+        var pageOffset = 0;
+        SearchRevision? pageRevision = null;
+        SearchPage? currentPage = null;
+        string? pagePolicyRevision = null;
+        bool CurrentWorkspace() => !_windowClosed && ReferenceEquals(searchWorkspace, _shell.Workspace) && _shell.OpenWorkspaces.Contains(searchWorkspace);
+        void ResetPageForQuery(string query)
+        {
+            if (pageQuery == query) return;
+            pageQuery = query;
+            pageOffset = 0;
+            pageRevision = null;
+            currentPage = null;
+        }
+        void ChangePage(bool next)
+        {
+            if (!CurrentWorkspace() || currentPage is not { Error: null } page || _picker is null
+                || _picker.State != PickerPresentationState.Results || pageQuery != (_picker.Input.Text ?? string.Empty)) return;
+            if (pagePolicyRevision != searchWorkspace.Snapshot.Policy?.Revision)
+            {
+                pageOffset = 0;
+                pageRevision = null;
+                _picker.RefreshResults();
+                return;
+            }
+            if (next && page.HasMore) pageOffset = checked(page.Offset + page.Hits.Count);
+            else if (!next && page.Offset > 0) pageOffset = Math.Max(0, page.Offset - 40);
+            else return;
+            _picker.RefreshResults();
+        }
         IReadOnlyList<PickerItem> PresentSearch(SearchPage page)
         {
+            currentPage = page;
+            pageOffset = page.Offset;
+            pageRevision = page.Error is null ? page.Revision : null;
+            _picker?.SetSearchPage(page, () => ChangePage(false), () => ChangePage(true));
             var previousError = searchError;
             searchError = page.Error;
             if (searchError is not null) _shell.StatusMessage = searchError;
@@ -761,18 +925,28 @@ public partial class MainWindow
             return [.. page.Hits.Select(h => new PickerItem(h.Title, h.RelativePath + "  —  " + h.Snippet, h.Line > 0 ? "line " + h.Line : string.Empty, h,
                 TitleRanges: h.TitleHighlights, DetailRanges: h.Highlights.Select(r => r with { Start = r.Start + h.RelativePath.Length + 5 }).ToArray()))];
         }
-        IReadOnlyList<PickerItem> MatchesSmall(string query) => CurrentWorkspace() && !string.IsNullOrWhiteSpace(query)
-            ? PresentSearch(searchWorkspace.Search(query, 40)) : [];
         async Task<IReadOnlyList<PickerItem>> Matches(string query, CancellationToken token)
         {
-            if (!CurrentWorkspace() || string.IsNullOrWhiteSpace(query)) return [];
+            if (!CurrentWorkspace()) return [];
+            ResetPageForQuery(query);
+            if (string.IsNullOrWhiteSpace(query)) return PresentSearch(SearchPage.Empty);
+            var requestedOffset = pageOffset;
+            var expectedRevision = pageRevision;
+            var requestedPolicy = searchWorkspace.Snapshot.Policy?.Revision;
             using var operation = _shell.Activities.Begin("Searching workspace content", searchWorkspace.Root);
             try
             {
                 operation.Report("Searching indexed text and unsaved buffers");
-                var page = await Task.Run(() => searchWorkspace.Search(query, 40, cancellationToken: token), token);
+                var page = await searchWorkspace.SearchConsistentPageAsync(query, 40, requestedOffset, expectedRevision, token);
                 token.ThrowIfCancellationRequested();
                 if (!CurrentWorkspace()) throw new OperationCanceledException(token);
+                if (requestedPolicy != searchWorkspace.Snapshot.Policy?.Revision)
+                {
+                    pageOffset = 0;
+                    pageRevision = null;
+                    throw new InvalidOperationException("Workspace exclusions changed. Search again for current results.");
+                }
+                pagePolicyRevision = requestedPolicy;
                 if (page.Error is { } error) operation.Fail(error);
                 else operation.Complete(outcome: page.Hits.Count == 0 ? "Search complete; no matches" : "Search results ready");
                 return PresentSearch(page);
@@ -780,26 +954,52 @@ public partial class MainWindow
             catch (OperationCanceledException) { operation.Cancel("Search superseded or closed; documents were not changed."); throw; }
             catch (Exception ex) { operation.Fail(ex.Message); throw; }
         }
-        ShowPicker("Search document content in " + _shell.Workspace!.Name + "…", _lastSearch, MatchesSmall,
-            item =>
+        async Task AcceptAsync(PickerItem item)
+        {
+            var picker = _picker;
+            if (!CurrentWorkspace() || picker is null) return;
+            var validation = await ValidateResultActivationAsync(searchWorkspace,
+                () => CurrentWorkspace() && IsOverlayOpen && ReferenceEquals(_picker, picker) && picker.IsCurrentSelection(item));
+            if (!validation.Current) return;
+            if (validation.Problem is { } problem)
             {
-                var query = _picker?.Input.Text ?? string.Empty;
-                HideOverlay();
-                ShowSearchResults(query);
-                if (item.Payload is SearchHit hit)
-                {
-                    _ = OpenDocumentPathAsync(hit.Path, Math.Max(1, hit.Line));
-                }
-            },
+                _shell.SetStatus(problem, StatusSeverity.Warning);
+                picker.SuspendResults(problem);
+                return;
+            }
+            if (searchWorkspace.PolicyBlockReason is { } blocked)
+            {
+                _shell.SetStatus(blocked, StatusSeverity.Warning);
+                picker.SuspendResults(blocked);
+                return;
+            }
+            if (pagePolicyRevision != searchWorkspace.Snapshot.Policy?.Revision)
+            {
+                _shell.SetStatus("Workspace exclusions changed. Search again to choose a current result.", StatusSeverity.Info);
+                pageOffset = 0;
+                pageRevision = null;
+                picker.RefreshResults();
+                return;
+            }
+            var query = picker.Input.Text ?? string.Empty;
+            HideOverlay();
+            ShowSearchResults(query);
+            if (item.Payload is SearchHit hit)
+                _ = OpenDocumentPathAsync(hit.Path, Math.Max(1, hit.Line));
+        }
+        ShowPicker("Search document content in " + _shell.Workspace!.Name + "…", _lastSearch, _ => [],
+            item => _ = AcceptAsync(item),
             "Type to search", query => searchError ?? (!searchWorkspace.IsContentReady
                 ? searchWorkspace.ContentStatus : string.IsNullOrWhiteSpace(query)
                 ? "Type a word or phrase to search this workspace's documents."
                 : "No matching documents. Search checks document text and paths; browse folder and workspace names in the Library tree."),
-                asyncProvider: searchWorkspace.Snapshot.Files.Count > 500 || searchWorkspace.HasUnsavedSearchBuffers ? Matches : null,
+                asyncProvider: Matches,
                 isCurrent: CurrentWorkspace, errorProvider: () => searchError,
                 scopeStatusProvider: () => searchWorkspace.IsContentReady ? null : searchWorkspace.ContentStatus);
+        _pickerSearchWorkspace = searchWorkspace;
+        _pickerSearchContentState = PickerContentState(searchWorkspace);
         _picker!.ShowSearchSyntax();
-        _picker.AddAction("Save search", () => { if (CurrentWorkspace()) SaveWorkspaceSearch(_picker?.Input.Text ?? ""); });
+        _picker.AddAction("Save search", async () => { if (CurrentWorkspace()) await SaveWorkspaceSearchAsync(_picker?.Input.Text ?? ""); });
         _picker.AddAction("Replace in workspace", () => { if (CurrentWorkspace()) { HideOverlay(); _ = RunCommandAsync(CommandIds.ReplaceInWorkspace); } });
         _picker.SetRecoveryAction("Rebuild this workspace's search index", async () =>
         {
@@ -808,13 +1008,25 @@ public partial class MainWindow
             try
             {
                 var progress = new Progress<Tern.Search.IndexProgress>(p => operation.Report("Indexing workspace", p.Processed, p.Total));
-                await Task.Run(() => searchWorkspace.RebuildSearchAsync(progress));
+                var summary = await Task.Run(() => searchWorkspace.RebuildSearchAsync(progress));
                 if (!CurrentWorkspace() || _windowClosed) { operation.Cancel(); return; }
+                if (summary.Failed > 0)
+                {
+                    var message = summary.WasPublished
+                        ? $"Search was rebuilt, but {summary.Failed} document(s) could not be indexed. Rescan to retry."
+                        : $"Search was not rebuilt; the previous index was kept because {summary.Failed} document(s) could not be read. Rescan to retry.";
+                    _shell.SetStatus(message, StatusSeverity.Warning);
+                    _picker.RefreshScopeStatus();
+                    _picker.RefreshResults();
+                    operation.Complete(message, warning: true, outcome: summary.WasPublished ? "Search index rebuilt with incomplete coverage" : "Previous search index kept");
+                    return;
+                }
                 searchError = null;
                 _shell.StatusMessage = "This workspace's search index was rebuilt. Documents and other indexes were kept.";
                 _picker.RefreshResults();
                 operation.Complete(outcome: "Workspace search index rebuilt");
             }
+            catch (OperationCanceledException) when (!CurrentWorkspace() || _windowClosed) { operation.Cancel(); }
             catch (OperationCanceledException) { operation.Cancel(); throw; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
             { operation.Fail(ex.Message); if (CurrentWorkspace()) { searchError = "Rebuild failed: " + Tern.App.Shell.UserProblem.Plain(ex); _picker.RefreshResults(); } }
@@ -833,6 +1045,7 @@ public partial class MainWindow
     private Tern.App.Documents.DocumentTab? _requestedFindTab;
     private long _requestedFindRevision;
     private readonly FindMatchRenderer _findHighlight = new();
+    private IDisposable[]? _findSelectionBindings;
     private CancellationTokenSource? _findCancellation;
     private bool _updatingFindResults;
     private int _findNavigationGeneration;
@@ -957,13 +1170,13 @@ public partial class MainWindow
         if (changed && FindBar.IsVisible) InvalidateFind();
     }
 
-    private void OnFindOptionClick(object? sender, RoutedEventArgs e)
+    private async void OnFindOptionClick(object? sender, RoutedEventArgs e)
     {
         _shell.Settings.FindMatchCase = CaseToggle.IsChecked == true;
         _shell.Settings.FindWholeWord = WordToggle.IsChecked == true;
         _shell.Settings.FindUseRegex = RegexToggle.IsChecked == true;
-        _shell.SaveSettings();
         _ = RunFindAsync(true);
+        await _shell.SaveSettingsAsync();
     }
 
     private async Task RunFindAsync(bool select)
@@ -1085,8 +1298,40 @@ public partial class MainWindow
         ReplaceCurrentButton.IsEnabled = match is not null && HasCurrentFind && !_replaceAllRunning && _found.Error is null && _shown?.IsReadOnly == false;
         ReplaceAllButton.IsEnabled = ReplaceCurrentButton.IsEnabled && !_found.Truncated && _found.Error is null;
         UpdateReplaceAllHint();
+        UpdateFindSelectionColors();
         Editor.TextArea.TextView.InvalidateLayer(AvaloniaEdit.Rendering.KnownLayer.Selection);
         RefreshPreviewFindHighlight();
+    }
+
+    private void UpdateFindSelectionColors()
+    {
+        var selectedMatch = FindBar.IsVisible && HasCurrentFind
+            && _findHighlight.Match is { Length: > 0 } match
+            && Editor.SelectionStart == match.Start && Editor.SelectionLength == match.Length;
+        if (!selectedMatch)
+        {
+            ClearFindSelectionColors();
+            return;
+        }
+        if (_findSelectionBindings is not null) return;
+        var area = Editor.TextArea;
+        _findSelectionBindings =
+        [
+            area.Bind(AvaloniaEdit.Editing.TextArea.SelectionBrushProperty,
+                area.GetResourceObservable(PreviewKeys.FindMatch), BindingPriority.Animation),
+            area.Bind(AvaloniaEdit.Editing.TextArea.SelectionForegroundProperty,
+                area.GetResourceObservable(PreviewKeys.FindMatchForeground), BindingPriority.Animation),
+            area.Bind(AvaloniaEdit.Editing.TextArea.SelectionBorderProperty,
+                area.GetResourceObservable(PreviewKeys.FindMatchOutline, value => value is IBrush brush ? new Pen(brush, 2) : null),
+                BindingPriority.Animation),
+        ];
+    }
+
+    private void ClearFindSelectionColors()
+    {
+        if (_findSelectionBindings is not { } bindings) return;
+        _findSelectionBindings = null;
+        foreach (var binding in bindings) binding.Dispose();
     }
 
     private void RefreshPreviewFindHighlight()
@@ -1266,17 +1511,31 @@ public partial class MainWindow
 
         await new ExportWindow(_shown.DisplayName, _shown.FilePath ?? _shown.ResourceDocumentPath, Editor.Document.Text, _shown.Profile, WorkspaceRootFor(_shown), format,
     _shell.Tabs.Select(t => t.FilePath).OfType<string>().ToArray(), ExportImageLoader(_shown), _shown.LinkedImageFiles,
-    _shell.Activities, Tern.Desktop.Services.MotionPolicy.IsReduced, _shell.Settings.ExportPreferences, _shell.SaveSettings).ShowDialog(this);
+    _shell.Activities, Tern.Desktop.Services.MotionPolicy.IsReduced, _shell.Settings.ExportPreferences,
+    savePreferencesAsync: () => _shell.SaveSettingsAsync(transactional: true)).ShowDialog(this);
     }
+
+    private bool _settingsDialogOpen;
+    private bool _shortcutsDialogOpen;
 
     private async Task ShowSettingsAsync(string? initialCategory = null)
     {
+        // A second Settings window would edit the same settings and commit over the first.
+        if (_settingsDialogOpen) return;
+        _settingsDialogOpen = true;
+        try { await ShowSettingsCoreAsync(initialCategory); }
+        finally { _settingsDialogOpen = false; }
+    }
+
+    private async Task ShowSettingsCoreAsync(string? initialCategory)
+    {
         await new SettingsWindow(_shell.Settings, _shell.Registry, RunCommandAsync, AskGuideAIAsync,
+            manageTemplates: owner => new ReportTemplatesWindow(_shell, Tern.App.Knowledge.ReportTemplateKind.Email).ShowDialog(owner),
             configureAI: ShowAIConnectionsAsync, aiProfiles: () => _aiWorkspace.Profiles, initialCategory: initialCategory,
-            answerAI: AnswerGuideQuestionAsync, workspaceConnections: () => _aiWorkspace.Connections,
-            commit: () =>
+            answerAI: AnswerGuideQuestionAsync, workspaceConnections: () => _aiWorkspace.Connections, renameConnection: (id, name) => _aiWorkspace.Rename(id, name),
+            commitTransactionAsync: async (apply, rollback) =>
             {
-                if (!_shell.SaveSettings()) throw new IOException("Settings could not be persisted. Earlier settings remain active.");
+                if (!await _shell.CommitSettingsAsync(apply, rollback)) throw new IOException("Settings could not be persisted. Earlier settings remain active.");
                 ApplyTheme(); ApplySettings(); RefreshCommandHints(); RebuildPreview();
             }).ShowDialog(this);
         ReloadAIConnections();
@@ -1287,15 +1546,19 @@ public partial class MainWindow
 
     private async Task ShowShortcutsAsync()
     {
+        if (_shortcutsDialogOpen) return;
+        _shortcutsDialogOpen = true;
+        try { await ShowShortcutsCoreAsync(); }
+        finally { _shortcutsDialogOpen = false; }
+    }
+
+    private async Task ShowShortcutsCoreAsync()
+    {
         await new ShortcutsWindow(_shell.Registry, RunCommandAsync, AskGuideAIAsync, AnswerGuideQuestionAsync,
-            commit: () =>
+            commitTransactionAsync: async (apply, rollback) =>
             {
-                var previous = _shell.Settings.KeyBindings;
-                if (!_shell.SaveSettings())
-                {
-                    _shell.Settings.KeyBindings = previous;
+                if (!await _shell.CommitSettingsAsync(apply, rollback))
                     throw new IOException("Shortcut settings could not be persisted. Earlier assignments remain active.");
-                }
                 SearchHint.Text = Gesture.Describe(_shell.Registry.GetGesture(CommandIds.QuickOpen));
                 RefreshCommandHints();
             }).ShowDialog(this);

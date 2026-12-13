@@ -31,13 +31,14 @@ public sealed class LibraryDeleteKeyTests
         f.Window.LibraryDeletionFactory = () => recycle;
         await f.Window.ShowNavAsync("Recent"); Pump(f);
         var list = f.Window.FindControl<ListBox>("SideList")!;
-        var row = Assert.Single(list.Items.OfType<SideRow>(), item => item.Path == b);
+        var row = await f.WaitForReferenceAsync(b);
+        Assert.Single(list.Items.OfType<SideRow>(), item => item.Path == b);
         var container = Assert.IsType<ListBoxItem>(list.ContainerFromItem(row));
         var host = Assert.Single(container.GetVisualDescendants().OfType<Control>(), control => control.ContextMenu is not null);
         host.ContextMenu!.Open(host); Pump(f);
-        var item = Assert.Single(host.ContextMenu.Items.OfType<MenuItem>(), item => item.Header?.ToString()?.StartsWith("Move File to Recycle Bin") == true);
-        Assert.Same(row, item.DataContext);
-        item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Assert.DoesNotContain(host.ContextMenu.Items.OfType<MenuItem>(), item => item.Header?.ToString()?.Contains("Recycle") == true);
+        host.ContextMenu.Close();
+        container.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Delete });
         await Until(f, () => f.Window.OwnedWindows.OfType<PromptWindow>().Any());
         var prompt = Assert.Single(f.Window.OwnedWindows.OfType<PromptWindow>());
         var confirm = Assert.Single(prompt.GetVisualDescendants().OfType<Button>(), button => button.Classes.Contains("danger"));
@@ -48,7 +49,7 @@ public sealed class LibraryDeleteKeyTests
             var output = Path.Combine(Screenshots.Folder, "reported-recycle");
             Directory.CreateDirectory(output);
             using var stream = File.Create(Path.Combine(output, "owned-file-confirmation.png"));
-            frame.Save(stream);
+            frame.Save(stream, new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
         }
         Click(prompt, confirm);
         await Until(f, () => recycle.Calls == 1 && !File.Exists(b));
@@ -70,9 +71,11 @@ public sealed class LibraryDeleteKeyTests
         f.Window.LibraryDeletionFactory = () => recycle;
         await f.Window.ShowNavAsync("Recent"); Pump(f);
         var list = f.Window.FindControl<ListBox>("SideList")!;
+        await f.WaitForReferenceAsync(b);
         var rowA = Assert.Single(list.Items.OfType<SideRow>(), item => item.Path == a);
         var rowB = Assert.Single(list.Items.OfType<SideRow>(), item => item.Path == b);
         list.SelectedItem = rowA; Pump(f);
+        await f.WaitForReferenceAsync(b);
         rowB = Assert.Single(list.Items.OfType<SideRow>(), item => item.Path == b);
         var container = Assert.IsType<ListBoxItem>(list.ContainerFromItem(rowB));
         container.Focus();
@@ -141,7 +144,8 @@ public sealed class LibraryDeleteKeyTests
         var recycle = new FakeRecycle(Path.Combine(f.AppData, "test-recycle"));
         f.Window.LibraryDeletionFactory = () => recycle;
         await f.Window.ShowNavAsync("Recent"); Pump(f);
-        var row = Assert.Single(f.Window.SideList.Items.OfType<SideRow>(), item => item.Path == path);
+        var row = await f.WaitForReferenceAsync(path);
+        Assert.Single(f.Window.SideList.Items.OfType<SideRow>(), item => item.Path == path);
         var container = Assert.IsType<ListBoxItem>(f.Window.SideList.ContainerFromItem(row));
         container.Focus();
         container.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Delete });
@@ -249,6 +253,7 @@ public sealed class LibraryDeleteKeyTests
         var factoryCalls = 0;
         f.Window.LibraryDeletionFactory = () => { factoryCalls++; return recycle; };
         await f.Window.ShowNavAsync("Recent"); Pump(f);
+        await f.WaitForReferenceAsync(path);
         ListBoxItem Row()
         {
             var row = Assert.Single(f.Window.SideList.Items.OfType<SideRow>(), item => item.Path == path);
@@ -296,9 +301,11 @@ public sealed class LibraryDeleteKeyTests
         f.Window.LibraryDeletionFactory = () => recycle;
         await f.Window.ShowNavAsync("Recent"); Pump(f);
         var list = f.Window.FindControl<ListBox>("SideList")!;
-        var row = Assert.Single(list.Items.OfType<SideRow>(), item => !item.IsOnline && item.Path == path);
-        var container = Assert.IsType<ListBoxItem>(list.ContainerFromItem(row));
+        var row = await f.WaitForReferenceAsync(path);
+        Assert.Single(list.Items.OfType<SideRow>(), item => !item.IsOnline && item.Path == path);
         list.SelectedItem = row; Pump(f);
+        row = await f.WaitForReferenceAsync(path);
+        var container = Assert.IsType<ListBoxItem>(list.ContainerFromItem(row));
         container.Focus();
         container.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Delete });
         await Until(f, () => f.Dialogs.DeletePrompts == 1 && (!confirm || f.Shell.Tabs.Count == 0));

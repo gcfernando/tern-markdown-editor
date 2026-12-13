@@ -35,7 +35,7 @@ public sealed class PythonDispatchDiagramTests
             try
             {
                 var diagram = Assert.Single(Harness.All<DiagramControl>(view));
-                Assert.DoesNotContain("Times", diagram.TypefaceFamilyName, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("Times", DiagramControl.TypefaceFamilyName, StringComparison.OrdinalIgnoreCase);
                 Assert.Equal(5, diagram.ElementCount);
                 Assert.Empty(Harness.All<CodeBlockView>(view));
                 Assert.InRange(diagram.Bounds.Height, 300, 1150);
@@ -45,7 +45,7 @@ public sealed class PythonDispatchDiagramTests
                 if (Environment.GetEnvironmentVariable("TERN_PARITY_FLOW_SCREENSHOTS") is { } output)
                 {
                     Directory.CreateDirectory(output);
-                    File.WriteAllText(Path.Combine(output, "resolved-font.txt"), diagram.TypefaceFamilyName);
+                    File.WriteAllText(Path.Combine(output, "resolved-font.txt"), DiagramControl.TypefaceFamilyName);
                     using var file = File.Create(Path.Combine(output, $"python-dispatch-{(paper ? "paper" : "midnight")}-{width}.png"));
                     frame.Save(file, new PngBitmapEncoderOptions());
                 }

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Tern.Markdown;
 
 namespace Tern.Workspaces;
@@ -77,15 +78,11 @@ public sealed class LinkGraph
 {
     private const int MaxContextLength = 240;
 
-    private readonly Lock _gate = new();
-    private long _revision;
+    private readonly Lock _writers = new();
     private readonly LinkGraphOptions _options;
     private readonly Func<string, bool> _pathExists;
     private readonly HashSet<string> _documentExtensions;
-    private readonly Dictionary<string, Entry> _docs = new(WorkspacePaths.Comparer);
-    private readonly Dictionary<string, List<string>> _byStem = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, List<string>> _byTitle = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, List<ResolvedLink>> _incoming = new(WorkspacePaths.Comparer);
+    private GraphState _state = new();
 
     public LinkGraph(string root, LinkGraphOptions? options = null)
     {
@@ -96,22 +93,34 @@ public sealed class LinkGraph
     }
 
     public string Root { get; }
-    public long Revision { get { lock (_gate) return _revision; } }
+    private GraphState Current => Volatile.Read(ref _state);
+    public long Revision => Current.Revision;
+    public int DocumentCount => Current.Documents.Count;
 
-    public int DocumentCount
+    /// <summary>Discards cached graph facts without changing any source files.</summary>
+    public void Clear()
     {
-        get
+        lock (_writers)
         {
-            lock (_gate)
-            {
-                return _docs.Count;
-            }
+            var current = Current;
+            if (current.Documents.Count > 0) Publish(new GraphState { Revision = current.Revision });
         }
     }
 
     /// <summary>Reads and analyses the given documents in parallel and resolves every link once at the end.</summary>
-    public async Task LoadAsync(IEnumerable<string> paths, IDocumentTextProvider provider, IProgress<int>? progress = null, CancellationToken cancellationToken = default)
+    public Task LoadAsync(IEnumerable<string> paths, IDocumentTextProvider provider, IProgress<int>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        LoadCoreAsync(paths, provider, progress, replaceExisting: true, null, cancellationToken);
+
+    /// <summary>Merges readable documents while retaining unvisited entries, except those explicitly rejected by the caller.</summary>
+    public Task MergeAsync(IEnumerable<string> paths, IDocumentTextProvider provider, IProgress<int>? progress = null,
+        CancellationToken cancellationToken = default, Func<string, bool>? removeExisting = null) =>
+        LoadCoreAsync(paths, provider, progress, replaceExisting: false, removeExisting, cancellationToken);
+
+    private async Task LoadCoreAsync(IEnumerable<string> paths, IDocumentTextProvider provider, IProgress<int>? progress,
+        bool replaceExisting, Func<string, bool>? removeExisting, CancellationToken cancellationToken)
     {
+        var initial = Current;
         var entries = new System.Collections.Concurrent.ConcurrentBag<Entry>();
         var done = 0;
         var containment = new PhysicalContainment(Root);
@@ -119,74 +128,105 @@ public sealed class LinkGraph
         await Parallel.ForEachAsync(paths, options, async (path, ct) =>
         {
             if (!containment.Contains(path)) return;
+            var sourceBytes = provider is OverlayTextProvider overlays && overlays.BufferedTextBytes(path) is { } overlayBytes
+                ? overlayBytes
+                : GetSourceLength(path);
+            using var reservation = await WorkspaceAnalysisBudget.AcquireAsync(
+                WorkspaceAnalysisBudget.EstimatedBytes(sourceBytes), ct).ConfigureAwait(false);
             var text = await provider.ReadTextAsync(path, ct).ConfigureAwait(false);
             if (text is not null)
             {
-                entries.Add(BuildEntry(WorkspacePaths.Normalize(path), text));
+                ct.ThrowIfCancellationRequested();
+                var entry = BuildEntry(WorkspacePaths.Normalize(path), text, ct);
+                ct.ThrowIfCancellationRequested();
+                entries.Add(entry);
             }
 
             progress?.Report(Interlocked.Increment(ref done));
         }).ConfigureAwait(false);
 
-        lock (_gate)
+        lock (_writers)
         {
-            _docs.Clear();
+            cancellationToken.ThrowIfCancellationRequested();
+            var current = Current;
+            var replacements = new Dictionary<string, Entry?>(WorkspacePaths.Comparer);
+            var scanned = new HashSet<string>(WorkspacePaths.Comparer);
             foreach (var entry in entries)
             {
-                _docs[entry.Path] = entry;
+                scanned.Add(entry.Path);
+                if (SameContent(initial, current, entry.Path)) replacements[entry.Path] = entry;
             }
-
-            RebuildAll();
-            _revision++;
+            if (replaceExisting || removeExisting is not null)
+                foreach (var old in initial.Documents.Values)
+                    if (!scanned.Contains(old.Path) && (replaceExisting || removeExisting?.Invoke(old.Path) == true)
+                        && SameContent(initial, current, old.Path))
+                        replacements[old.Path] = null;
+            var candidate = ApplyChanges(current, replacements, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            Publish(candidate);
         }
     }
 
-    /// <summary>Adds or replaces a document from its current text (saved or not).</summary>
-    public void Update(string path, string text, Func<bool>? isCurrent = null)
+    private static bool SameContent(GraphState initial, GraphState current, string path)
     {
-        var entry = BuildEntry(WorkspacePaths.Normalize(path), text);
-        lock (_gate)
-        {
-            if (isCurrent?.Invoke() == false) return;
-            var structuralChange = !_docs.TryGetValue(entry.Path, out var previous) || previous.Signature != entry.Signature;
-            if (previous is not null)
-            {
-                _docs.Remove(previous.Path);
-            }
+        var hadInitial = initial.Documents.TryGetValue(path, out var before);
+        var hasCurrent = current.Documents.TryGetValue(path, out var after);
+        return hadInitial == hasCurrent && (!hadInitial || ReferenceEquals(before!.Identity, after!.Identity));
+    }
 
-            _docs[entry.Path] = entry;
-            if (structuralChange)
-            {
-                RebuildAll();
-            }
-            else
-            {
-                RemoveIncoming(entry.Path);
-                ResolveEntry(entry);
-            }
-            _revision++;
+    private static long GetSourceLength(string path)
+    {
+        try { return new FileInfo(path).Length; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        { return 1; }
+    }
+
+    /// <summary>Adds or replaces a document from its current text (saved or not).</summary>
+    public void Update(string path, string text, Func<bool>? isCurrent = null, CancellationToken cancellationToken = default) =>
+        UpdateCore(path, text, null, isCurrent, cancellationToken);
+
+    internal void UpdateAnalyzed(string path, string text, MarkdownAnalysis analysis, Func<bool>? isCurrent = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (analysis.Profile != _options.Profile || analysis.CharacterCount != text.Length)
+            throw new ArgumentException("The analysis must match the complete text and graph profile.", nameof(analysis));
+        UpdateCore(path, text, analysis, isCurrent, cancellationToken);
+    }
+
+    private void UpdateCore(string path, string text, MarkdownAnalysis? analysis, Func<bool>? isCurrent,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var entry = BuildEntry(WorkspacePaths.Normalize(path), text, cancellationToken, analysis);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_writers)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (isCurrent?.Invoke() == false) return;
+            var candidate = ApplyChanges(Current, new Dictionary<string, Entry?>(WorkspacePaths.Comparer) { [entry.Path] = entry }, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (isCurrent?.Invoke() == false) return;
+            Publish(candidate);
         }
     }
 
     /// <summary>Forgets a document, or every document beneath a folder path.</summary>
-    public void Remove(string path)
+    public void Remove(string path) => Remove(path, null);
+
+    /// <summary>Forgets a document only if the caller's pending update is still current.</summary>
+    public void Remove(string path, Func<bool>? isCurrent)
     {
         var normalized = WorkspacePaths.Normalize(path);
-        lock (_gate)
+        lock (_writers)
         {
-            var doomed = _docs.Keys.Where(k => WorkspacePaths.IsSameOrUnder(normalized, k)).ToList();
-            if (doomed.Count == 0)
-            {
-                return;
-            }
-
-            foreach (var key in doomed)
-            {
-                _docs.Remove(key);
-            }
-
-            RebuildAll();
-            _revision++;
+            if (isCurrent?.Invoke() == false) return;
+            var current = Current;
+            var replacements = DocumentsAtOrUnder(current, normalized)
+                .ToDictionary(entry => entry.Path, _ => (Entry?)null, WorkspacePaths.Comparer);
+            if (replacements.Count == 0) return;
+            var candidate = ApplyChanges(current, replacements, CancellationToken.None);
+            if (isCurrent?.Invoke() == false) return;
+            Publish(candidate);
         }
     }
 
@@ -198,76 +238,102 @@ public sealed class LinkGraph
     {
         var from = WorkspacePaths.Normalize(oldPath);
         var to = WorkspacePaths.Normalize(newPath);
-        lock (_gate)
+        lock (_writers)
         {
-            var moving = _docs.Values.Where(e => WorkspacePaths.IsSameOrUnder(from, e.Path)).ToList();
+            var current = Current;
+            var moving = DocumentsAtOrUnder(current, from);
+            if (moving.Count == 0) return;
+            var replacements = new Dictionary<string, Entry?>(WorkspacePaths.Comparer);
             foreach (var entry in moving)
             {
-                _docs.Remove(entry.Path);
+                replacements[entry.Path] = null;
             }
-
             foreach (var entry in moving)
             {
                 var remainder = entry.Path.Length > from.Length ? entry.Path[from.Length..] : string.Empty;
-                var moved = entry with { Path = to + remainder, Stem = Path.GetFileNameWithoutExtension(to + remainder) };
-                _docs[moved.Path] = moved;
+                var path = to + remainder;
+                var stem = Path.GetFileNameWithoutExtension(path);
+                var title = entry.TitleFromStem ? stem : entry.Title;
+                var dependencies = DependenciesFor(path, entry.Links);
+                var moved = entry with
+                {
+                    Path = path, Stem = stem, Title = title, Identity = new object(),
+                    Signature = SignatureFor(title, entry.Aliases, entry.Headings, entry.ExplicitAnchors),
+                    PathDependencies = dependencies.Paths, WikiDependencies = dependencies.Wiki,
+                    DirectoryDependencies = DirectoriesFor(path, dependencies.Paths),
+                    Resolved = []
+                };
+                replacements[moved.Path] = moved;
             }
-
-            RebuildAll();
-            _revision++;
+            Publish(ApplyChanges(current, replacements, CancellationToken.None));
         }
     }
 
-    public bool Contains(string path)
+    private static List<Entry> DocumentsAtOrUnder(GraphState state, string path)
     {
-        lock (_gate)
-        {
-            return _docs.ContainsKey(WorkspacePaths.Normalize(path));
-        }
+        var result = new List<Entry>();
+        if (state.Documents.TryGetValue(path, out var direct)) result.Add(direct);
+        if (state.DirectorySources.TryGetValue(path, out var sources))
+            foreach (var source in sources)
+                if (state.Documents.TryGetValue(source, out var entry) && WorkspacePaths.IsUnder(path, entry.Path))
+                    result.Add(entry);
+        return result;
     }
 
-    public IReadOnlyList<string> Documents
+    public bool Contains(string path) => Current.Documents.ContainsKey(WorkspacePaths.Normalize(path));
+
+    /// <summary>Whether a local path is referenced by a document, including currently missing targets.</summary>
+    public bool HasTargetDependencies(string path) => Current.PathSources.ContainsKey(WorkspacePaths.Normalize(path));
+
+    /// <summary>Whether a path contains known documents or referenced local targets.</summary>
+    public bool HasKnownDescendants(string path)
     {
-        get
+        var normalized = WorkspacePaths.Normalize(path);
+        return Current.DirectorySources.ContainsKey(normalized);
+    }
+
+    /// <summary>Rechecks sources that reference a changed non-document target or a changed directory.</summary>
+    public void RefreshTarget(string path, bool includeDescendants = false, CancellationToken cancellationToken = default)
+    {
+        var normalized = WorkspacePaths.Normalize(path);
+        lock (_writers)
         {
-            lock (_gate)
+            cancellationToken.ThrowIfCancellationRequested();
+            var state = Current;
+            var affected = new HashSet<string>(WorkspacePaths.Comparer);
+            if (state.PathSources.TryGetValue(normalized, out var direct)) affected.UnionWith(direct);
+            if (includeDescendants && state.DirectorySources.TryGetValue(normalized, out var descendants))
+                affected.UnionWith(descendants);
+            if (affected.Count == 0) return;
+            foreach (var source in affected)
             {
-                return [.. _docs.Values.Select(e => e.Path).Order(WorkspacePaths.Comparer)];
+                cancellationToken.ThrowIfCancellationRequested();
+                if (state.Documents.TryGetValue(source, out var entry)) state = ResolveEntry(state, entry, cancellationToken);
             }
+            cancellationToken.ThrowIfCancellationRequested();
+            Publish(state);
         }
     }
+
+    public IReadOnlyList<string> Documents => [.. Current.Documents.Values.Select(e => e.Path).Order(WorkspacePaths.Comparer)];
 
     public GraphDocument? GetDocument(string path)
     {
-        lock (_gate)
-        {
-            return _docs.TryGetValue(WorkspacePaths.Normalize(path), out var e) ? new GraphDocument(e.Path, e.Title, e.Headings, e.Aliases) { Tags = e.Tags } : null;
-        }
+        return Current.Documents.TryGetValue(WorkspacePaths.Normalize(path), out var e)
+            ? new GraphDocument(e.Path, e.Title, e.Headings, e.Aliases) { Tags = e.Tags } : null;
     }
 
-    public IReadOnlyList<GraphHeading> GetHeadings()
-    {
-        lock (_gate)
-        {
-            return [.. _docs.Values.OrderBy(e => e.Path, WorkspacePaths.Comparer).SelectMany(e => e.Headings.Select(h => new GraphHeading(e.Path, h)))];
-        }
-    }
+    public IReadOnlyList<GraphHeading> GetHeadings() =>
+        [.. Current.Documents.Values.OrderBy(e => e.Path, WorkspacePaths.Comparer).SelectMany(e => e.Headings.Select(h => new GraphHeading(e.Path, h)))];
 
-    public IReadOnlyList<ResolvedLink> GetOutgoing(string path)
-    {
-        lock (_gate)
-        {
-            return _docs.TryGetValue(WorkspacePaths.Normalize(path), out var e) ? [.. e.Resolved] : [];
-        }
-    }
+    public IReadOnlyList<ResolvedLink> GetOutgoing(string path) =>
+        Current.Documents.TryGetValue(WorkspacePaths.Normalize(path), out var e) ? e.Resolved : [];
 
     /// <summary>Every link, from any document, that points at <paramref name="targetPath"/> (a document or any other file).</summary>
     public IReadOnlyList<ResolvedLink> GetLinksTo(string targetPath)
     {
-        lock (_gate)
-        {
-            return _incoming.TryGetValue(WorkspacePaths.Normalize(targetPath), out var list) ? [.. list] : [];
-        }
+        return Current.Incoming.TryGetValue(WorkspacePaths.Normalize(targetPath), out var sources)
+            ? [.. sources.Values.SelectMany(links => links)] : [];
     }
 
     /// <summary>Links from other documents to <paramref name="path"/>, with the line each appears on, ordered by source then line.</summary>
@@ -284,13 +350,11 @@ public sealed class LinkGraph
     /// <summary>All links that do not resolve, across the workspace or limited to one document.</summary>
     public IReadOnlyList<ResolvedLink> GetBrokenLinks(string? path = null)
     {
-        lock (_gate)
-        {
-            IEnumerable<Entry> source = path is null
-                ? _docs.Values.OrderBy(e => e.Path, WorkspacePaths.Comparer)
-                : _docs.TryGetValue(WorkspacePaths.Normalize(path), out var e) ? [e] : [];
-            return [.. source.SelectMany(x => x.Resolved).Where(l => l.IsBroken)];
-        }
+        var state = Current;
+        IEnumerable<Entry> source = path is null
+            ? state.Documents.Values.OrderBy(e => e.Path, WorkspacePaths.Comparer)
+            : state.Documents.TryGetValue(WorkspacePaths.Normalize(path), out var e) ? [e] : [];
+        return [.. source.SelectMany(x => x.Resolved).Where(l => l.IsBroken)];
     }
 
     /// <summary>
@@ -299,48 +363,54 @@ public sealed class LinkGraph
     /// </summary>
     public IReadOnlyList<string> GetOrphans(bool allowOutgoing = false)
     {
-        lock (_gate)
+        var state = Current;
+        var result = new List<string>();
+        foreach (var entry in state.Documents.Values.OrderBy(e => e.Path, WorkspacePaths.Comparer))
         {
-            var result = new List<string>();
-            foreach (var entry in _docs.Values.OrderBy(e => e.Path, WorkspacePaths.Comparer))
-            {
-                var hasIncoming = _incoming.TryGetValue(entry.Path, out var list)
-                    && list.Any(l => !WorkspacePaths.PathsEqual(l.SourcePath, entry.Path));
-                var hasOutgoing = entry.Resolved.Any(l =>
-                    l.TargetPath is not null && !WorkspacePaths.PathsEqual(l.TargetPath, entry.Path) && _docs.ContainsKey(l.TargetPath));
-                if (!hasIncoming && (allowOutgoing || !hasOutgoing))
-                {
-                    result.Add(entry.Path);
-                }
-            }
-
-            return result;
+            var hasIncoming = state.Incoming.TryGetValue(entry.Path, out var sources)
+                && sources.Keys.Any(source => !WorkspacePaths.PathsEqual(source, entry.Path));
+            var hasOutgoing = entry.Resolved.Any(l =>
+                l.TargetPath is not null && !WorkspacePaths.PathsEqual(l.TargetPath, entry.Path) && state.Documents.ContainsKey(l.TargetPath));
+            if (!hasIncoming && (allowOutgoing || !hasOutgoing)) result.Add(entry.Path);
         }
+        return result;
     }
 
     /// <summary>Resolves a link that was parsed from <paramref name="sourcePath"/>'s current text against the graph.</summary>
     public ResolvedLink Resolve(string sourcePath, LinkInfo link)
     {
-        lock (_gate)
-        {
-            return ResolveLink(WorkspacePaths.Normalize(sourcePath), link, string.Empty);
-        }
+        return ResolveLink(Current, WorkspacePaths.Normalize(sourcePath), link, string.Empty);
     }
 
-    private Entry BuildEntry(string path, string text)
+    private Entry BuildEntry(string path, string text, CancellationToken cancellationToken, MarkdownAnalysis? analysis = null)
     {
-        var analysis = MarkdownAnalyzer.Analyze(text, _options.Profile);
+        analysis ??= MarkdownAnalyzer.Analyze(text, _options.Profile, cancellationToken);
         var front = FrontMatterReader.Read(analysis.FrontMatter?.Yaml);
         var stem = Path.GetFileNameWithoutExtension(path);
-        var title = !string.IsNullOrWhiteSpace(front.Title)
-            ? front.Title!
-            : analysis.Headings.Count > 0 && analysis.Headings[0].Text.Length > 0 ? analysis.Headings[0].Text : stem;
+        var titleFromStem = string.IsNullOrWhiteSpace(front.Title)
+            && (analysis.Headings.Count == 0 || analysis.Headings[0].Text.Length == 0);
+        var title = !string.IsNullOrWhiteSpace(front.Title) ? front.Title!
+            : titleFromStem ? stem : analysis.Headings[0].Text;
 
-        var links = analysis.Links.Select(l => (Link: l, Context: ContextFor(text, analysis.Lines, l))).ToList();
-        var explicitAnchors = analysis.ExplicitAnchors.Keys.ToHashSet(StringComparer.Ordinal);
-        var signature = string.Join('\u0001', [title, .. front.Aliases, .. analysis.Headings.Select(h => h.Anchor + "\u0002" + h.Text), .. explicitAnchors.Order(StringComparer.Ordinal)]);
-        return new Entry(path, stem, title, front.Aliases, front.Tags, analysis.Headings, explicitAnchors, links, [], signature);
+        var links = ImmutableArray.CreateBuilder<(LinkInfo Link, string Context)>(analysis.Links.Count);
+        foreach (var link in analysis.Links)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            links.Add((link, ContextFor(text, analysis.Lines, link)));
+        }
+        var aliases = front.Aliases.ToImmutableArray();
+        var tags = front.Tags.ToImmutableArray();
+        var headings = analysis.Headings.ToImmutableArray();
+        var explicitAnchors = analysis.ExplicitAnchors.Keys.ToImmutableHashSet(StringComparer.Ordinal);
+        var linkArray = links.MoveToImmutable();
+        var dependencies = DependenciesFor(path, linkArray);
+        return new Entry(path, stem, title, titleFromStem, aliases, tags, headings, explicitAnchors,
+            linkArray, [], SignatureFor(title, aliases, headings, explicitAnchors), dependencies.Paths, dependencies.Wiki,
+            DirectoriesFor(path, dependencies.Paths), new object());
     }
+
+    private static string SignatureFor(string title, IEnumerable<string> aliases, IEnumerable<HeadingInfo> headings, IEnumerable<string> anchors) =>
+        string.Join('\u0001', [title, .. aliases, .. headings.Select(h => h.Anchor + "\u0002" + h.Text), .. anchors.Order(StringComparer.Ordinal)]);
 
     private static string ContextFor(string text, LineIndex lines, LinkInfo link)
     {
@@ -350,62 +420,191 @@ public sealed class LinkGraph
         return line.Length > MaxContextLength ? line[..MaxContextLength] + "…" : line;
     }
 
-    // Caller holds the lock.
-    private void RebuildAll()
+    private (ImmutableHashSet<string> Paths, ImmutableHashSet<string> Wiki) DependenciesFor(
+        string sourcePath, ImmutableArray<(LinkInfo Link, string Context)> links)
     {
-        _byStem.Clear();
-        _byTitle.Clear();
-        _incoming.Clear();
-        foreach (var entry in _docs.Values)
+        var paths = ImmutableHashSet.CreateBuilder<string>(WorkspacePaths.Comparer);
+        var wiki = ImmutableHashSet.CreateBuilder<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (link, _) in links)
         {
-            IndexNext(_byStem, entry.Stem, entry.Path);
-            IndexNext(_byTitle, entry.Title, entry.Path);
-            foreach (var alias in entry.Aliases)
+            if (link.Kind == LinkKind.WikiLink)
             {
-                IndexNext(_byTitle, alias, entry.Path);
+                var name = link.Destination.Trim();
+                var hash = name.IndexOf('#', StringComparison.Ordinal);
+                if (hash >= 0) name = name[..hash].Trim();
+                if (name.Length == 0) { paths.Add(sourcePath); continue; }
+                name = name.Replace('\\', '/');
+                var extension = Path.GetExtension(name);
+                if (extension.Length > 0 && _documentExtensions.Contains(extension))
+                    name = name[..^extension.Length];
+                else if (extension.Length > 0 && extension.Length <= 6)
+                {
+                    foreach (var directory in new[] { Path.GetDirectoryName(sourcePath) ?? Root, Root })
+                    {
+                        try
+                        {
+                            var candidate = WorkspacePaths.Normalize(Path.Combine(directory, name));
+                            if (WorkspacePaths.IsSameOrUnder(Root, candidate)) paths.Add(candidate);
+                        }
+                        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { break; }
+                    }
+                    continue;
+                }
+                wiki.Add(name[(name.LastIndexOf('/') + 1)..]);
+                continue;
+            }
+
+            var target = LinkTarget.Parse(link.Destination);
+            if (target.Kind == LinkTargetKind.Anchor) { paths.Add(sourcePath); continue; }
+            if (target.Kind is LinkTargetKind.Empty or LinkTargetKind.External) continue;
+            if (!TryTargetPath(sourcePath, target, out var path) || !WorkspacePaths.IsSameOrUnder(Root, path)) continue;
+            paths.Add(path);
+            if (!Path.HasExtension(path))
+                foreach (var extension in _options.DocumentExtensions) paths.Add(path + extension);
+        }
+        return (paths.ToImmutable(), wiki.ToImmutable());
+    }
+
+    private ImmutableHashSet<string> DirectoriesFor(string sourcePath, ImmutableHashSet<string> targets)
+    {
+        var directories = ImmutableHashSet.CreateBuilder<string>(WorkspacePaths.Comparer);
+        foreach (var path in targets.Append(sourcePath))
+        {
+            for (var directory = Path.GetDirectoryName(path); directory is not null && WorkspacePaths.IsSameOrUnder(Root, directory);
+                 directory = Path.GetDirectoryName(directory))
+            {
+                if (!directories.Add(directory)) break;
+                if (WorkspacePaths.PathsEqual(directory, Root)) break;
+            }
+        }
+        return directories.ToImmutable();
+    }
+
+    private GraphState ApplyChanges(GraphState state, IReadOnlyDictionary<string, Entry?> replacements, CancellationToken cancellationToken)
+    {
+        var affected = new HashSet<string>(WorkspacePaths.Comparer);
+        foreach (var (path, replacement) in replacements)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            affected.Add(path);
+            state.Documents.TryGetValue(path, out var previous);
+            if (previous is null || replacement is null || previous.Signature != replacement.Signature
+                || !string.Equals(previous.Path, replacement.Path, StringComparison.Ordinal))
+            {
+                if (previous is not null) CollectDependents(state, previous, affected);
+                if (replacement is not null) CollectDependents(state, replacement, affected);
             }
         }
 
-        foreach (var entry in _docs.Values)
+        var next = state;
+        foreach (var path in replacements.Keys)
         {
-            ResolveEntry(entry);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (next.Documents.TryGetValue(path, out var old)) next = RemoveEntry(next, old);
         }
-    }
-
-    // During a rebuild each document's keys are added together, so a duplicate can only be the last item.
-    // Thousands of notes sharing a name (README, index) stay linear.
-    private static void IndexNext(Dictionary<string, List<string>> index, string key, string path)
-    {
-        if (!index.TryGetValue(key, out var list)) index[key] = list = [];
-        if (list.Count == 0 || !WorkspacePaths.PathsEqual(list[^1], path)) list.Add(path);
-    }
-
-    private void RemoveIncoming(string sourcePath)
-    {
-        foreach (var list in _incoming.Values)
+        foreach (var entry in replacements.Values.OfType<Entry>())
         {
-            list.RemoveAll(l => WorkspacePaths.PathsEqual(l.SourcePath, sourcePath));
+            cancellationToken.ThrowIfCancellationRequested();
+            next = AddEntry(next, entry);
         }
+        foreach (var path in affected)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (next.Documents.TryGetValue(path, out var entry)) next = ResolveEntry(next, entry, cancellationToken);
+        }
+        return next;
     }
 
-    private void ResolveEntry(Entry entry)
+    private static void CollectDependents(GraphState state, Entry entry, HashSet<string> affected)
     {
-        entry.Resolved.Clear();
+        if (state.PathSources.TryGetValue(entry.Path, out var pathSources)) affected.UnionWith(pathSources);
+        foreach (var name in entry.Aliases.Prepend(entry.Title).Prepend(entry.Stem))
+            if (state.WikiSources.TryGetValue(name, out var wikiSources)) affected.UnionWith(wikiSources);
+    }
+
+    private static GraphState RemoveEntry(GraphState state, Entry entry)
+    {
+        state = RemoveIncoming(state, entry);
+        var byStem = ChangeIndex(state.ByStem, entry.Stem, entry.Path, false);
+        var byTitle = ChangeIndex(state.ByTitle, entry.Title, entry.Path, false);
+        foreach (var alias in entry.Aliases) byTitle = ChangeIndex(byTitle, alias, entry.Path, false);
+        var paths = state.PathSources;
+        foreach (var key in entry.PathDependencies) paths = ChangeIndex(paths, key, entry.Path, false);
+        var wiki = state.WikiSources;
+        foreach (var key in entry.WikiDependencies) wiki = ChangeIndex(wiki, key, entry.Path, false);
+        var directories = state.DirectorySources;
+        foreach (var key in entry.DirectoryDependencies) directories = ChangeIndex(directories, key, entry.Path, false);
+        return state with
+        {
+            Documents = state.Documents.Remove(entry.Path), ByStem = byStem, ByTitle = byTitle,
+            PathSources = paths, WikiSources = wiki, DirectorySources = directories
+        };
+    }
+
+    private static GraphState AddEntry(GraphState state, Entry entry)
+    {
+        var byStem = ChangeIndex(state.ByStem, entry.Stem, entry.Path, true);
+        var byTitle = ChangeIndex(state.ByTitle, entry.Title, entry.Path, true);
+        foreach (var alias in entry.Aliases) byTitle = ChangeIndex(byTitle, alias, entry.Path, true);
+        var paths = state.PathSources;
+        foreach (var key in entry.PathDependencies) paths = ChangeIndex(paths, key, entry.Path, true);
+        var wiki = state.WikiSources;
+        foreach (var key in entry.WikiDependencies) wiki = ChangeIndex(wiki, key, entry.Path, true);
+        var directories = state.DirectorySources;
+        foreach (var key in entry.DirectoryDependencies) directories = ChangeIndex(directories, key, entry.Path, true);
+        return state with
+        {
+            Documents = state.Documents.SetItem(entry.Path, entry), ByStem = byStem, ByTitle = byTitle,
+            PathSources = paths, WikiSources = wiki, DirectorySources = directories
+        };
+    }
+
+    private static ImmutableDictionary<string, ImmutableHashSet<string>> ChangeIndex(
+        ImmutableDictionary<string, ImmutableHashSet<string>> index, string key, string path, bool add)
+    {
+        if (!index.TryGetValue(key, out var paths))
+        {
+            if (!add) return index;
+            paths = ImmutableHashSet.Create<string>(WorkspacePaths.Comparer);
+        }
+        paths = add ? paths.Add(path) : paths.Remove(path);
+        return paths.Count == 0 ? index.Remove(key) : index.SetItem(key, paths);
+    }
+
+    private static GraphState RemoveIncoming(GraphState state, Entry entry)
+    {
+        var incoming = state.Incoming;
+        foreach (var target in entry.Resolved.SelectMany(TargetsOf).Distinct(WorkspacePaths.Comparer))
+        {
+            if (!incoming.TryGetValue(target, out var sources)) continue;
+            sources = sources.Remove(entry.Path);
+            incoming = sources.Count == 0 ? incoming.Remove(target) : incoming.SetItem(target, sources);
+        }
+        return state with { Incoming = incoming };
+    }
+
+    private GraphState ResolveEntry(GraphState state, Entry entry, CancellationToken cancellationToken)
+    {
+        state = RemoveIncoming(state, entry);
+        var links = ImmutableArray.CreateBuilder<ResolvedLink>(entry.Links.Length);
         foreach (var (link, context) in entry.Links)
         {
-            var resolved = ResolveLink(entry.Path, link, context);
-            entry.Resolved.Add(resolved);
-            foreach (var target in TargetsOf(resolved))
-            {
-                if (!_incoming.TryGetValue(target, out var list))
-                {
-                    _incoming[target] = list = [];
-                }
-
-                list.Add(resolved);
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            links.Add(ResolveLink(state, entry.Path, link, context));
         }
+        var resolved = links.MoveToImmutable();
+        var incoming = state.Incoming;
+        foreach (var group in resolved.SelectMany(link => TargetsOf(link).Select(target => (target, link)))
+                     .GroupBy(item => item.target, WorkspacePaths.Comparer))
+        {
+            var sources = incoming.TryGetValue(group.Key, out var existing)
+                ? existing : ImmutableDictionary.Create<string, ImmutableArray<ResolvedLink>>(WorkspacePaths.Comparer);
+            incoming = incoming.SetItem(group.Key, sources.SetItem(entry.Path, group.Select(item => item.link).ToImmutableArray()));
+        }
+        return state with { Documents = state.Documents.SetItem(entry.Path, entry with { Resolved = resolved }), Incoming = incoming };
     }
+
+    private void Publish(GraphState state) => Volatile.Write(ref _state, state with { Revision = state.Revision + 1 });
 
     private static IEnumerable<string> TargetsOf(ResolvedLink link)
     {
@@ -417,14 +616,14 @@ public sealed class LinkGraph
         return link.Status is LinkStatus.Ok or LinkStatus.MissingAnchor && link.TargetPath is not null ? [link.TargetPath] : [];
     }
 
-    private ResolvedLink ResolveLink(string sourcePath, LinkInfo link, string context)
+    private ResolvedLink ResolveLink(GraphState state, string sourcePath, LinkInfo link, string context)
     {
         ResolvedLink Make(LinkStatus status, string? target = null, string? fragment = null, IReadOnlyList<string>? candidates = null, bool byName = true, bool noExt = false) =>
             new(sourcePath, link, status, target, fragment, context, candidates ?? [], byName, noExt);
 
         if (link.Kind == LinkKind.WikiLink)
         {
-            return ResolveWiki(sourcePath, link, Make);
+            return ResolveWiki(state, sourcePath, link, Make);
         }
 
         var target = LinkTarget.Parse(link.Destination);
@@ -435,32 +634,20 @@ public sealed class LinkGraph
             case LinkTargetKind.External:
                 return Make(LinkStatus.External);
             case LinkTargetKind.Anchor:
-                return CheckFragment(sourcePath, target.Fragment, Make);
+                return CheckFragment(state, sourcePath, target.Fragment, Make);
         }
 
-        string path;
-        try
-        {
-            path = target.Kind switch
-            {
-                LinkTargetKind.RootRelative => WorkspacePaths.Normalize(Path.Combine(Root, target.Path.TrimStart('/', '\\'))),
-                LinkTargetKind.Absolute => WorkspacePaths.Normalize(target.Path),
-                _ => WorkspacePaths.Normalize(Path.Combine(Path.GetDirectoryName(sourcePath) ?? Root, target.Path)),
-            };
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
+        if (!TryTargetPath(sourcePath, target, out var path))
             return Make(LinkStatus.MissingFile, null, target.Fragment);
-        }
 
         if (!WorkspacePaths.IsSameOrUnder(Root, path))
         {
             return Make(LinkStatus.OutsideWorkspace, path, target.Fragment);
         }
 
-        if (_docs.TryGetValue(path, out var doc))
+        if (state.Documents.TryGetValue(path, out var doc))
         {
-            return CheckFragment(doc.Path, target.Fragment, Make);
+            return CheckFragment(state, doc.Path, target.Fragment, Make);
         }
 
         if (_pathExists(path))
@@ -472,9 +659,9 @@ public sealed class LinkGraph
         {
             foreach (var extension in _options.DocumentExtensions)
             {
-                if (_docs.TryGetValue(path + extension, out var withExtension))
+                if (state.Documents.TryGetValue(path + extension, out var withExtension))
                 {
-                    var checkedLink = CheckFragment(withExtension.Path, target.Fragment, Make);
+                    var checkedLink = CheckFragment(state, withExtension.Path, target.Fragment, Make);
                     return checkedLink with { ExtensionOmitted = true };
                 }
             }
@@ -483,12 +670,32 @@ public sealed class LinkGraph
         return Make(LinkStatus.MissingFile, path, target.Fragment);
     }
 
-    private ResolvedLink CheckFragment(
+    private bool TryTargetPath(string sourcePath, LinkTarget target, out string path)
+    {
+        try
+        {
+            path = target.Kind switch
+            {
+                LinkTargetKind.RootRelative => WorkspacePaths.Normalize(Path.Combine(Root, target.Path.TrimStart('/', '\\'))),
+                LinkTargetKind.Absolute => WorkspacePaths.Normalize(target.Path),
+                _ => WorkspacePaths.Normalize(Path.Combine(Path.GetDirectoryName(sourcePath) ?? Root, target.Path)),
+            };
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            path = string.Empty;
+            return false;
+        }
+    }
+
+    private static ResolvedLink CheckFragment(
+        GraphState state,
         string documentPath,
         string? fragment,
         Func<LinkStatus, string?, string?, IReadOnlyList<string>?, bool, bool, ResolvedLink> make)
     {
-        if (string.IsNullOrEmpty(fragment) || !_docs.TryGetValue(documentPath, out var doc))
+        if (string.IsNullOrEmpty(fragment) || !state.Documents.TryGetValue(documentPath, out var doc))
         {
             return make(LinkStatus.Ok, documentPath, fragment, null, true, false);
         }
@@ -521,6 +728,7 @@ public sealed class LinkGraph
     }
 
     private ResolvedLink ResolveWiki(
+        GraphState state,
         string sourcePath,
         LinkInfo link,
         Func<LinkStatus, string?, string?, IReadOnlyList<string>?, bool, bool, ResolvedLink> make)
@@ -542,7 +750,7 @@ public sealed class LinkGraph
 
         if (raw.Length == 0)
         {
-            return _docs.TryGetValue(sourcePath, out var self) ? Finish(self, true) : make(LinkStatus.Unchecked, null, fragment, null, true, false);
+            return state.Documents.TryGetValue(sourcePath, out var self) ? Finish(self, true) : make(LinkStatus.Unchecked, null, fragment, null, true, false);
         }
 
         var name = raw.Replace('\\', '/');
@@ -558,13 +766,13 @@ public sealed class LinkGraph
 
         var stemKey = name[(name.LastIndexOf('/') + 1)..];
         var candidates = new List<string>();
-        if (_byStem.TryGetValue(stemKey, out var byStem))
+        if (state.ByStem.TryGetValue(stemKey, out var byStem))
         {
             candidates.AddRange(name.Contains('/', StringComparison.Ordinal) ? byStem.Where(p => EndsWithPath(p, name)) : byStem);
         }
 
         var byName = true;
-        if (candidates.Count == 0 && !name.Contains('/', StringComparison.Ordinal) && _byTitle.TryGetValue(name, out var byTitle))
+        if (candidates.Count == 0 && !name.Contains('/', StringComparison.Ordinal) && state.ByTitle.TryGetValue(name, out var byTitle))
         {
             candidates.AddRange(byTitle);
             byName = false;
@@ -573,8 +781,8 @@ public sealed class LinkGraph
         return candidates.Count switch
         {
             0 => make(LinkStatus.MissingFile, null, fragment, null, true, false),
-            1 => Finish(_docs[candidates[0]], byName),
-            _ => make(LinkStatus.AmbiguousWikiLink, null, fragment, candidates.Order(WorkspacePaths.Comparer).ToList(), byName, false),
+            1 => Finish(state.Documents[candidates[0]], byName),
+            _ => make(LinkStatus.AmbiguousWikiLink, null, fragment, candidates.Order(WorkspacePaths.Comparer).ToImmutableArray(), byName, false),
         };
     }
 
@@ -613,15 +821,33 @@ public sealed class LinkGraph
             || withoutExtension.EndsWith("/" + name, StringComparison.OrdinalIgnoreCase);
     }
 
+    private sealed record GraphState
+    {
+        public long Revision { get; init; }
+        public ImmutableDictionary<string, Entry> Documents { get; init; } = ImmutableDictionary.Create<string, Entry>(WorkspacePaths.Comparer);
+        public ImmutableDictionary<string, ImmutableHashSet<string>> ByStem { get; init; } = ImmutableDictionary.Create<string, ImmutableHashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        public ImmutableDictionary<string, ImmutableHashSet<string>> ByTitle { get; init; } = ImmutableDictionary.Create<string, ImmutableHashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        public ImmutableDictionary<string, ImmutableHashSet<string>> PathSources { get; init; } = ImmutableDictionary.Create<string, ImmutableHashSet<string>>(WorkspacePaths.Comparer);
+        public ImmutableDictionary<string, ImmutableHashSet<string>> WikiSources { get; init; } = ImmutableDictionary.Create<string, ImmutableHashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        public ImmutableDictionary<string, ImmutableHashSet<string>> DirectorySources { get; init; } = ImmutableDictionary.Create<string, ImmutableHashSet<string>>(WorkspacePaths.Comparer);
+        public ImmutableDictionary<string, ImmutableDictionary<string, ImmutableArray<ResolvedLink>>> Incoming { get; init; }
+            = ImmutableDictionary.Create<string, ImmutableDictionary<string, ImmutableArray<ResolvedLink>>>(WorkspacePaths.Comparer);
+    }
+
     private sealed record Entry(
         string Path,
         string Stem,
         string Title,
-        IReadOnlyList<string> Aliases,
-        IReadOnlyList<string> Tags,
-        IReadOnlyList<HeadingInfo> Headings,
-        IReadOnlySet<string> ExplicitAnchors,
-        List<(LinkInfo Link, string Context)> Links,
-        List<ResolvedLink> Resolved,
-        string Signature);
+        bool TitleFromStem,
+        ImmutableArray<string> Aliases,
+        ImmutableArray<string> Tags,
+        ImmutableArray<HeadingInfo> Headings,
+        ImmutableHashSet<string> ExplicitAnchors,
+        ImmutableArray<(LinkInfo Link, string Context)> Links,
+        ImmutableArray<ResolvedLink> Resolved,
+        string Signature,
+        ImmutableHashSet<string> PathDependencies,
+        ImmutableHashSet<string> WikiDependencies,
+        ImmutableHashSet<string> DirectoryDependencies,
+        object Identity);
 }

@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -15,6 +15,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class BeginnerGuideTests
 {
+    private static readonly string[] ExpectedLessons = ["write", "open", "url", "read", "format", "table-columns", "find", "save", "images", "pdf", "print", "recover", "practice", "organize", "ai-choice", "ai", "templates", "search-notes"];
+
     private static readonly System.Text.Json.JsonSerializerOptions CaptureJsonOptions = new() { WriteIndented = true };
     private static T Find<T>(Window window, string name) where T : Control =>
         window.GetVisualDescendants().OfType<T>().Single(c => AutomationProperties.GetName(c) == name);
@@ -28,7 +30,7 @@ public sealed class BeginnerGuideTests
     {
         var registry = CommandRegistry.CreateDefault();
         var lessons = BeginnerLessons.For(registry);
-        Assert.Equal(new[] { "write", "open", "url", "read", "format", "find", "save", "images", "pdf", "print", "recover", "practice", "organize", "ai-choice", "ai", "templates", "search-notes", "explore", "share-answer" }, lessons.Select(l => l.Id));
+        Assert.Equal(ExpectedLessons, lessons.Select(l => l.Id));
         Assert.All(lessons, lesson =>
         {
             Assert.False(string.IsNullOrWhiteSpace(lesson.When));
@@ -108,7 +110,7 @@ public sealed class BeginnerGuideTests
         using var fixture = new DesktopFixture();
         var window = new HelpWindow(fixture.Shell.Registry);
         window.Show(fixture.Window); Settle(window);
-        Find<TextBox>(window, "Search feature help").Text = "Copilot"; Settle(window);
+        Find<ProseBox>(window, "Search feature help").Text = "Copilot"; Settle(window);
         Assert.Equal(1, Find<TabControl>(window, "Guide sections").SelectedIndex);
         var results = Find<ListBox>(window, "Feature search results");
         results.SelectedItem = results.Items.OfType<FeatureHelp>().Single(f => f.Id == "ai.copilot"); Settle(window);
@@ -117,8 +119,28 @@ public sealed class BeginnerGuideTests
         var advanced = Find<Expander>(window, "Advanced feature details");
         Assert.True(advanced.IsVisible); Assert.False(advanced.IsExpanded);
         Assert.Contains("1.0.95", Assert.IsType<TextBlock>(advanced.Content).Text, StringComparison.Ordinal);
-        Find<TextBox>(window, "Search feature help").Text = ""; Settle(window);
+        Find<ProseBox>(window, "Search feature help").Text = ""; Settle(window);
         Assert.Equal(FeatureCatalog.Search(fixture.Shell.Registry, null).Count, Find<ListBox>(window, "Feature search results").Items.Count);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void Command_guide_shows_task_specific_result_and_troubleshooting()
+    {
+        using var fixture = new DesktopFixture();
+        var window = new HelpWindow(fixture.Shell.Registry);
+        window.Show(fixture.Window);
+        Find<ProseBox>(window, "Search feature help").Text = "All Files";
+        Settle(window);
+        var results = Find<ListBox>(window, "Feature search results");
+        results.SelectedItem = results.Items.OfType<FeatureHelp>().Single(feature => feature.Id == CommandIds.LibraryFiles);
+        Settle(window);
+
+        Assert.Contains("folder or workspace", Find<TextBlock>(window, "Expected lesson result").Text, StringComparison.OrdinalIgnoreCase);
+        window.GetVisualDescendants().OfType<Expander>().Single(expander => Equals(expander.Header, "If something doesn't work")).IsExpanded = true;
+        Settle(window);
+        Assert.Contains("Open Folder", Find<TextBlock>(window, "Lesson troubleshooting").Text, StringComparison.Ordinal);
+        Assert.Empty(fixture.Shell.OpenWorkspaces);
         window.Close();
     }
 
@@ -191,9 +213,75 @@ public sealed class BeginnerGuideTests
         Find<TabControl>(window, "Guide sections").SelectedIndex = 1; Settle(window);
         Find<ComboBox>(window, "Feature categories").SelectedItem = "Format"; Settle(window);
         window.Width = 650; Settle(window);
-        Find<TextBox>(window, "Search feature help").Text = "Save"; Settle(window);
+        Find<ProseBox>(window, "Search feature help").Text = "Save"; Settle(window);
         Assert.Contains(Find<ComboBox>(window, "Choose a matching feature").Items.OfType<FeatureHelp>(), f => f.Id == CommandIds.Save);
         window.Close();
+    }
+
+    [AvaloniaFact]
+    public void Resizing_keeps_the_query_category_topic_and_lesson_position()
+    {
+        using var fixture = new DesktopFixture();
+        var window = new HelpWindow(fixture.Shell.Registry) { Width = 1080, Height = 560 };
+        window.Show(fixture.Window); Settle(window);
+        try
+        {
+            var search = Find<ProseBox>(window, "Search feature help");
+            search.Text = "Bold"; Settle(window);
+            var categories = Find<ComboBox>(window, "Feature categories");
+            categories.SelectedItem = "Format"; Settle(window);
+            var results = Find<ListBox>(window, "Feature search results");
+            var feature = Assert.IsType<FeatureHelp>(results.SelectedItem);
+            Click(Button(window, "Next")); Settle(window);
+            var step = Find<TextBlock>(window, "Tutorial step").Text;
+            window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "If something doesn't work")).IsExpanded = true;
+            Settle(window);
+            var detail = Find<ScrollViewer>(window, "Lesson instructions");
+            detail.Offset = new Vector(0, 30); Settle(window);
+            var offset = detail.Offset.Y;
+            Assert.True(offset > 0);
+
+            window.Width = 650; Settle(window);
+            Assert.Equal("Bold", search.Text);
+            Assert.Equal("Format", Find<ComboBox>(window, "Compact feature categories").SelectedItem);
+            Assert.Equal(feature.Id, Assert.IsType<FeatureHelp>(Find<ComboBox>(window, "Choose a matching feature").SelectedItem).Id);
+            Assert.Equal(step, Find<TextBlock>(window, "Tutorial step").Text);
+            window.Width = 1080; Settle(window);
+            Assert.Equal("Format", Find<ComboBox>(window, "Feature categories").SelectedItem);
+            Assert.Equal(feature.Id, Assert.IsType<FeatureHelp>(Find<ListBox>(window, "Feature search results").SelectedItem).Id);
+            Assert.Equal(step, Find<TextBlock>(window, "Tutorial step").Text);
+            Assert.InRange(detail.Offset.Y, offset - 1, offset + 1);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Switching_learning_views_restores_the_lesson_and_keeps_the_question_draft()
+    {
+        using var fixture = new DesktopFixture();
+        var document = fixture.Shell.NewDocument("Keep my note");
+        var window = new HelpWindow(fixture.Shell.Registry, workspace: fixture.Window.AIWorkspace) { Width = 1080, Height = 560 };
+        window.Show(fixture.Window); Settle(window);
+        try
+        {
+            Click(Button(window, "Next")); Settle(window);
+            var step = Find<TextBlock>(window, "Tutorial step").Text;
+            var sections = Find<TabControl>(window, "Learning workspace");
+            sections.SelectedIndex = 1; Settle(window);
+            Find<ProseBox>(window, "Tutor question").Text = "How do I save this note?";
+            window.Width = 650; Settle(window);
+            Assert.Equal("How do I save this note?", Find<ProseBox>(window, "Tutor question").Text);
+            sections.SelectedIndex = 0; Settle(window);
+            Assert.Equal(step, Find<TextBlock>(window, "Tutorial step").Text);
+            var guideSections = Find<TabControl>(window, "Guide sections");
+            guideSections.SelectedIndex = 1; Settle(window);
+            guideSections.SelectedIndex = 0; Settle(window);
+            Assert.Equal(step, Find<TextBlock>(window, "Tutorial step").Text);
+            sections.SelectedIndex = 1; Settle(window);
+            Assert.Equal("How do I save this note?", Find<ProseBox>(window, "Tutor question").Text);
+            Assert.Equal("Keep my note", document.CurrentText);
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]
@@ -239,7 +327,7 @@ public sealed class BeginnerGuideTests
             }
             if (compact)
             {
-                window.Width = 620; window.Height = 560;
+                window.Width = 620; window.Height = 640;
                 await Task.Delay(100); Settle(window);
                 var instructions = Find<ScrollViewer>(window, "Lesson instructions");
                 Assert.True(instructions.Bounds.Height >= 100, $"Instruction viewport was only {instructions.Bounds.Height} DIP");

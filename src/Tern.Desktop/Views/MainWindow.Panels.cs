@@ -6,11 +6,15 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System.Collections.ObjectModel;
+using Tern.App.Documents;
 using Tern.App.Panels;
 using Tern.App.Presentation;
 using Tern.App.Shell;
+using Tern.Desktop.Services;
 using Tern.Desktop.ViewModels;
 using Tern.Domain.Text;
+using Tern.Markdown;
+using Tern.Search;
 using Tern.Workspaces;
 
 namespace Tern.Desktop.Views;
@@ -19,57 +23,106 @@ public partial class MainWindow
 {
     private string _nav = "Files";
     private string _lastSearch = string.Empty;
+    private WorkspaceSession? _sidebarSearchWorkspace;
+    private string? _sidebarSearchPolicyBlock;
+    private string? _sidebarSearchPolicyRevision;
+    private string? _sidebarSearchQuery;
+    private int _sidebarSearchOffset;
+    private SearchRevision? _sidebarSearchRevision;
+    private SearchPage? _sidebarSearchPage;
+    private IReadOnlyList<SideRow> _sidebarSearchRows = [];
+    private CancellationTokenSource? _sidebarSearchCancellation;
+    private long _sidebarSearchGeneration;
+    private int _sidebarSearchRequestedOffset;
     private readonly ObservableCollection<TreeRow> _treeRoots = [];
+    private readonly Dictionary<string, List<TreeRow>> _treeFileRows = new(StringComparer.OrdinalIgnoreCase);
     private readonly ObservableCollection<SideRow> _outsideLibraryRows = [];
     private readonly HashSet<TreeRow> _observedTreeDirectories = [];
     private bool _treePresentationPending;
+    private bool _inspectorRefreshPending;
     private IReadOnlyList<OutlineItem> _outline = [];
-    private IReadOnlyList<LinkRowView> _documentLinks = [];
+    private LinkRowView[] _documentLinks = [];
+    private Tern.App.Documents.DocumentTab? _linksOwner;
+    private string? _linksSourcePath;
+    private LinkRowView? _selectedLink;
+    private bool _updatingLinkList;
+    private bool _linkSelectionInvalidated;
     private int _taskScanGeneration;
     private int _tasksOpen;
+    private WorkspaceSession? _tasksWorkspace;
+    private CancellationTokenSource? _activeTaskScan;
+    private bool _tasksStale;
+    private bool _tasksIncomplete;
+    private int _tasksUnverified;
+    private string? _taskError;
+    private string? _observedTaskPolicyBlock;
+    private MarkdownProfile? _taskProfile;
     private readonly HashSet<Tern.App.Shell.WorkspaceSession> _observedWorkspaces = [];
+    private readonly Dictionary<WorkspaceSession, LinkHealthState> _linkHealth = [];
+
+    private sealed class LinkHealthState(WorkspaceSession workspace)
+    {
+        public WorkspaceSession Workspace { get; } = workspace;
+        public WorkspaceLinkHealth? Result { get; set; }
+        public string? Error { get; set; }
+        public DateTime CheckedUtc { get; set; }
+        public long Generation { get; set; }
+        public CancellationTokenSource? Cancellation { get; set; }
+        public Task Work { get; set; } = Task.CompletedTask;
+    }
 
     private void OnWorkspaceFilesChanged(object? sender, WorkspaceChangeSet e) => Dispatcher.UIThread.Post(async () =>
     {
         if (_windowClosed) return;
         try
         {
+            if (sender is WorkspaceSession workspace) InvalidateLinkHealth(workspace);
             RefreshWorkspace();
+            if ((_pickerTracksWorkspaceFiles || e.RescanRequired) && ReferenceEquals(sender, _pickerSearchWorkspace)
+                && _pickerSearchWorkspace?.PolicyBlockReason is null && _picker is not null
+                && IsOverlayOpen && OverlayLayer.Children.Contains(_picker))
+                _picker.RefreshResults();
+            if (ReferenceEquals(sender, _shell.Workspace)) ScheduleTaskRefresh();
             await _shell.OfferFollowForMovedFilesAsync(e);
             if (!_windowClosed) await CheckExternalChangesAsync();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         { if (!_windowClosed) _shell.ReportUnexpectedError("check moved workspace files", ex); }
     });
     private void OnWorkspaceGraphChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>
     {
         if (_windowClosed) return;
+        if (sender is WorkspaceSession workspace) InvalidateLinkHealth(workspace);
         RefreshPanels();
         UpdateBadges();
         if (_nav is "Backlinks" or "Broken" or "Tags" or "Graph") ShowNav(_nav);
-        ScheduleTaskRefresh();
     });
 
     internal string ActiveNav => _nav;
+    internal Task SidebarSearchWork { get; private set; } = Task.CompletedTask;
 
-    private void OnRestoreLibraryClick(object? sender, RoutedEventArgs e)
+    private async void OnRestoreLibraryClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (_focusMode) ToggleFocusMode();
-        if (_libraryAutoCollapsed) _libraryForcedOpen = true;
-        else _shell.Settings.SidebarVisible = true;
+        _shell.Settings.SidebarVisible = true;
+        _libraryForcedOpen = true;
+        _preferredPane = ResponsivePane.Library;
         ApplySettings();
         // Focusing a TreeView restores its selected descendant and expands collapsed ancestors.
         // Enter the restored panel at its visible header so every section keeps the user's expansion state.
-        WorkspaceAddButton.Focus();
+        if (Sidebar.IsVisible) WorkspaceAddButton.Focus();
+        else _shell.StatusMessage = "Not enough room for Library. Enlarge the window or hide another pane.";
+        await _shell.SaveSettingsAsync();
     }
 
-    private void OnRestoreInspectorClick(object? sender, RoutedEventArgs e)
+    private async void OnRestoreInspectorClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (_focusMode) ToggleFocusMode();
-        SetInspectorVisibility(true);
-        InspectorContent.Focus();
+        var saving = SetInspectorVisibilityAsync(true);
+        if (RightPanel.IsVisible) InspectorContent.Focus();
+        await saving;
     }
 
     private void OnWorkspaceProblemReported(object? sender, string reason) { if (!_windowClosed) RefreshWorkspace(); }
@@ -77,11 +130,43 @@ public partial class MainWindow
     private void OnWorkspaceContentStatusChanged(object? sender, EventArgs e)
     {
         if (_windowClosed || sender is not WorkspaceSession workspace) return;
+        if (ReferenceEquals(workspace, _sidebarSearchWorkspace) && _sidebarSearchPolicyBlock != workspace.PolicyBlockReason)
+        {
+            _sidebarSearchPolicyBlock = workspace.PolicyBlockReason;
+            if (_nav == "Search")
+            {
+                if (_sidebarSearchPolicyBlock is { } blocked) SuspendSidebarSearch(blocked);
+                else StartSidebarSearch();
+            }
+        }
+        if (ReferenceEquals(workspace, _tasksWorkspace) && _observedTaskPolicyBlock != workspace.PolicyBlockReason)
+        {
+            _observedTaskPolicyBlock = workspace.PolicyBlockReason;
+            InvalidateLinkHealth(workspace);
+            ScheduleTaskRefresh();
+        }
         // Runs repeatedly during indexing, so follow the path to the section instead of walking every file.
         foreach (var root in _treeRoots)
             if (FindDirectoryRow(root, workspace.Root) is { IsSection: true } row) UpdateContentStatus(row, workspace);
-        if (_picker is not null && ReferenceEquals(workspace, _shell.Workspace)) _picker.RefreshResults();
+        if (_picker is not null && IsOverlayOpen && OverlayLayer.Children.Contains(_picker)
+            && ReferenceEquals(workspace, _shell.Workspace))
+        {
+            _picker.RefreshScopeStatus();
+            if (ReferenceEquals(workspace, _pickerSearchWorkspace))
+            {
+                var state = PickerContentState(workspace);
+                if (state != _pickerSearchContentState)
+                {
+                    _pickerSearchContentState = state;
+                    if (state.PolicyBlock is { } blocked) _picker.SuspendResults(blocked);
+                    else if (!state.Preparing) _picker.RefreshResults();
+                }
+            }
+        }
     }
+
+    private static (bool Preparing, WorkspaceContentReadiness Readiness, bool Available, int Incomplete, string? PolicyBlock) PickerContentState(WorkspaceSession workspace) =>
+        (workspace.IsPreparingContent, workspace.ContentReadiness, workspace.IsContentAvailable, workspace.IncompleteDocumentCount, workspace.PolicyBlockReason);
 
     private static TreeRow? FindDirectoryRow(TreeRow row, string path)
     {
@@ -126,6 +211,26 @@ public partial class MainWindow
     private void RefreshWorkspace()
     {
         var workspace = _shell.Workspace;
+        if (!ReferenceEquals(_tasksWorkspace, workspace))
+        {
+            _activeTaskScan?.Cancel();
+            _taskScanGeneration++;
+            _tasksWorkspace = workspace;
+            _tasks = [];
+            _tasksOpen = 0;
+            _tasksIncomplete = false;
+            _tasksUnverified = 0;
+            _taskError = null;
+            _observedTaskPolicyBlock = workspace?.PolicyBlockReason;
+            _taskProfile = null;
+            _tasksStale = workspace is not null;
+            if (workspace is not null) ScheduleTaskRefresh();
+        }
+        foreach (var old in _linkHealth.Keys.Where(item => !_shell.OpenWorkspaces.Contains(item)).ToArray())
+        {
+            _linkHealth[old].Cancellation?.Cancel();
+            _linkHealth.Remove(old);
+        }
         foreach (var old in _observedWorkspaces.Where(w => !_shell.OpenWorkspaces.Contains(w)).ToArray())
         {
             old.FilesChanged -= OnWorkspaceFilesChanged;
@@ -165,6 +270,7 @@ public partial class MainWindow
         if (_shell.OpenWorkspaces.Count == 0)
         {
             _treeRoots.Clear();
+            _treeFileRows.Clear();
             RefreshTreePresentation();
             FileTree.ItemsSource = null;
             return;
@@ -182,6 +288,12 @@ public partial class MainWindow
             .Select(w => TreeRow.Reconcile(previous.GetValueOrDefault(w.Root), w.Snapshot.Tree,
                 workspaceRoot: w.IsNamedWorkspace, namedRoots, rootSection: true)).ToArray();
         TreeRow.Synchronize(_treeRoots, roots);
+        _treeFileRows.Clear();
+        foreach (var row in _treeRoots.SelectMany(root => root.Flatten()).Where(row => !row.IsDirectory))
+        {
+            if (!_treeFileRows.TryGetValue(row.FullPath, out var matching)) _treeFileRows.Add(row.FullPath, matching = []);
+            matching.Add(row);
+        }
         foreach (var row in _treeRoots.SelectMany(r => r.Flatten())) row.IsExpanded = expanded.TryGetValue(row.FullPath, out var value) ? value : row.IsWorkspace || top.Any(w => WorkspacePaths.PathsEqual(w.Root, row.FullPath));
         foreach (var row in _treeRoots.SelectMany(r => r.Flatten()).Where(r => r.IsSection))
         {
@@ -205,6 +317,7 @@ public partial class MainWindow
         RefreshTreePresentation();
         FileTree.ItemsSource = _treeRoots;
         RefreshTreeDirtyState();
+        _gitTreeVersion++;
         RefreshGitMarkers();
     }
 
@@ -283,6 +396,7 @@ public partial class MainWindow
         var changed = _shell.Tabs.Where(t => t.IsChangedOnDisk && t.FilePath is not null).Select(t => t.FilePath!).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var row in _treeRoots.SelectMany(r => r.Flatten()))
         {
+            ObserveUiRefresh?.Invoke(UiRefreshMetric.TreeRow);
             row.IsDirty = !row.IsDirectory && dirty.Contains(row.FullPath);
             row.IsChangedOnDisk = !row.IsDirectory && changed.Contains(row.FullPath);
             row.IsOpen = !row.IsDirectory && open.Contains(row.FullPath);
@@ -291,38 +405,222 @@ public partial class MainWindow
         if (_nav == "Files") RefreshOutsideLibrary();
     }
 
+    private void RefreshTreeDirtyState(Tern.App.Documents.DocumentTab tab)
+    {
+        if (tab.FilePath is { } path) RefreshTreeRowsForPath(path);
+        if (_nav == "Files" && (tab.FilePath is null || _shell.WorkspaceForPath(tab.FilePath) is null))
+            RefreshOutsideLibrary();
+    }
+
+    /// <summary>Updates only the rows for a tab whose file path changed, instead of walking the whole tree.</summary>
+    private void RefreshTreeDirtyStateForPathChange(string? previousPath, string? currentPath)
+    {
+        if (previousPath is not null) RefreshTreeRowsForPath(previousPath);
+        if (currentPath is not null && !string.Equals(previousPath, currentPath, StringComparison.OrdinalIgnoreCase)) RefreshTreeRowsForPath(currentPath);
+        if (_nav == "Files") RefreshOutsideLibrary();
+    }
+
+    private void RefreshTreeRowsForPath(string path)
+    {
+        if (!_treeFileRows.TryGetValue(path, out var rows)) return;
+        var matching = _shell.Tabs.Where(item => string.Equals(item.FilePath, path, StringComparison.OrdinalIgnoreCase)).ToArray();
+        foreach (var row in rows)
+        {
+            ObserveUiRefresh?.Invoke(UiRefreshMetric.TreeRow);
+            row.IsDirty = matching.Any(item => item.IsDirty);
+            row.IsChangedOnDisk = matching.Any(item => item.IsChangedOnDisk);
+            row.IsOpen = matching.Length > 0;
+            row.IsActive = string.Equals(_shown?.FilePath, path, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     private void UpdateBadges()
     {
-        var broken = _shell.Workspace is { } current ? _shell.GetBrokenLinks(current).Count : 0;
-        BrokenBadge.IsVisible = broken > 0;
-        BrokenBadgeText.Text = broken.ToString(System.Globalization.CultureInfo.CurrentCulture);
-        TasksBadge.IsVisible = _tasksOpen > 0;
-        TasksBadgeText.Text = _tasksOpen.ToString(System.Globalization.CultureInfo.CurrentCulture);
+        var state = _shell.Workspace is { } current ? EnsureLinkHealth(current) : null;
+        var broken = state?.Result?.BrokenLinks.Count ?? 0;
+        BrokenBadge.IsVisible = state is not null && (state.Result is null || broken > 0);
+        BrokenBadgeText.Text = state?.Error is not null ? "?" : state is not null && state.Result is null ? "…" : broken.ToString(System.Globalization.CultureInfo.CurrentCulture);
+        ToolTip.SetTip(BrokenBadge, state?.Error is not null ? "Link checks are unavailable: " + state.Error
+            : state is not null && state.Result is null ? "Checking workspace links" : $"{broken} broken workspace links");
+        TasksBadge.IsVisible = _tasksWorkspace is not null && (_tasksOpen > 0 || _tasksStale || _tasksIncomplete || _tasksUnverified > 0);
+        TasksBadgeText.Text = _tasksStale ? "…" : _tasksOpen.ToString(System.Globalization.CultureInfo.CurrentCulture)
+            + (_tasksIncomplete || _tasksUnverified > 0 ? "+" : "");
+        ToolTip.SetTip(TasksBadge, _taskError is not null ? _taskError
+            : _tasksStale ? "Updating workspace tasks"
+            : _tasksIncomplete || _tasksUnverified > 0
+                ? $"{_tasksOpen} open tasks found; some notes are unavailable or could not be verified."
+                : $"{_tasksOpen} open workspace tasks");
+    }
+
+    private LinkHealthState EnsureLinkHealth(WorkspaceSession workspace)
+    {
+        if (!_linkHealth.TryGetValue(workspace, out var state))
+        {
+            state = new LinkHealthState(workspace);
+            _linkHealth.Add(workspace, state);
+        }
+        if (state.Result is not null && DateTime.UtcNow - state.CheckedUtc > TimeSpan.FromSeconds(10))
+            InvalidateLinkHealth(workspace);
+        if (state.Result is null && state.Error is null && state.Work.IsCompleted && !_windowClosed)
+            state.Work = RunLinkHealthAsync(state);
+        return state;
+    }
+
+    private void InvalidateLinkHealth(WorkspaceSession? workspace = null)
+    {
+        foreach (var state in _linkHealth.Values.Where(state => workspace is null || ReferenceEquals(state.Workspace, workspace)))
+        {
+            state.Generation++;
+            state.Result = null;
+            state.Error = null;
+            state.Cancellation?.Cancel();
+            if (state.Work.IsCompleted && !_windowClosed) state.Work = RunLinkHealthAsync(state);
+        }
+    }
+
+    private async Task RunLinkHealthAsync(LinkHealthState state)
+    {
+        await Task.Yield();
+        while (!_windowClosed && _linkHealth.TryGetValue(state.Workspace, out var current) && ReferenceEquals(current, state))
+        {
+            if (state.Workspace.PolicyBlockReason is { } problem)
+            {
+                state.Error = problem;
+                RefreshPanels();
+                return;
+            }
+            var generation = state.Generation;
+            using var cancellation = new CancellationTokenSource();
+            state.Cancellation = cancellation;
+            try
+            {
+                var result = await _shell.GetWorkspaceLinkHealthAsync(state.Workspace, cancellation.Token);
+                if (!_windowClosed && state.Generation == generation && _linkHealth.TryGetValue(state.Workspace, out current)
+                    && ReferenceEquals(current, state) && _shell.OpenWorkspaces.Contains(state.Workspace))
+                {
+                    state.Result = result;
+                    state.CheckedUtc = DateTime.UtcNow;
+                    RefreshPanels();
+                }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            catch (InvalidOperationException) when (state.Workspace.PolicyBlockReason is not null)
+            {
+                if (!_windowClosed && state.Generation == generation && _linkHealth.TryGetValue(state.Workspace, out current)
+                    && ReferenceEquals(current, state))
+                {
+                    state.Error = state.Workspace.PolicyBlockReason;
+                    RefreshPanels();
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (!_windowClosed && state.Generation == generation && _linkHealth.TryGetValue(state.Workspace, out current)
+                    && ReferenceEquals(current, state))
+                {
+                    state.Error = Tern.App.Shell.UserProblem.Plain(ex);
+                    _shell.ReportUnexpectedError("check workspace links", ex);
+                    RefreshPanels();
+                }
+            }
+            finally { if (ReferenceEquals(state.Cancellation, cancellation)) state.Cancellation = null; }
+            if (state.Generation == generation) return;
+        }
+    }
+
+    internal Task LinkHealthWork(WorkspaceSession workspace) => EnsureLinkHealth(workspace).Work;
+
+    private void StopLinkHealth()
+    {
+        foreach (var state in _linkHealth.Values) state.Cancellation?.Cancel();
+        _linkHealth.Clear();
     }
 
     private async Task ScanTasksAsync(CancellationToken cancellationToken = default)
     {
         var generation = ++_taskScanGeneration;
         var workspace = _shell.Workspace;
+        _activeTaskScan?.Cancel();
         if (workspace is null)
         {
             _tasksOpen = 0;
             _tasks = [];
+            _tasksStale = false;
+            _taskError = null;
             return;
         }
 
-        var buffers = _shell.Tabs.Where(t => t.FilePath is not null).GroupBy(t => t.FilePath!, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(t => ReferenceEquals(t, _shell.ActiveTab)).ThenByDescending(t => t.IsDirty).First().CurrentText, StringComparer.OrdinalIgnoreCase);
-        var files = workspace.Snapshot.Files;
+        using var scan = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _activeTaskScan = scan;
+        _tasksStale = true;
+        var snapshot = workspace.Snapshot;
         var profile = _shell.Settings.DefaultProfile;
-        var entries = await Task.Run(() => TaskIndex.ScanAsync(files, profile, buffers, cancellationToken), cancellationToken);
-        if (generation == _taskScanGeneration && ReferenceEquals(workspace, _shell.Workspace) && _shell.OpenWorkspaces.Contains(workspace))
+        var selected = SelectTaskBuffers(workspace);
+        var buffers = selected.ToDictionary(pair => pair.Key, pair =>
         {
-            _tasks = entries;
-            _tasksOpen = TaskIndex.OpenCount(entries);
+            var tab = pair.Value.Tab;
+            var analysis = tab.AnalysisRevision == tab.Session.Revision && tab.Analysis?.Profile == profile ? tab.Analysis : null;
+            return new TaskBufferSnapshot(tab.Session.Id, pair.Value.TextRevision, tab.Session.Buffer.Length,
+                pair.Value.IsDirty, tab.Session.Buffer.CaptureTextSnapshot(), analysis)
+            { PendingAnalysis = tab.CaptureAnalysisSnapshot(profile) };
+        }, WorkspacePaths.Comparer);
+        try
+        {
+            var result = await Task.Run(() => workspace.Tasks.ScanAsync(snapshot.Files, profile, buffers, scan.Token), scan.Token);
+            if (_windowClosed || scan.IsCancellationRequested || generation != _taskScanGeneration
+                || !ReferenceEquals(workspace, _shell.Workspace) || !_shell.OpenWorkspaces.Contains(workspace)) return;
+            if (result.Error is { } problem)
+            {
+                _tasks = [];
+                _tasksOpen = 0;
+                _tasksIncomplete = true;
+                _tasksUnverified = 0;
+                _taskError = problem;
+                _tasksStale = false;
+                UpdateBadges();
+                return;
+            }
+            if (!result.IsCurrent || result.Generation != workspace.Tasks.Generation
+                || !ReferenceEquals(snapshot, workspace.Snapshot) || profile != _shell.Settings.DefaultProfile
+                || !SameTaskBuffers(selected, SelectTaskBuffers(workspace)))
+            {
+                ScheduleTaskRefresh();
+                return;
+            }
+
+            _tasks = result.Entries;
+            _tasksOpen = TaskIndex.OpenCount(result.Entries);
+            _tasksIncomplete = !snapshot.IsComplete || result.UnavailableFiles > 0;
+            _tasksUnverified = result.UnverifiedFiles;
+            _taskError = null;
+            _taskProfile = profile;
+            _tasksStale = false;
             UpdateBadges();
         }
+        catch (OperationCanceledException) when (scan.IsCancellationRequested || _windowClosed
+            || !ReferenceEquals(workspace, _shell.Workspace) || !_shell.OpenWorkspaces.Contains(workspace)) { }
+        finally
+        {
+            if (ReferenceEquals(_activeTaskScan, scan)) _activeTaskScan = null;
+        }
     }
+
+    private sealed record TaskBufferSelection(DocumentTab Tab, long TextRevision, bool IsDirty);
+
+    private Dictionary<string, TaskBufferSelection> SelectTaskBuffers(WorkspaceSession workspace) =>
+        _shell.Tabs.Where(tab => !tab.IsContentPending && tab.FilePath is { } path && workspace.IsInside(path))
+            .GroupBy(tab => tab.FilePath!, WorkspacePaths.Comparer)
+            .ToDictionary(group => group.Key, group =>
+            {
+                var tab = group.OrderByDescending(item => item.IsDirty)
+                    .ThenByDescending(item => ReferenceEquals(item, _shell.ActiveTab)).First();
+                return new TaskBufferSelection(tab, tab.Session.TextRevision, tab.IsDirty);
+            }, WorkspacePaths.Comparer);
+
+    private static bool SameTaskBuffers(Dictionary<string, TaskBufferSelection> before, Dictionary<string, TaskBufferSelection> after) =>
+        before.Count == after.Count && before.All(pair => after.TryGetValue(pair.Key, out var current)
+            && ReferenceEquals(pair.Value.Tab, current.Tab)
+            && pair.Value.TextRevision == current.TextRevision && pair.Value.IsDirty == current.IsDirty);
 
     private IReadOnlyList<TaskEntry> _tasks = [];
 
@@ -333,9 +631,14 @@ public partial class MainWindow
 
     internal async Task ShowNavAsync(string nav)
     {
+        if (nav is "Files" or "Recent") InvalidateRecentHints();
         if (nav == "Tasks")
         {
+            _taskRefreshCancellation?.Cancel();
+            ShowNav(nav);
             await ScanTasksAsync();
+            if (!_windowClosed && _nav == "Tasks") RefreshTaskRows();
+            return;
         }
         if (nav == "Mentions")
         {
@@ -348,10 +651,17 @@ public partial class MainWindow
 
     private void ShowNav(string nav)
     {
+        if (nav != _nav) _resultActivationCancellation?.Cancel();
         if (nav != "Mentions") _mentionCancellation?.Cancel();
+        if (nav != "Search")
+        {
+            CancelSidebarSearch();
+            SideList.IsEnabled = true;
+        }
+        if (nav != _nav && nav is "Files" or "Recent") InvalidateRecentHints();
         _nav = nav;
         TaskFilterBar.IsVisible = nav == "Tasks";
-        TaskScopeCount.Text = $"{_shell.Workspace?.Root ?? "No workspace"} · {_tasks.Count(t => !t.Checked)} open · {_tasks.Count(t => t.Checked)} completed";
+        UpdateTaskScope();
         NavRecent.IsChecked = nav == "Recent";
         NavSearch.IsChecked = nav == "Search";
         NavTags.IsChecked = nav == "Tags";
@@ -365,10 +675,11 @@ public partial class MainWindow
         LibraryContent.RowDefinitions[0].Height = nav == "Files" && !showTree ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         LibraryContent.RowDefinitions[2].Height = nav == "Files" && !showTree ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         Grid.SetRow(SideList, nav == "Files" ? 2 : 0);
-        Grid.SetRowSpan(SideList, nav == "Files" ? 1 : 3);
+        Grid.SetRowSpan(SideList, nav is "Files" or "Search" ? 1 : 3);
         SideList.MaxHeight = showTree ? 220 : double.PositiveInfinity;
         OutsideLibraryHeader.IsVisible = false;
         NoWorkspaceText.IsVisible = false;
+        SearchPageControls.IsVisible = nav == "Search";
         if (nav == "Files")
         {
             RefreshOutsideLibrary();
@@ -376,6 +687,11 @@ public partial class MainWindow
         }
 
         SideList.IsVisible = true;
+        if (nav == "Search")
+        {
+            StartSidebarSearch();
+            return;
+        }
         SideList.ItemsSource = RowsFor(nav);
     }
 
@@ -386,15 +702,6 @@ public partial class MainWindow
         {
             case "Recent":
                 return FileReferenceRows(includeWorkspaces: true).Select(row => row with { IsRecentEntry = true }).ToArray();
-            case "Search":
-                if (workspace is null || _lastSearch.Length == 0)
-                {
-                    return [];
-                }
-
-                var page = workspace.Search(_lastSearch, 50);
-                if (page.Error is { } searchError) _shell.StatusMessage = searchError;
-                return [.. page.Hits.Select(h => new SideRow(h.Title, h.RelativePath + " — " + h.Snippet, h.Path, h.Line))];
             case "Backlinks":
                 if (workspace is null || _shown?.FilePath is not { } current)
                 {
@@ -405,7 +712,7 @@ public partial class MainWindow
             case "Broken":
                 return workspace is null
                     ? []
-                    : [.. _shell.GetBrokenLinks(workspace).Select(l => new SideRow(l.Link.Destination, $"{Path.GetFileName(l.SourcePath)}:{l.Line}", l.SourcePath, l.Line))];
+                    : BrokenLinkRows(EnsureLinkHealth(workspace));
             case "Tasks":
                 return TaskRows();
             case "Tags":
@@ -421,38 +728,45 @@ public partial class MainWindow
             default:
                 return [];
         }
+
     }
 
-    private IReadOnlyList<SideRow> FileReferenceRows(bool includeWorkspaces = false) => [.. _shell.Recent.Files.Select(r => (Entry: r, Kind: RecentKind.File))
-        .Concat(_shell.Recent.Urls.Select(r => (Entry: r, Kind: RecentKind.Url)))
-        .Concat(includeWorkspaces ? _shell.Recent.Workspaces.Select(r => (Entry: r, Kind: RecentKind.Workspace)) : [])
-        .OrderByDescending(r => r.Entry.Pinned).ThenByDescending(r => r.Entry.LastOpenedUtc)
-        .Select(r =>
-        {
-            if (r.Kind == RecentKind.Workspace) return RecentWorkspaceRow(r.Entry.Path);
-            if (r.Kind == RecentKind.Url)
-            {
-                var uri = new Uri(r.Entry.Path);
-                var name = Uri.UnescapeDataString(uri.Segments.LastOrDefault() ?? "").Trim('/');
-                return new SideRow(string.IsNullOrWhiteSpace(name) ? uri.Host : name,
-                    "Online · " + uri.AbsoluteUri, uri.AbsoluteUri, 0, CanRemoveReference: true, IsOnline: true);
-            }
-            var exists = File.Exists(r.Entry.Path);
-            return new SideRow(exists ? Path.GetFileName(r.Entry.Path) : "⚠ Missing or inaccessible · " + Path.GetFileName(r.Entry.Path),
-                exists ? Path.GetDirectoryName(r.Entry.Path) ?? string.Empty : r.Entry.Path + " · Open to retry, or remove reference",
-                r.Entry.Path, 0, IsMissing: !exists, CanRemoveReference: true);
-        })];
+    private static IReadOnlyList<SideRow> BrokenLinkRows(LinkHealthState state) => state.Result is { } result
+        ? [.. result.BrokenLinks.Select(link => new SideRow(link.Link.Destination, $"{Path.GetFileName(link.SourcePath)}:{link.Line}", link.SourcePath, link.Line))]
+        : [new SideRow(state.Error is null ? "Checking links…" : "Link checks unavailable",
+            state.Error ?? "Checking selected-image availability without blocking the editor.", null, 0) { IsGroup = true }];
 
-    private SideRow RecentWorkspaceRow(string path)
+    private IReadOnlyList<SideRow> FileReferenceRows(bool includeWorkspaces = false)
     {
-        var exists = Directory.Exists(path);
+        var files = _shell.Recent.Files;
+        var workspaces = _shell.Recent.Workspaces;
+        PruneRecentHints(files, workspaces);
+        return [.. files.Select(r => (Entry: r, Kind: RecentKind.File))
+            .Concat(_shell.Recent.Urls.Select(r => (Entry: r, Kind: RecentKind.Url)))
+            .Concat(includeWorkspaces ? workspaces.Select(r => (Entry: r, Kind: RecentKind.Workspace)) : [])
+            .OrderByDescending(r => r.Entry.Pinned).ThenByDescending(r => r.Entry.LastOpenedUtc)
+            .Select(r =>
+            {
+                if (r.Kind == RecentKind.Workspace) return RecentWorkspaceRow(r.Entry);
+                if (r.Kind == RecentKind.Url)
+                {
+                    var uri = new Uri(r.Entry.Path);
+                    var name = Uri.UnescapeDataString(uri.Segments.LastOrDefault() ?? "").Trim('/');
+                    return new SideRow(string.IsNullOrWhiteSpace(name) ? uri.Host : name,
+                        "Online · " + uri.AbsoluteUri, uri.AbsoluteUri, 0, CanRemoveReference: true, IsOnline: true);
+                }
+                return new SideRow(Path.GetFileName(r.Entry.Path), Path.GetDirectoryName(r.Entry.Path) ?? string.Empty,
+                    r.Entry.Path, 0, CanRemoveReference: true) { ReferenceHint = RecentHint(RecentKind.File, r.Entry) };
+            })];
+    }
+
+    private SideRow RecentWorkspaceRow(RecentEntry entry)
+    {
+        var path = entry.Path;
         var name = _shell.OpenWorkspaces.FirstOrDefault(w => WorkspacePaths.PathsEqual(w.Root, path))?.Name
             ?? Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        try { name = WorkspaceDefinition.Load(path)?.Name ?? name; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
-        return new SideRow(name, "Workspace · " + path + (exists ? string.Empty : " · Missing or inaccessible; open to retry"),
-            path, 0, IsMissing: !exists, CanRemoveReference: true)
-        { IsWorkspace = true };
+        return new SideRow(name, "Workspace · " + path, path, 0, CanRemoveReference: true)
+        { IsWorkspace = true, ReferenceHint = RecentHint(RecentKind.Workspace, entry) };
     }
 
     private async Task OpenRecentWorkspaceAsync(string path)
@@ -463,7 +777,7 @@ public partial class MainWindow
         }
     }
 
-    private IReadOnlyList<SideRow> OutsideLibraryRows()
+    private List<SideRow> OutsideLibraryRows()
     {
         var references = FileReferenceRows().Where(r => r.IsOnline || r.Path is { } path && _shell.WorkspaceForPath(path) is null).ToList();
         var localPaths = references.Where(row => !row.IsOnline && row.Path is not null)
@@ -500,8 +814,8 @@ public partial class MainWindow
                 current = current with
                 {
                     Path = previous.Path,
-                    Title = string.Equals(current.Title, previous.Title, StringComparison.OrdinalIgnoreCase) ? previous.Title : current.Title,
-                    Detail = string.Equals(current.Detail, previous.Detail, StringComparison.OrdinalIgnoreCase) ? previous.Detail : current.Detail
+                    Title = string.Equals(current.BaseTitle, previous.BaseTitle, StringComparison.OrdinalIgnoreCase) ? previous.BaseTitle : current.BaseTitle,
+                    Detail = string.Equals(current.BaseDetail, previous.BaseDetail, StringComparison.OrdinalIgnoreCase) ? previous.BaseDetail : current.BaseDetail
                 };
             }
             updated.Add(current == previous ? previous : current);
@@ -542,6 +856,187 @@ public partial class MainWindow
         ShowNav("Search");
     }
 
+    private void CancelSidebarSearch()
+    {
+        _sidebarSearchGeneration++;
+        var cancellation = _sidebarSearchCancellation;
+        _sidebarSearchCancellation = null;
+        cancellation?.Cancel();
+    }
+
+    private void SuspendSidebarSearch(string reason)
+    {
+        CancelSidebarSearch();
+        _sidebarSearchOffset = 0;
+        _sidebarSearchRevision = null;
+        _sidebarSearchPolicyRevision = null;
+        _sidebarSearchPage = null;
+        _sidebarSearchRows = [];
+        SideList.ItemsSource = _sidebarSearchRows;
+        SideList.IsEnabled = true;
+        SearchPageStatus.Text = reason;
+        SearchPreviousPage.IsEnabled = SearchNextPage.IsEnabled = false;
+        SidebarSearchWork = Task.CompletedTask;
+    }
+
+    private void InvalidateSidebarSearchIfScopeChanged()
+    {
+        if (_sidebarSearchWorkspace is null || ReferenceEquals(_sidebarSearchWorkspace, _shell.Workspace)) return;
+        CancelSidebarSearch();
+        _sidebarSearchWorkspace = null;
+        _sidebarSearchPolicyBlock = null;
+        _sidebarSearchPolicyRevision = null;
+        _sidebarSearchQuery = null;
+        _sidebarSearchOffset = 0;
+        _sidebarSearchRevision = null;
+        _sidebarSearchPage = null;
+        _sidebarSearchRows = [];
+        SidebarSearchWork = Task.CompletedTask;
+        if (_nav != "Search") return;
+        SideList.ItemsSource = _sidebarSearchRows;
+        SideList.IsEnabled = true;
+        SearchPageStatus.Text = "Workspace changed. Search again.";
+        SearchPreviousPage.IsEnabled = SearchNextPage.IsEnabled = false;
+    }
+
+    private void StartSidebarSearch()
+    {
+        var workspace = _shell.Workspace;
+        var scopeChanged = !ReferenceEquals(workspace, _sidebarSearchWorkspace);
+        var queryChanged = _sidebarSearchQuery != _lastSearch;
+        if (scopeChanged || queryChanged)
+        {
+            _sidebarSearchWorkspace = workspace;
+            _sidebarSearchQuery = _lastSearch;
+            _sidebarSearchOffset = 0;
+            _sidebarSearchRevision = null;
+            _sidebarSearchPolicyRevision = null;
+            _sidebarSearchPage = null;
+            if (scopeChanged) _sidebarSearchRows = [];
+        }
+        _sidebarSearchPolicyBlock = workspace?.PolicyBlockReason;
+        if (_sidebarSearchPolicyBlock is { } blocked)
+        {
+            SuspendSidebarSearch(blocked);
+            return;
+        }
+        if (!scopeChanged && !queryChanged && _sidebarSearchCancellation is not null && _sidebarSearchRequestedOffset == _sidebarSearchOffset)
+        {
+            SideList.IsEnabled = false;
+            SideList.ItemsSource = _sidebarSearchRows;
+            return;
+        }
+
+        CancelSidebarSearch();
+        if (workspace is null || string.IsNullOrWhiteSpace(_lastSearch))
+        {
+            _sidebarSearchRows = [];
+            SideList.ItemsSource = _sidebarSearchRows;
+            SideList.IsEnabled = true;
+            SearchPageStatus.Text = workspace is null ? "Open a workspace to search its documents." : "Type a search in Find in Workspace.";
+            SearchPreviousPage.IsEnabled = SearchNextPage.IsEnabled = false;
+            SidebarSearchWork = Task.CompletedTask;
+            return;
+        }
+
+        var cancellation = new CancellationTokenSource();
+        _sidebarSearchCancellation = cancellation;
+        _sidebarSearchRequestedOffset = _sidebarSearchOffset;
+        SideList.IsEnabled = false;
+        SideList.ItemsSource = _sidebarSearchRows;
+        SearchPageStatus.Text = _sidebarSearchRows.Count > 0
+            ? "Searching; previous results cannot be opened."
+            : "Searching workspace documents...";
+        SearchPreviousPage.IsEnabled = SearchNextPage.IsEnabled = false;
+        SidebarSearchWork = SearchSidebarPageAsync(workspace, _lastSearch, _sidebarSearchOffset, _sidebarSearchRevision, workspace.Snapshot.Policy?.Revision,
+            _sidebarSearchGeneration, cancellation);
+    }
+
+    private async Task SearchSidebarPageAsync(WorkspaceSession workspace, string query, int offset, SearchRevision? revision,
+        string? policyRevision, long generation, CancellationTokenSource cancellation)
+    {
+        bool IsCurrent() => !_windowClosed && _nav == "Search" && generation == _sidebarSearchGeneration
+            && ReferenceEquals(workspace, _shell.Workspace) && _shell.OpenWorkspaces.Contains(workspace)
+            && _sidebarSearchQuery == query && _sidebarSearchOffset == offset;
+        void PresentFailure(string message)
+        {
+            _sidebarSearchCancellation = null;
+            _sidebarSearchPage = null;
+            _sidebarSearchPolicyRevision = null;
+            _sidebarSearchRows = [];
+            SideList.ItemsSource = _sidebarSearchRows;
+            SideList.IsEnabled = true;
+            SearchPageStatus.Text = message;
+            SearchPreviousPage.IsEnabled = SearchNextPage.IsEnabled = false;
+        }
+
+        try
+        {
+            var page = await workspace.SearchConsistentPageAsync(query, 50, offset, revision, cancellation.Token);
+            if (!IsCurrent() || cancellation.IsCancellationRequested) return;
+            if (workspace.PolicyBlockReason is { } blocked) { PresentFailure(blocked); return; }
+            if (policyRevision != workspace.Snapshot.Policy?.Revision)
+            {
+                _sidebarSearchOffset = 0;
+                _sidebarSearchRevision = null;
+                CancelSidebarSearch();
+                StartSidebarSearch();
+                return;
+            }
+            _sidebarSearchCancellation = null;
+            _sidebarSearchPage = page;
+            _sidebarSearchPolicyRevision = policyRevision;
+            _sidebarSearchOffset = page.Offset;
+            _sidebarSearchRevision = page.Error is null ? page.Revision : null;
+            _sidebarSearchRows = [.. page.Hits.Select(h => new SideRow(h.Title, h.RelativePath + " — " + h.Snippet, h.Path, h.Line))];
+            SideList.ItemsSource = _sidebarSearchRows;
+            SideList.IsEnabled = true;
+            SearchPageStatus.Text = SearchPagePresentation.Describe(page) + (workspace.IsPreparingContent
+                ? " Still indexing" + (workspace.ContentProgress is { Total: > 0 } progress ? $" ({progress.Processed:N0} of {progress.Total:N0} notes)" : "") + "; some notes may not appear yet. Search again when it finishes."
+                : string.Empty);
+            SearchPreviousPage.IsEnabled = page.Error is null && page.Offset > 0;
+            SearchNextPage.IsEnabled = page.Error is null && page.HasMore && page.Hits.Count > 0;
+            if (page.Error is { } searchError) _shell.StatusMessage = searchError;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested || !IsCurrent()) { }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrent()) PresentFailure("Search canceled. Run the search again.");
+        }
+        catch (Exception ex)
+        {
+            if (!_windowClosed) _shell.ReportUnexpectedError("search workspace", ex);
+            if (IsCurrent()) PresentFailure("Search unavailable: " + Tern.App.Shell.UserProblem.Plain(ex));
+        }
+        finally
+        {
+            if (ReferenceEquals(_sidebarSearchCancellation, cancellation)) _sidebarSearchCancellation = null;
+            cancellation.Dispose();
+        }
+    }
+
+    private void OnSearchPreviousPageClick(object? sender, RoutedEventArgs e) => ChangeSidebarSearchPage(false);
+
+    private void OnSearchNextPageClick(object? sender, RoutedEventArgs e) => ChangeSidebarSearchPage(true);
+
+    private void ChangeSidebarSearchPage(bool next)
+    {
+        if (_nav != "Search" || _sidebarSearchCancellation is not null || _sidebarSearchWorkspace is not { } workspace
+            || !ReferenceEquals(workspace, _shell.Workspace) || workspace.PolicyBlockReason is not null
+            || _sidebarSearchPage is not { Error: null } page) return;
+        if (_sidebarSearchPolicyRevision != workspace.Snapshot.Policy?.Revision)
+        {
+            _sidebarSearchOffset = 0;
+            _sidebarSearchRevision = null;
+            StartSidebarSearch();
+            return;
+        }
+        if (next && page.HasMore) _sidebarSearchOffset = checked(page.Offset + page.Hits.Count);
+        else if (!next && page.Offset > 0) _sidebarSearchOffset = Math.Max(0, page.Offset - 50);
+        else return;
+        StartSidebarSearch();
+    }
+
     private async void OnNavClick(object? sender, RoutedEventArgs e)
     {
         if (sender is Control { Tag: string tag })
@@ -573,21 +1068,65 @@ public partial class MainWindow
     private async void OnTreeSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_libraryRightPress) { FileTree.SelectedItem = null; return; }
-        if (FileTree.SelectedItem is TreeRow selected)
-        {
-            var owner = _shell.OpenWorkspaces.FirstOrDefault(w => WorkspacePaths.PathsEqual(w.Root, selected.FullPath))
-                ?? _shell.WorkspaceForPath(selected.FullPath);
-            if (owner is not null && !ReferenceEquals(owner, _shell.Workspace)) _shell.SelectWorkspace(owner);
-        }
-        if (FileTree.SelectedItem is TreeRow { IsDirectory: false } row)
-        {
-            await OpenDocumentPathAsync(row.FullPath);
-        }
+        if (FileTree.SelectedItem is TreeRow selected) await ActivateTreeRowAsync(selected);
+    }
+
+    private async Task ActivateTreeRowAsync(TreeRow selected)
+    {
+        var owner = _shell.OpenWorkspaces.FirstOrDefault(w => WorkspacePaths.PathsEqual(w.Root, selected.FullPath))
+            ?? _shell.WorkspaceForPath(selected.FullPath);
+        if (owner is not null && !ReferenceEquals(owner, _shell.Workspace)) _shell.SelectWorkspace(owner);
+        if (!selected.IsDirectory) await OpenDocumentPathAsync(selected.FullPath);
     }
 
     private async void OnSideListSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
+        if (_nav == "Search" && _sidebarSearchCancellation is not null) { SideList.SelectedItem = null; return; }
+        if (_nav == "Search" && _sidebarSearchWorkspace?.PolicyBlockReason is { } blocked)
+        {
+            SideList.SelectedItem = null;
+            _shell.SetStatus(blocked, StatusSeverity.Warning);
+            return;
+        }
+        if (_nav == "Search" && SideList.SelectedItem is SideRow
+            && _sidebarSearchWorkspace is { } searchWorkspace
+            && _sidebarSearchPolicyRevision != searchWorkspace.Snapshot.Policy?.Revision)
+        {
+            SideList.SelectedItem = null;
+            _shell.SetStatus("Workspace exclusions changed. Search again to choose a current result.", StatusSeverity.Info);
+            _sidebarSearchOffset = 0;
+            _sidebarSearchRevision = null;
+            StartSidebarSearch();
+            return;
+        }
         if (_libraryRightPress) { SideList.SelectedItem = null; return; }
+        if (_nav == "Search" && SideList.SelectedItem is SideRow { Path: { } searchPath } searchRow
+            && _sidebarSearchWorkspace is { } workspace)
+        {
+            var generation = _sidebarSearchGeneration;
+            SideList.SelectedItem = null;
+            var validation = await ValidateResultActivationAsync(workspace,
+                () => !_windowClosed && _nav == "Search" && generation == _sidebarSearchGeneration
+                    && ReferenceEquals(workspace, _shell.Workspace) && _shell.OpenWorkspaces.Contains(workspace)
+                    && _sidebarSearchRows.Any(candidate => ReferenceEquals(candidate, searchRow)));
+            if (!validation.Current) return;
+            if (validation.Problem is { } problem)
+            {
+                _shell.SetStatus(problem, StatusSeverity.Warning);
+                SuspendSidebarSearch(problem);
+                return;
+            }
+            if (_sidebarSearchPolicyRevision != workspace.Snapshot.Policy?.Revision)
+            {
+                _shell.SetStatus("Workspace exclusions changed. Search again to choose a current result.", StatusSeverity.Info);
+                _sidebarSearchOffset = 0;
+                _sidebarSearchRevision = null;
+                StartSidebarSearch();
+                return;
+            }
+            await OpenDocumentPathAsync(searchPath, Math.Max(1, searchRow.Line));
+            return;
+        }
         if (SideList.SelectedItem is SideRow { SearchQuery: { } query })
         { SideList.SelectedItem = null; _lastSearch = query; ShowWorkspaceSearch(); return; }
         if (SideList.SelectedItem is SideRow { OpenTab: { } tab })
@@ -605,7 +1144,7 @@ public partial class MainWindow
 
     private void OnOutlineSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (OutlineList.SelectedItem is OutlineRow row)
+        if (_shown is { } tab && CurrentDocumentAnalysis(tab) is not null && OutlineList.SelectedItem is OutlineRow row)
         {
             GoToLine(row.Line, 1, focusEditor: false);
             Preview.ScrollToAnchor(row.Anchor);
@@ -621,22 +1160,41 @@ public partial class MainWindow
             .Select(item => new OutlineRow(item.Text, new Thickness(Math.Max(0, item.Level - 1) * 8, 2, 0, 2), item.Line, item.Anchor, item.Level))
             .ToList();
         OutlineList.ItemsSource = rows;
-        this.FindControl<TextBlock>("OutlineCount")!.Text = query.Length == 0 ? $"{rows.Count} headings" : $"{rows.Count} of {_outline.Count} headings";
+        var unavailable = AnalysisUnavailableMessage(_shown);
+        this.FindControl<TextBlock>("OutlineCount")!.Text = unavailable is not null ? rows.Count > 0 ? "Updating — previous headings" : "Analysis unavailable"
+            : query.Length == 0 ? $"{rows.Count} headings" : $"{rows.Count} of {_outline.Count} headings";
         OutlineEmpty.IsVisible = rows.Count == 0;
-        OutlineEmpty.Text = _outline.Count == 0 ? "Add # headings in Source to create an outline." : "No headings match your search.";
+        OutlineEmpty.Text = unavailable ?? (_outline.Count == 0 ? "Add # headings in Source to create an outline." : "No headings match your search.");
     }
 
     private void OnLinkListSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
+        if (_updatingLinkList) return;
+        _selectedLink = LinkList.SelectedItem as LinkRowView;
+        _linkSelectionInvalidated = false;
+        UpdateLinkDetails(navigate: _shown is { } tab && CurrentDocumentAnalysis(tab) is not null);
+    }
+
+    private void UpdateLinkDetails(bool navigate)
+    {
         RepairLinkButton.IsEnabled = false;
-        LinkDetails.IsVisible = LinkList.SelectedItem is LinkRowView;
+        LinkDetails.IsVisible = LinkList.SelectedItem is LinkRowView || _selectedLink is not null || _linkSelectionInvalidated;
         if (LinkList.SelectedItem is LinkRowView row)
         {
-            LinkDetails.Text = $"{row.Status}\nSource: {_shown?.FilePath ?? "Unsaved note"}, line {row.Line}\nDestination: {row.Destination}\n" + (row.IsBroken ? "The workspace could not resolve this file or heading. Choose the correct target below." : row.IsExternal ? "External target; opening is a separate action." : "Local target or heading; checked within the workspace when available.");
-            GoToLine(row.Line, 1, focusEditor: false);
-            RepairLinkButton.IsEnabled = row.IsBroken && _shown is { IsReadOnly: false, FilePath: { } path }
-                && _shell.WorkspaceForPath(path) is not null;
+            var stale = _shown is not { } shown || row.AnalysisRevision != shown.Session.Revision || CurrentDocumentAnalysis(shown) is null;
+            LinkDetails.Text = (stale ? "Analysis is updating; these details are from the previous revision. Repair is unavailable.\n" : "")
+                + $"{row.Status}\nSource: {_shown?.FilePath ?? "Unsaved note"}, line {row.Line}\nDestination: {row.Destination}\n"
+                + (row.IsChecking || row.IsCheckUnavailable ? "Selected-image availability has not been confirmed."
+                    : row.IsBroken ? "The workspace could not resolve this file or heading. Choose the correct target below."
+                    : row.IsExternal ? "External target; opening is a separate action." : "Local target or heading; checked within the workspace when available.");
+            if (navigate) GoToLine(row.Line, 1, focusEditor: false);
+            RepairLinkButton.IsEnabled = !stale && row.IsBroken && _shown is { IsReadOnly: false, FilePath: { } path }
+                && row.AnalysisRevision == _shown.Session.Revision && _shell.WorkspaceForPath(path) is not null;
         }
+        else if (_selectedLink is not null)
+            LinkDetails.Text = "The selected link is hidden by the search. Clear the search to review it again.";
+        else if (_linkSelectionInvalidated)
+            LinkDetails.Text = "The selected link changed or was removed. Select a current link to review it.";
     }
 
     private void OnLinksSearchChanged(object? sender, TextChangedEventArgs e) => RefreshLinks();
@@ -660,29 +1218,87 @@ public partial class MainWindow
         var query = this.FindControl<TextBox>("LinksSearchBox")!.Text?.Trim() ?? string.Empty;
         var rows = _documentLinks.Where(row => row.Text.Contains(query, StringComparison.OrdinalIgnoreCase)
             || row.Destination.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
-        RepairLinkButton.IsEnabled = false;
-        LinkDetails.IsVisible = false;
-        LinkList.SelectedItem = null;
-        LinkList.ItemsSource = rows;
-        this.FindControl<TextBlock>("LinksCount")!.Text = query.Length == 0 ? $"{rows.Length} links" : $"{rows.Length} of {_documentLinks.Count} links";
+        var selected = _selectedLink is null ? null : rows.FirstOrDefault(row => ReferenceEquals(row, _selectedLink));
+        var focused = LinkList.IsKeyboardFocusWithin;
+        var changed = !LinkList.Items.OfType<LinkRowView>().SequenceEqual(rows);
+        _updatingLinkList = true;
+        try
+        {
+            if (changed) LinkList.ItemsSource = rows;
+            LinkList.SelectedItem = selected;
+        }
+        finally { _updatingLinkList = false; }
+        UpdateLinkDetails(navigate: false);
+        if (changed && focused && selected is not null)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_windowClosed || !Equals(LinkList.SelectedItem, selected)) return;
+                var current = FocusManager?.GetFocusedElement();
+                if (current is null || LinkList.IsKeyboardFocusWithin)
+                    (LinkList.ContainerFromItem(selected) as Control)?.Focus(NavigationMethod.Unspecified);
+            }, DispatcherPriority.Loaded);
+        var unavailable = AnalysisUnavailableMessage(_shown);
+        this.FindControl<TextBlock>("LinksCount")!.Text = unavailable is not null ? rows.Length > 0 ? "Updating — previous links" : "Analysis unavailable"
+            : query.Length == 0 ? $"{rows.Length} links" : $"{rows.Length} of {_documentLinks.Length} links";
         LinksEmpty.IsVisible = rows.Length == 0;
-        LinksEmpty.Text = _documentLinks.Count == 0 ? "No links found. Insert a link from the source toolbar." : "No links match your search.";
+        LinksEmpty.Text = unavailable ?? (_documentLinks.Length == 0 ? "No links found. Insert a link from the source toolbar." : "No links match your search.");
     }
+
+    private static bool SameLink(LinkRowView left, LinkRowView right) =>
+        left.Source is { } a && right.Source is { } b && a.Kind == b.Kind
+        && a.Destination == b.Destination && a.Label == b.Label;
 
     private void RefreshPanels()
     {
         RefreshHeadingFolds();
         RefreshHybridSource();
+        if (!RightPanel.IsVisible)
+        {
+            _inspectorRefreshPending = true;
+            UpdateBadges();
+            if (_nav is "Backlinks" or "Broken") SideList.ItemsSource = RowsFor(_nav);
+            return;
+        }
+        _inspectorRefreshPending = false;
+        ObserveUiRefresh?.Invoke(UiRefreshMetric.Inspector);
         RepairLinkButton.IsEnabled = false;
         var owner = _shown?.FilePath is { } path ? _shell.WorkspaceForPath(path) : _shell.Workspace;
         RelatedNotesButton.IsVisible = owner is not null && _shown is { IsReadOnly: false, FilePath: not null };
-        var panel = DocumentPanel.Build(_shown, owner);
+        var linkHealth = owner is null ? null : EnsureLinkHealth(owner);
+        var panel = DocumentPanel.Build(_shown, owner,
+            (source, link, _) => linkHealth?.Result?.SelectedImageAvailable(source, link));
+        var analysisUnavailable = AnalysisUnavailableMessage(_shown);
         _outline = panel.Outline;
         RefreshOutline();
-        TagsEmpty.IsVisible = panel.Tags.Count == 0;
+        TagsEmpty.IsVisible = analysisUnavailable is not null || panel.Tags.Count == 0;
+        TagsEmpty.Text = analysisUnavailable ?? "No tags found. Add supported tag metadata to organize your document.";
         EditTagsButton.IsEnabled = _shown is { IsReadOnly: false };
         RepairLinkButton.IsVisible = panel.Links.Any(link => link.IsBroken);
-        _documentLinks = panel.Links.Select(l => new LinkRowView(l.Label, l.Destination, l.Line, l.IsBroken, l.IsExternal)).ToArray();
+        var nextLinks = panel.Links.Select(l => new LinkRowView(l.Label, l.Destination, l.Line, l.IsBroken, l.IsExternal)
+        { Source = l.Source, AnalysisRevision = _shown?.AnalysisRevision ?? -1,
+            IsChecking = l.IsChecking && linkHealth?.Error is null, IsCheckUnavailable = l.IsChecking && linkHealth?.Error is not null }).ToArray();
+        if (nextLinks.SequenceEqual(_documentLinks)) nextLinks = _documentLinks.ToArray();
+        if (!ReferenceEquals(_linksOwner, _shown) || !WorkspacePaths.Comparer.Equals(_linksSourcePath, _shown?.FilePath))
+        {
+            _selectedLink = null;
+            _linkSelectionInvalidated = false;
+        }
+        else if (_selectedLink is { } selected)
+        {
+            var before = _documentLinks.Where(row => SameLink(row, selected)).ToArray();
+            var after = nextLinks.Where(row => SameLink(row, selected)).ToArray();
+            var occurrence = Array.FindIndex(before, row => ReferenceEquals(row, selected));
+            if (occurrence >= 0 && before.Length == after.Length)
+                _selectedLink = after[occurrence];
+            else
+            {
+                _selectedLink = null;
+                _linkSelectionInvalidated = true;
+            }
+        }
+        _linksOwner = _shown;
+        _linksSourcePath = _shown?.FilePath;
+        _documentLinks = nextLinks;
         RefreshLinks();
         var backlinks = owner is not null && _shown?.FilePath is { } current
             ? owner.Graph.GetBacklinks(current).Select(link => new SideRow(Path.GetFileName(link.SourcePath),
@@ -690,14 +1306,20 @@ public partial class MainWindow
         InspectorBacklinks.ItemsSource = backlinks;
         InspectorBacklinksTitle.Text = $"Linked from ({backlinks.Length})";
         InspectorBacklinksEmpty.IsVisible = backlinks.Length == 0;
-        LinksSummary.Text = panel.LinksChecked == 0 ? string.Empty : panel.LinksBroken == 0 ? $"{panel.LinksChecked} checked" : $"{panel.LinksChecked} checked · {panel.LinksBroken} broken";
-        InfoWords.Text = panel.Info.Words.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
-        InfoSessionWords.Text = _shown is null ? "–" : _shown.WordsWrittenThisSession.ToString("+0;-0;0", System.Globalization.CultureInfo.CurrentCulture);
-        var target = _shown?.Analysis?.FrontMatter is { } frontMatter ? FrontMatterReader.Read(frontMatter.Yaml).TargetWords : null;
-        InfoWordTarget.Text = target is { } goal ? $"{panel.Info.Words:N0} / {goal:N0}" : "Not set";
-        InfoRead.Text = panel.Info.ReadMinutes == 0 ? "–" : $"{panel.Info.ReadMinutes} min";
-        InfoModified.Text = _shown is null ? "–" : DocumentPanel.DescribeAge(panel.Info.ModifiedUtc, DateTime.UtcNow);
-        TagList.ItemsSource = panel.Tags;
+        LinksSummary.Text = analysisUnavailable is not null ? string.Empty
+            : panel.LinksChecking > 0 ? $"{panel.LinksChecked} checked"
+                + (panel.LinksBroken > 0 ? $" · {panel.LinksBroken} broken" : string.Empty)
+                + $" · {panel.LinksChecking} {(linkHealth?.Error is null ? "checking" : "unavailable")}"
+            : panel.LinksChecked == 0 ? string.Empty : panel.LinksBroken == 0 ? $"{panel.LinksChecked} checked" : $"{panel.LinksChecked} checked · {panel.LinksBroken} broken";
+        InfoWords.Text = analysisUnavailable is null ? panel.Info.Words.ToString("N0", System.Globalization.CultureInfo.CurrentCulture) : "–";
+        InfoSessionWords.Text = _shown is null || analysisUnavailable is not null ? "–" : _shown.WordsWrittenThisSession.ToString("+0;-0;0", System.Globalization.CultureInfo.CurrentCulture);
+        var target = analysisUnavailable is null && _shown?.Analysis?.FrontMatter is { } frontMatter ? FrontMatterReader.Read(frontMatter.Yaml).TargetWords : null;
+        InfoWordTarget.Text = analysisUnavailable is not null ? "–" : target is { } goal ? $"{panel.Info.Words:N0} / {goal:N0}" : "Not set";
+        InfoRead.Text = analysisUnavailable is not null || panel.Info.ReadMinutes == 0 ? "–" : $"{panel.Info.ReadMinutes} min";
+        InfoModified.Text = _shown is null || analysisUnavailable is not null ? "–"
+            : panel.Info.ModifiedUtc is null && _shown.FilePath is not null ? "Unknown"
+            : DocumentPanel.DescribeAge(panel.Info.ModifiedUtc, DateTime.UtcNow);
+        TagList.ItemsSource = analysisUnavailable is null ? panel.Tags : [];
         UpdateBadges();
         if (_nav is "Backlinks" or "Broken")
         {
@@ -707,42 +1329,78 @@ public partial class MainWindow
 
     private void UpdateStatus()
     {
+        ObserveUiRefresh?.Invoke(UiRefreshMetric.Status);
         var tab = _shown;
         ContextGuidance.Message = tab is null ? "Open a note or choose File → New document to start writing."
+            : tab.IsContentPending ? tab.ContentLoadError ?? "Loading the restored document; its file has not been changed."
+            : tab.AnalysisError is { } error ? error + " Choose Retry analysis to try again."
+            : tab.IsAnalysisDeferred ? "Analysis is paused for this large note. Source remains editable and saveable; choose Run full analysis when needed."
             : tab.IsReadOnly ? "This note is read-only. Use Save As to create an editable copy, or Export as to share it."
             : _shell.ViewMode == Tern.App.Settings.ViewMode.Reading ? "Use Outline or Find to move through this note. Choose Source or Split to edit it."
             : tab.IsDirty ? "Review your changes in Reading or Split, then choose File → Save to keep them."
             : "Write in Source, check the result in Reading, or use Find to locate text. Export as creates a separate sharing copy.";
-        UpdateCurrentSection();
         UpdateProtection(tab);
         UpdateFirstNoteChecklist();
-        RefreshAuthoringState();
-        StatusEncoding.IsVisible = StatusLineEnding.IsVisible = StatusProfile.IsVisible = tab is not null;
+        StatusEncoding.IsVisible = StatusLineEnding.IsVisible = StatusProfile.IsVisible = tab is { IsContentPending: false };
+        StatusAnalysisButton.IsVisible = tab is not null && (tab.IsAnalysisDeferred || tab.AnalysisError is not null);
+        StatusAnalysisButton.Content = tab?.AnalysisError is not null ? "Retry analysis" : "Run full analysis";
         if (tab is null)
         {
             StatusPath.Text = string.Empty;
-            StatusPosition.Text = string.Empty;
-            Avalonia.Automation.AutomationProperties.SetName(StatusPosition, "Cursor position");
-            StatusWords.Text = string.Empty;
             StatusEncoding.Content = string.Empty;
             StatusLineEnding.Content = string.Empty;
             StatusProfile.Content = string.Empty;
             StatusSaved.Text = string.Empty;
+            UpdateCaretStatus();
             return;
         }
 
-        var caret = Editor.TextArea.Caret;
         StatusPath.Text = tab.FilePath ?? (tab.RecoveredFromPath is { } original
             ? $"Recovered copy of {original} (not saved)" : tab.DisplayName + " (not saved)");
-        StatusPosition.Text = $"Ln {caret.Line}, Col {caret.Column}";
-        Avalonia.Automation.AutomationProperties.SetName(StatusPosition, CurrentSourceLineAnnouncement());
-        StatusWords.Text = Editor.SelectionLength > 0
-            ? $"{Tern.Markdown.MarkdownAnalyzer.CountWords(Editor.SelectedText):N0} selected · {tab.Analysis?.WordCount ?? 0:N0} words"
-            : $"{tab.Analysis?.WordCount ?? 0:N0} words";
         StatusEncoding.Content = "Encoding: " + tab.EncodingText;
         StatusLineEnding.Content = "Line endings: " + tab.LineEndingText;
         StatusProfile.Content = tab.Profile.DisplayName();
+        UpdateCaretStatus();
+    }
+
+    private void UpdateCaretStatus()
+    {
+        UpdateCurrentSection();
+        RefreshAuthoringState();
+        if (_shown is not { } tab)
+        {
+            StatusPosition.Text = string.Empty;
+            Avalonia.Automation.AutomationProperties.SetName(StatusPosition, "Cursor position");
+            StatusWords.Text = string.Empty;
+            return;
+        }
+        var caret = Editor.TextArea.Caret;
+        StatusPosition.Text = $"Ln {caret.Line}, Col {caret.Column}";
+        Avalonia.Automation.AutomationProperties.SetName(StatusPosition, CurrentSourceLineAnnouncement());
+        var count = AnalysisUnavailableMessage(tab) is null && tab.Analysis is { } analysis
+            ? $"{analysis.WordCount:N0} words" : "Word count unavailable";
+        StatusWords.Text = Editor.SelectionLength > 0
+            ? $"{Tern.Markdown.MarkdownAnalyzer.CountWords(Editor.SelectedText):N0} selected · {count}" : count;
         UpdateResponsiveStatus();
+    }
+
+    private static string? AnalysisUnavailableMessage(Tern.App.Documents.DocumentTab? tab) =>
+        tab is null ? null
+        : tab.IsContentPending ? "The restored document has not loaded."
+        : tab.AnalysisError is { } error ? error + " Choose Retry analysis."
+        : tab.IsAnalysisDeferred ? "Analysis is paused for this large note. Choose Run full analysis."
+        : tab.IsAnalysisPending || tab.Analysis is null || tab.AnalysisRevision != tab.Session.Revision || tab.Analysis.Profile != tab.Profile
+            ? "Analysis is updating." : null;
+
+    private static MarkdownAnalysis? CurrentDocumentAnalysis(Tern.App.Documents.DocumentTab tab) =>
+        tab.AnalysisRevision == tab.Session.Revision && tab.Analysis is { } analysis && analysis.Profile == tab.Profile
+            ? analysis : null;
+
+    private void OnRunFullAnalysisClick(object? sender, RoutedEventArgs e)
+    {
+        if (_shown is not { } tab) return;
+        tab.RequestFullAnalysis();
+        UpdateStatus();
     }
 
     private void OnEncodingClick(object? sender, RoutedEventArgs e) => ShowEncodingPicker(_shown?.IsReadOnly == true);
@@ -834,7 +1492,7 @@ public partial class MainWindow
         if (items is null)
         {
             e.Handled = true;
-            _shell.StatusMessage = "Drop local Markdown files or folders to open them, or PNG, JPEG, GIF, WebP or BMP images to insert them. Paste text with Ctrl+V.";
+            _shell.StatusMessage = "Drop local Markdown files or folders to open them, or PNG, JPEG, GIF, WebP or BMP images to insert them. " + PasteTextInstruction();
             return;
         }
 

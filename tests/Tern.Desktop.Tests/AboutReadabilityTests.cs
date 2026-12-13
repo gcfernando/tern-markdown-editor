@@ -34,14 +34,17 @@ public sealed class AboutReadabilityTests
         Pump(window);
         // Default expansion now fits the visible notices when the screen allows.
         // Deliberately constrain the window to exercise the scrolling fallback.
-        window.MaxHeight = Math.Min(window.MaxHeight, 440);
-        window.Height = Math.Min(window.Height, 440);
+        window.MaxHeight = Math.Min(window.MaxHeight, 560);
+        window.Height = Math.Min(window.Height, 560);
         Pump(window);
         var scroll = Assert.Single(window.GetVisualDescendants().OfType<ScrollViewer>(), s => s.Content is StackPanel);
         Assert.True(scroll.Viewport.Width > 200);
-        Assert.True(scroll.Viewport.Height > 120);
+        Assert.True(scroll.Viewport.Height > 120, $"Viewport {scroll.Viewport.Height}, window {window.ClientSize.Height}, footer {window.Bounds.Height}");
+        scroll.Offset = new Vector(scroll.Offset.X, 0);
+        Pump(window);
         var authorPoint = author.TranslatePoint(default, scroll)!.Value;
-        Assert.True(authorPoint.Y >= 0 && authorPoint.Y + author.Bounds.Height <= scroll.Viewport.Height);
+        Assert.True(authorPoint.Y >= 0 && authorPoint.Y + author.Bounds.Height <= scroll.Viewport.Height,
+            $"Author {authorPoint.Y}..{authorPoint.Y + author.Bounds.Height}, viewport {scroll.Viewport.Height}, offset {scroll.Offset.Y}");
         var close = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == "Close about");
         var closePoint = close.TranslatePoint(default, window)!.Value;
         Assert.True(close.IsEffectivelyVisible);

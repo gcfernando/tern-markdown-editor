@@ -9,6 +9,9 @@ namespace Tern.Desktop.Tests;
 
 public sealed partial class AIWritingWorkflowTests
 {
+    private static readonly string[] ExpectedModels = ["model-one", "model-two", "model-one"];
+    private static readonly string[] ExpectedMessageRoles = ["system", "user"];
+
     [AvaloniaFact]
     public async Task A_failed_check_on_another_connection_invalidates_an_earlier_pass_before_switching_back()
     {
@@ -56,7 +59,7 @@ public sealed partial class AIWritingWorkflowTests
         f.Window.AIWorkspace.Select(FirstId);
         Click(Find<Button>(panel, "Finish report"));
         await Until(() => checkedModels.Count == 3 && !Find<Button>(panel, "Cancel").IsEnabled);
-        Assert.Equal(new[] { "model-one", "model-two", "model-one" }, checkedModels);
+        Assert.Equal(ExpectedModels, checkedModels);
         Assert.Contains(issue, panel.CurrentReportIssues);
         Assert.Equal(1, pickerCalls);
     }
@@ -78,7 +81,7 @@ public sealed partial class AIWritingWorkflowTests
         string Report(string recommendation, string title) => JsonSerializer.Serialize(new
         {
             title, hasDecision = false, headline = "What is the budget position?", recommendation,
-            findings = new[] { new { title = "Conditional budget", kind = "Fact", detail = fact, evidenceIds = new[] { 1 } } },
+            findings = new[] { new { title = "Conditional budget", kind = "Fact", detail = fact, evidenceIds = EvidenceIds } },
             evidence = new[] { new { id = 1, sourceId = 1, fact, quote = fact } },
         });
         var revisionStarted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -92,7 +95,7 @@ public sealed partial class AIWritingWorkflowTests
                 revisions++;
                 using var wire = JsonDocument.Parse(body);
                 var messages = wire.RootElement.GetProperty("messages").EnumerateArray().ToArray();
-                Assert.Equal(new[] { "system", "user" }, messages.Select(item => item.GetProperty("role").GetString()));
+                Assert.Equal(ExpectedMessageRoles, messages.Select(item => item.GetProperty("role").GetString()));
                 // The system prompt describes the fresh-task policy; only current task data belongs in the user message.
                 Assert.DoesNotContain("EARLIER CONVERSATION", messages[1].GetProperty("content").GetString()!, StringComparison.OrdinalIgnoreCase);
                 revisionStarted.TrySetResult(text);
@@ -133,9 +136,11 @@ public sealed partial class AIWritingWorkflowTests
         if (outcome == 0)
         {
             Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>()).Close();
+            await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
             var callsBefore = reportCalls + checks + revisions;
             f.Window.ShowKnowledgeAssistant();
             panel = Assert.Single(KnowledgePanels(f.Window));
+            await Until(() => Find<Button>(panel, "Finish report").IsEffectivelyVisible);
             Assert.Equal(editedTitle, Find<TextBox>(panel, "Report title").Text);
             Assert.Contains(issue, panel.CurrentReportIssues);
             Assert.True(Find<Button>(panel, "Ask AI to correct these issues").IsEnabled);

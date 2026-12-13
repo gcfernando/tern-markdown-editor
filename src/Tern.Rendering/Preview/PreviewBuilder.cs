@@ -59,7 +59,7 @@ public static class PreviewBuilder
         {
             cancellationToken.ThrowIfCancellationRequested();
             // Markdig refuses pathologically nested input; show the source verbatim rather than nothing.
-            return PlainFallback(text);
+            return PlainFallback(text, cancellationToken);
         }
 
         resolver ??= CreateResolver(options);
@@ -74,7 +74,8 @@ public static class PreviewBuilder
             text.Length,
             worker.LineCount,
             worker.Anchors,
-            worker.DetachedAnchors);
+            worker.DetachedAnchors,
+            cancellationToken);
     }
 
     /// <summary>Creates the resolver a build would use for <paramref name="options"/>.</summary>
@@ -89,11 +90,12 @@ public static class PreviewBuilder
         });
     }
 
-    private static PreviewDocument PlainFallback(string text)
+    private static PreviewDocument PlainFallback(string text, CancellationToken cancellationToken)
     {
-        var lines = new LineIndex(text);
+        var lines = new LineIndex(text, cancellationToken);
         var location = new SourceLocation(1, Math.Max(1, lines.LineCount), 0, text.Length);
-        return new PreviewDocument([new CodeBlockNode(location, null, text, false)], [], TruncationReason.DepthLimit, 1, text.Length, lines.LineCount);
+        return new PreviewDocument([new CodeBlockNode(location, null, text, false)], [], TruncationReason.DepthLimit, 1, text.Length, lines.LineCount,
+            null, null, cancellationToken);
     }
 
     private static int CutPoint(string text, int limit)
@@ -195,7 +197,7 @@ public static class PreviewBuilder
 
         public int LineCount => _lines.LineCount;
 
-        public IReadOnlyList<BlockNode> BuildDocument(MarkdownDocument document) => BuildBlockList(document, 0);
+        public List<BlockNode> BuildDocument(MarkdownDocument document) => BuildBlockList(document, 0);
 
         private void SetTruncation(TruncationReason reason)
         {
@@ -586,7 +588,13 @@ public static class PreviewBuilder
                     break;
                 case ParagraphBlock paragraph:
                     var paragraphInlines = BuildInlines(paragraph.Inline, location, depth);
-                    if (paragraphInlines.Count > 0) target.Add(new ParagraphNode(location, paragraphInlines));
+                    if (paragraphInlines.Count > 0)
+                    {
+                        target.Add(new ParagraphNode(location, paragraphInlines)
+                        {
+                            ReadingParts = ParagraphParts.Create(paragraphInlines, location, _text, _lines.LineOf, _cancellationToken),
+                        });
+                    }
                     break;
                 case ThematicBreakBlock:
                     target.Add(new ThematicBreakNode(location));
@@ -651,7 +659,7 @@ public static class PreviewBuilder
             return new FrontMatterNode(location, FrontMatterReader.Read(yaml), yaml);
         }
 
-        private BlockNode BuildFence(FencedCodeBlock fenced, SourceLocation location)
+        private static BlockNode BuildFence(FencedCodeBlock fenced, SourceLocation location)
         {
             var info = fenced.Info?.Trim() ?? string.Empty;
             var language = info.Split([' ', '\t', '{'], 2, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
@@ -706,6 +714,7 @@ public static class PreviewBuilder
                 .ToList();
             TableRowNode? header = null;
             var body = new List<TableRowNode>();
+            var columns = alignments.Count;
             foreach (var child in table)
             {
                 if (child is not TableRow row || !Spend())
@@ -738,6 +747,7 @@ public static class PreviewBuilder
                 }
 
                 var rowNode = new TableRowNode(Cover(Locate(row.Span), cells), cells, row.IsHeader);
+                columns = Math.Max(columns, cells.Count);
                 if (row.IsHeader && header is null)
                 {
                     header = rowNode;
@@ -754,7 +764,7 @@ public static class PreviewBuilder
                 rows.Add(header);
             }
 
-            return new TableNode(Cover(location, rows), alignments, header, body);
+            return new TableNode(Cover(location, rows), alignments, header, body) { ColumnCount = columns };
         }
 
         private FootnoteSectionNode BuildFootnotes(FootnoteGroup group, SourceLocation location, int depth)

@@ -5,6 +5,9 @@ namespace Tern.UnitTests.Markdown;
 
 public class EditTests
 {
+    private static readonly string[] ExpectedCells = ["A, B", "He said \"Hi\"", "3"];
+    private static readonly string[] ExpectedEscapedCells = ["A", "B", "a\\|b", "tail"];
+
     private static string Apply(string text, EditResult r) => r.ApplyTo(text);
 
     [Fact]
@@ -130,7 +133,7 @@ public class EditTests
     public void Quoted_spreadsheet_cells_keep_delimiters_quotes_and_embedded_lines()
     {
         Assert.True(MarkdownTable.TryFromDelimited("Name,Detail,Count\r\n\"A, B\",\"He said \"\"Hi\"\"\",3\r\nC,\"line one\r\nline two\",4\r\n", out var table));
-        Assert.Equal(new[] { "A, B", "He said \"Hi\"", "3" }, table!.Rows[0]);
+        Assert.Equal(ExpectedCells, table!.Rows[0]);
         Assert.Equal("line one<br>line two", table.Rows[1][1]);
         Assert.Equal(3, table.Columns);
     }
@@ -150,7 +153,7 @@ public class EditTests
         const string text = "before\n\n| A | B |\n| --- | --- |\n| a\\|b | tail |\n";
         var analysis = MarkdownAnalyzer.Analyze(text, MarkdownProfile.Gfm);
         var cells = TableEditor.Cells(text, Assert.Single(analysis.Tables));
-        Assert.Equal(new[] { "A", "B", "a\\|b", "tail" }, cells.Select(cell => text[cell.Range.Start..cell.Range.End]));
+        Assert.Equal(ExpectedEscapedCells, cells.Select(cell => text[cell.Range.Start..cell.Range.End]));
         var selected = TableEditor.CellAt(text, analysis.Tables[0], text.IndexOf("tail", StringComparison.Ordinal));
         Assert.Equal((0, 1), (selected!.Row, selected.Column));
     }

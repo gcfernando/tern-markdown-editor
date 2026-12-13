@@ -29,6 +29,9 @@ public sealed partial class ShellViewModel
 
     public event EventHandler<ErrorReportEventArgs>? ErrorReportRequested;
 
+    /// <summary>Raised after a document is written to disk and the post-save steps have run.</summary>
+    public event EventHandler<DocumentTab>? DocumentSaved;
+
     /// <summary>Test seam: runs before a workspace is told about a saved file so fault injection can throw there.</summary>
     internal Func<Task>? BeforeWorkspaceSavedNotification { get; set; }
 
@@ -41,7 +44,7 @@ public sealed partial class ShellViewModel
         try
         {
             WriteDiagnostic(exception);
-            var report = BuildErrorReport(action, exception, includeMessage: true);
+            var report = BuildErrorReport(action, exception);
             var problem = UserProblem.Explain(exception, $"Something went wrong: {action}", includeMessage: false);
             var text = $"{problem.Title}. Your text is safe. {problem.Why} {problem.Next}";
             SetStatus(text, StatusSeverity.Error);
@@ -56,18 +59,26 @@ public sealed partial class ShellViewModel
     }
 
     /// <summary>Builds a support report. It never contains document text; the message is optional because it may name a path.</summary>
-    internal static string BuildErrorReport(string action, Exception exception, bool includeMessage)
+    internal static string BuildErrorReport(string action, Exception exception)
     {
         var builder = new StringBuilder();
         builder.AppendLine("Tern error report");
         builder.AppendLine("Time (UTC): " + DateTime.UtcNow.ToString("u"));
         builder.AppendLine("Action: " + action);
-        for (var current = exception; current is not null; current = current.InnerException)
+        var pending = new Queue<Exception>();
+        var reported = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        pending.Enqueue(exception);
+        while (pending.TryDequeue(out var current))
         {
+            if (!reported.Add(current)) continue;
             builder.AppendLine("Exception: " + current.GetType().FullName);
-            if (includeMessage) builder.AppendLine("Message: " + current.Message);
-            if (current.StackTrace is { } stack)
-                builder.AppendLine(includeMessage ? stack : new System.Diagnostics.StackTrace(current, false).ToString());
+            builder.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"Error code: 0x{current.HResult:X8}");
+            // Exception messages and physical source paths can include private request data.
+            if (current.StackTrace is not null)
+                builder.AppendLine(new System.Diagnostics.StackTrace(current, false).ToString());
+            if (current is AggregateException aggregate)
+                foreach (var cause in aggregate.InnerExceptions) pending.Enqueue(cause);
+            else if (current.InnerException is { } cause) pending.Enqueue(cause);
         }
         return builder.ToString();
     }
@@ -83,7 +94,7 @@ public sealed partial class ShellViewModel
             {
                 if (File.Exists(file) && new FileInfo(file).Length > 512 * 1024) File.Move(file, file + ".old", overwrite: true);
                 var report = exception is not null
-                    ? BuildErrorReport("unexpected failure", exception, includeMessage: false)
+                    ? BuildErrorReport("unexpected failure", exception)
                     : $"Time (UTC): {DateTime.UtcNow:u}{Environment.NewLine}Status: {severity}";
                 File.AppendAllText(file, report + Environment.NewLine);
             }
@@ -110,7 +121,7 @@ public sealed partial class ShellViewModel
     /// <summary>Last chance before the process ends: write checkpoints for dirty documents without risking a deadlock.</summary>
     public bool TryFlushRecoveryForCrash(TimeSpan timeout)
     {
-        try { return Task.Run(() => _recovery.FlushAllAsync()).Wait(timeout); }
+        try { return _recovery.TryFlushCapturedForCrash(timeout); }
         catch (Exception) { return false; }
     }
 
@@ -179,16 +190,29 @@ public sealed partial class ShellViewModel
                 if (BeforeWorkspaceSavedNotification is { } hook) await hook().ConfigureAwait(true);
                 if (savedText is not null) await workspace.NotifySavedAsync(path, savedText,
                     reportPhase: phase => activity?.Report(phase)).ConfigureAwait(true);
-                if (OpenWorkspaces.Contains(workspace))
-                {
-                    var dirty = Tabs.Where(t => t.FilePath is { } open && SamePath(open, path) && t.IsDirty)
-                        .OrderByDescending(t => ReferenceEquals(t, ActiveTab)).FirstOrDefault();
-                    if (dirty is not null) workspace.SetUnsavedText(path, dirty.CurrentText);
-                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             { warnings.Add("the search index was not updated: " + PlainProblem(ex)); }
+            finally
+            {
+                try
+                {
+                    if (OpenWorkspaces.Contains(workspace))
+                    {
+                        var dirty = Tabs.Where(t => t.FilePath is { } open && SamePath(open, path) && t.IsDirty)
+                            .OrderByDescending(t => ReferenceEquals(t, ActiveTab)).FirstOrDefault();
+                        if (dirty is not null)
+                            workspace.SetUnsavedText(path, dirty.CurrentText, dirty.CaptureAnalysisSnapshot(workspace.Profile));
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                { warnings.Add("unsaved workspace changes could not be refreshed: " + PlainProblem(ex)); }
+            }
         }
+
+        try { DocumentSaved?.Invoke(this, tab); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        { warnings.Add("a save listener failed: " + PlainProblem(ex)); }
 
         if (damaged > 0) warnings.Insert(0, $"{damaged} damaged history version{(damaged == 1 ? string.Empty : "s")} set aside");
         if (warnings.Count == 0) SetStatus("Saved " + tab.DisplayName, StatusSeverity.Success);

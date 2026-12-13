@@ -43,6 +43,27 @@ public sealed class TabContextTests
         menu.Close();
     }
 
+    [AvaloniaFact]
+    public async Task Git_menu_is_disabled_with_a_reason_for_unsaved_tabs_and_files_outside_a_repository()
+    {
+        using var fixture = new DesktopFixture();
+        var unsaved = fixture.Shell.NewDocument("draft");
+        var (enabled, tip) = fixture.Window.GitMenuState(unsaved);
+        Assert.False(enabled);
+        Assert.Contains("Save this file first", tip);
+
+        var path = await fixture.WriteAsync("in-repo.md", "# Saved");
+        var saved = await fixture.Shell.OpenFileAsync(path);
+        Assert.True(fixture.Window.GitMenuState(saved).Enabled);
+
+        var missing = new Tern.Desktop.ViewModels.SideRow("gone.md", "", Path.Combine(Path.GetTempPath(), "gone.md"), 0, IsMissing: true);
+        var (missingEnabled, missingTip) = fixture.Window.GitMenuState(missing);
+        Assert.False(missingEnabled);
+        Assert.Contains("missing", missingTip);
+        var online = new Tern.Desktop.ViewModels.SideRow("cloud.md", "", path, 0, IsOnline: true);
+        Assert.Contains("online-only", fixture.Window.GitMenuState(online).Tip);
+    }
+
     [AvaloniaTheory]
     [InlineData("tab.close", 2)]
     [InlineData("tab.closeAll", 0)]
@@ -61,9 +82,9 @@ public sealed class TabContextTests
         var menu = owner.ContextMenu!;
         menu.Open(owner);
         Dispatcher.UIThread.RunJobs();
-        Assert.Equal(["tab.rename", "tab.copyPath", "tab.reveal", "tab.reopen", "tab.close", "tab.closeAll", "tab.closeRight", "tab.closeOthers"],
+        Assert.Equal(["tab.rename", "tab.copyPath", "tab.reveal", "tab.git", "tab.reopen", "tab.close", "tab.closeAll", "tab.closeRight", "tab.closeOthers"],
             menu.Items.OfType<MenuItem>().Select(item => item.Tag));
-        Assert.IsType<Separator>(menu.Items[4]);
+        Assert.IsType<Separator>(menu.Items[5]);
         var action = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Tag, tag));
         action.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Settle(fixture);

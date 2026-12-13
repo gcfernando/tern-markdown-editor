@@ -7,7 +7,11 @@ namespace Tern.App.Panels;
 
 public sealed record OutlineItem(int Level, string Text, string Anchor, int Line);
 
-public sealed record LinkRow(string Label, string Destination, int Line, bool IsBroken, bool IsExternal);
+public sealed record LinkRow(string Label, string Destination, int Line, bool IsBroken, bool IsExternal)
+{
+    public LinkInfo? Source { get; init; }
+    public bool IsChecking { get; init; }
+}
 
 public sealed record DocumentInfo(int Words, int Characters, int ReadMinutes, DateTime? ModifiedUtc);
 
@@ -21,10 +25,12 @@ public sealed record DocumentPanel(
     IReadOnlyList<string> Tags)
 {
     public static DocumentPanel Empty { get; } = new([], [], 0, 0, new DocumentInfo(0, 0, 0, null), []);
+    public int LinksChecking { get; init; }
 
     private const int WordsPerMinute = 220;
 
-    public static DocumentPanel Build(DocumentTab? tab, WorkspaceSession? workspace)
+    public static DocumentPanel Build(DocumentTab? tab, WorkspaceSession? workspace,
+        Func<string, LinkInfo, IReadOnlyList<string>, bool?>? linkedImageAvailability = null)
     {
         if (tab?.Analysis is not { } analysis)
         {
@@ -43,23 +49,29 @@ public sealed record DocumentPanel(
         {
             var external = link.Destination.Contains("://", StringComparison.Ordinal) || link.Destination.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase);
             var broken = resolved.TryGetValue((link.Line, link.Destination), out var r) && r.IsBroken;
-            if (broken && tab.FilePath is { } source && LinkedImageAccess.IsAvailable(source, link, tab.LinkedImageFiles)) broken = false;
-            links.Add(new LinkRow(string.IsNullOrWhiteSpace(link.Label) ? link.Destination : link.Label, link.Destination, link.Line, broken, external));
+            var checking = false;
+            if (broken && link.Kind == LinkKind.Image && tab.LinkedImageFiles.Count > 0 && tab.FilePath is { } source)
+            {
+                var available = linkedImageAvailability is null
+                    ? LinkedImageAccess.IsAvailable(source, link, tab.LinkedImageFiles)
+                    : linkedImageAvailability(source, link, tab.LinkedImageFiles);
+                if (available == true) broken = false;
+                else if (available is null) { broken = false; checking = true; }
+            }
+            links.Add(new LinkRow(string.IsNullOrWhiteSpace(link.Label) ? link.Destination : link.Label, link.Destination, link.Line, broken, external)
+            { Source = link, IsChecking = checking });
         }
 
-        var checkedCount = links.Count(l => !l.IsExternal);
+        var checkedCount = links.Count(l => !l.IsExternal && !l.IsChecking);
         var brokenCount = links.Count(l => l.IsBroken);
 
         var words = analysis.WordCount;
         var minutes = words == 0 ? 0 : Math.Max(1, (int)Math.Ceiling(words / (double)WordsPerMinute));
-        DateTime? modified = null;
-        if (tab.FilePath is { } file && File.Exists(file))
-        {
-            modified = File.GetLastWriteTimeUtc(file);
-        }
+        var modified = tab.Conflict?.Disk?.LastWriteUtc ?? tab.Session.Baseline?.LastWriteUtc;
 
         var tags = analysis.FrontMatter is { } fm ? FrontMatterReader.Read(fm.Yaml).Tags.ToList() : [];
-        return new DocumentPanel(outline, links, checkedCount, brokenCount, new DocumentInfo(words, analysis.CharacterCount, minutes, modified), tags);
+        return new DocumentPanel(outline, links, checkedCount, brokenCount, new DocumentInfo(words, analysis.CharacterCount, minutes, modified), tags)
+        { LinksChecking = links.Count(link => link.IsChecking) };
     }
 
     /// <summary>"just now", "5 minutes ago", "3 days ago": the modified time in words.</summary>

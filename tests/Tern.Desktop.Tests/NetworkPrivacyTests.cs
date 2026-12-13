@@ -15,6 +15,22 @@ namespace Tern.Desktop.Tests;
 
 public sealed class NetworkPrivacyTests
 {
+    [Fact]
+    public void Formatting_connection_details_excludes_credentials_and_private_url_components()
+    {
+        string secret = Guid.NewGuid().ToString("N");
+        var endpoint = new Uri($"https://user:{secret}@example.test:8443/{secret}?token={secret}#{secret}");
+        var target = new MCPTarget("Test server", endpoint, secret, secret, secret);
+        Assert.Equal("Test server", target.ToString());
+        var inputs = new AIConnectionInputs("service", "protocol", endpoint.AbsoluteUri, "model", secret);
+        Assert.Contains("example.test:8443", inputs.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, inputs.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, (inputs with { Endpoint = secret }).ToString(), StringComparison.Ordinal);
+        var saved = new AIConnectionProfile("id", "Test writer", "protocol", endpoint.AbsoluteUri, "model",
+            DiscoveryEndpoint: endpoint.AbsoluteUri, WorkspaceId: secret);
+        Assert.Equal("Test writer", saved.ToString());
+    }
+
     private const string Svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"10\"><rect width=\"20\" height=\"10\"/></svg>";
     private const string Url = "https://images.example/pixel.svg";
 
@@ -143,7 +159,29 @@ public sealed class NetworkPrivacyTests
     }
 
     [AvaloniaFact]
-    public void Offline_toggle_keeps_the_warning_when_preferences_cannot_be_saved()
+    public async Task A_stale_consent_action_does_not_trust_a_document_without_remote_images()
+    {
+        using var fixture = new DesktopFixture();
+        var first = await fixture.WriteAsync("with-remote.md", "![pixel](https://example.com/a.png)");
+        var second = await fixture.WriteAsync("local-only.md", "# Local content");
+        await fixture.Shell.OpenFileAsync(first);
+        fixture.Shell.ViewMode = ViewMode.Source;
+        for (var attempt = 0; attempt < 100 && fixture.Shell.ActiveTab!.Analysis is null; attempt++)
+        { await Task.Delay(10); Avalonia.Threading.Dispatcher.UIThread.RunJobs(); }
+        Assert.NotNull(fixture.Shell.ActiveTab!.Analysis);
+        await fixture.Window.RebuildPreviewAsync();
+        Assert.True(fixture.Window.FindControl<Border>("RemoteImagesBanner")!.IsVisible);
+
+        await fixture.Shell.OpenFileAsync(second);
+        await fixture.Window.RebuildPreviewAsync();
+        Assert.False(fixture.Window.FindControl<Border>("RemoteImagesBanner")!.IsVisible);
+        fixture.Window.FindControl<Button>("AlwaysLoadRemoteImages")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+        Assert.Empty(fixture.Shell.Settings.RemoteImageTrustedFiles);
+    }
+
+    [AvaloniaFact]
+    public async Task Offline_toggle_keeps_the_warning_when_preferences_cannot_be_saved()
     {
         using var fixture = new DesktopFixture();
         var file = Path.Combine(fixture.Shell.Paths.SettingsDirectory, "settings.json");
@@ -155,6 +193,8 @@ public sealed class NetworkPrivacyTests
             toggle.IsChecked = true;
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.True(fixture.Shell.Settings.OfflineMode);
+            for (var attempt = 0; attempt < 300 && !fixture.Shell.StatusMessage.Contains("Settings could not be saved", StringComparison.Ordinal); attempt++)
+            { await Task.Delay(10, TestContext.Current.CancellationToken); Avalonia.Threading.Dispatcher.UIThread.RunJobs(); }
             Assert.Contains("Settings could not be saved", fixture.Shell.StatusMessage);
             Assert.Contains("until you close Tern", fixture.Shell.StatusMessage);
         }
@@ -188,7 +228,7 @@ public sealed class NetworkPrivacyTests
             try { await print.Preparation; Assert.True(print.PageCount > 0); }
             finally { print.Close(); }
             var help = new HelpAnswerView();
-            Assert.True(await help.ShowAsync(markdown, TestContext.Current.CancellationToken, () => true));
+            Assert.True(await help.ShowAsync(markdown, () => true, TestContext.Current.CancellationToken));
             Assert.Null(help.Preview.RemoteImageLoader);
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { }, Avalonia.Threading.DispatcherPriority.Background);
             Assert.Equal(0, calls);

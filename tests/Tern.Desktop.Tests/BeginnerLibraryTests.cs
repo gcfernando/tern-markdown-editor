@@ -126,7 +126,8 @@ public sealed class BeginnerLibraryTests
         Pump(fixture);
         var list = fixture.Window.FindControl<ListBox>("SideList")!;
         Assert.True(list.IsVisible);
-        var row = Assert.Single(list.Items.OfType<SideRow>(), r => r.Path == path);
+        var row = await fixture.WaitForReferenceAsync(path);
+        Assert.Single(list.Items.OfType<SideRow>(), r => r.Path == path);
         Assert.True(row.CanRemoveReference);
         Assert.Equal(missing, row.IsMissing);
         var button = Assert.Single(list.GetVisualDescendants().OfType<Button>(), b => Equals(b.DataContext, row) && AutomationProperties.GetName(b) == "File reference actions");
@@ -183,6 +184,7 @@ public sealed class BeginnerLibraryTests
         await fixture.Shell.OpenFileAsync(path);
         await fixture.Shell.OpenWorkspaceAsync(fixture.Docs);
         fixture.Window.ShowSearchResults("needle");
+        await fixture.Window.SidebarSearchWork;
         Pump(fixture);
         var list = fixture.Window.FindControl<ListBox>("SideList")!;
         Assert.NotEmpty(list.Items.OfType<SideRow>());

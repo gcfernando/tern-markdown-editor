@@ -8,6 +8,54 @@ namespace Tern.Desktop.Tests;
 public sealed class AIConnectionValidationTests
 {
     [Theory]
+    [InlineData("openai", "chat-completions", "max_completion_tokens", "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}")]
+    [InlineData("anthropic", "anthropic-messages", "max_tokens", "{\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}")]
+    public async Task Generation_validation_respects_the_selected_models_catalog_output_limit(
+        string service, string protocol, string field, string reply)
+    {
+        var input = new AIConnectionInputs(service, protocol, AIServices.Get(service).Endpoint,
+            Guid.NewGuid().ToString("N"), "test-key")
+        {
+            Capacity = new(null, 1000) { MaximumOutputTokens = 17 }
+        };
+        using var client = new AIConnectionClient(new Handler(async (request, token) =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+            Assert.Equal(17, body.RootElement.GetProperty(field).GetInt32());
+            return Json(reply);
+        }));
+        var check = await client.ValidateAsync(input, TestContext.Current.CancellationToken);
+        Assert.Equal(input.Model, check.ValidatedModel?.Model);
+    }
+
+    [Fact]
+    public void Compatible_protocols_can_explicitly_advertise_the_same_generation_path()
+    {
+        var catalog = Tern.App.AI.AIConfig.Current;
+        var template = catalog.Protocols.Values.First(protocol => protocol.PathSuffixes.Count > 0);
+        var selected = Tern.App.AI.AIConfig.CloneProtocol(template);
+        selected.Id = Guid.NewGuid().ToString("N");
+        var endpoint = "https://example.test" + template.PathSuffixes[0];
+        var input = new AIConnectionInputs(catalog.Providers.First(service => service.Custom).Id, selected.Id,
+            endpoint, Guid.NewGuid().ToString("N"), "test-key", Settings: selected);
+        Assert.DoesNotContain("endpoint", AIConnectionRules.Errors(input).Keys);
+        selected.RejectPathSuffixes = [template.PathSuffixes[0]];
+        Assert.Contains("endpoint", AIConnectionRules.Errors(input).Keys);
+    }
+
+    [Fact]
+    public void Both_configured_roles_respect_the_selected_model_identifier_limit()
+    {
+        var opaque = Guid.NewGuid().ToString("N");
+        var input = new AIConnectionInputs("compatible", "chat-completions", "https://example.test/generate",
+            opaque, "test-key", FastModel: opaque);
+        using var settings = Tern.App.AI.AIConfig.ForRequest(new Dictionary<string, int> { ["modelLength"] = opaque.Length });
+        Assert.DoesNotContain("model", AIConnectionRules.Errors(input).Keys);
+        Assert.Contains("model", AIConnectionRules.Errors(input with { FastModel = opaque + "x" }).Keys);
+        Assert.Contains("model", AIConnectionRules.Errors(input with { Model = opaque + "x" }).Keys);
+    }
+
+    [Theory]
     [InlineData("openai", "chat-completions", "https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/models")]
     [InlineData("anthropic", "anthropic-messages", "https://api.anthropic.com/v1/messages", "https://api.anthropic.com/v1/models")]
     [InlineData("ollama", "ollama-chat", "http://localhost:11434/api/chat", "http://localhost:11434/api/tags")]
@@ -198,6 +246,24 @@ public sealed class AIConnectionValidationTests
     {
         using var client = new AIConnectionClient(new Handler((_, _) => Task.FromResult(Json("{\"message\":{\"content\":\"OK\"}}"))));
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.ValidateAsync(new AIConnectionInputs("openai", "chat-completions", AIServices.Get("openai").Endpoint, "model", "test-key"), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("openai", "chat-completions")]
+    [InlineData("anthropic", "anthropic-messages")]
+    [InlineData("ollama", "ollama-chat")]
+    public async Task Generation_validation_reports_connection_loss_without_replaying_or_exposing_transport_details(string service, string protocol)
+    {
+        int calls = 0;
+        using var client = new AIConnectionClient(new Handler((_, _) =>
+        {
+            calls++;
+            throw new HttpRequestException("synthetic private transport detail");
+        }));
+        var input = new AIConnectionInputs(service, protocol, AIServices.Get(service).Endpoint, Guid.NewGuid().ToString("N"), "synthetic");
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => client.ValidateAsync(input, TestContext.Current.CancellationToken));
+        Assert.Equal(Tern.App.AI.AIConfig.Message("err.connectionFailed"), failure.Message);
+        Assert.Equal(1, calls);
     }
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };

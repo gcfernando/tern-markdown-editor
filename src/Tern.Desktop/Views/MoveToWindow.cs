@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -14,7 +15,7 @@ public sealed class MoveToWindow : Window
 
     public MoveToWindow(string itemName, string workspaceRoot, IReadOnlyList<string> destinations)
     {
-        DialogParts.Setup(this, "Move " + itemName, 520, 460, DialogGuidance.Move);
+        DialogParts.Setup(this, "Move " + itemName, 520, 460, DialogGuidance.Move, sizeFamily: DialogSizeFamily.MoveTo);
         var list = new ListBox
         {
             ItemsSource = destinations.Select(d => new Choice(d, Label(workspaceRoot, d))).ToList(),

@@ -12,9 +12,14 @@ public sealed record IndexProgress(int Processed, int Total, string? CurrentPath
 
 /// <param name="Scanned">Files found by the scan.</param>
 /// <param name="Indexed">Files (re)written to the index because their content changed.</param>
-/// <param name="Unchanged">Files skipped because mtime+size, or failing that the content hash, matched.</param>
+/// <param name="Unchanged">Files skipped because a verified content version, or failing that the content hash, matched.</param>
 /// <param name="Failed">Files that could not be read (locked, vanished); their previous index entry is kept.</param>
-public sealed record IndexingSummary(int Scanned, int Indexed, int Unchanged, int Removed, int Failed, TimeSpan Elapsed, bool IndexWasRecreated);
+public sealed record IndexingSummary(int Scanned, int Indexed, int Unchanged, int Removed, int Failed, TimeSpan Elapsed, bool IndexWasRecreated,
+    bool IsComplete = true)
+{
+    /// <summary>False when an incomplete rebuild left the previous index in place.</summary>
+    public bool WasPublished { get; init; } = true;
+}
 
 /// <summary>
 /// Keeps a <see cref="SearchIndex"/> in step with a workspace: background initial indexing with progress and
@@ -25,12 +30,10 @@ public sealed record IndexingSummary(int Scanned, int Indexed, int Unchanged, in
 public sealed class WorkspaceIndexer : IDisposable
 {
     private const int BatchSize = 200;
-    private const int WriteThreshold = 2500;
 
     private readonly string _root;
     private readonly SearchIndex _index;
-    private readonly WorkspaceScanOptions _options;
-    private readonly WorkspaceFilter _filter;
+    private volatile WorkspaceFilter _filter;
     private readonly MarkdownProfile _profile;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private WorkspaceWatcher? _watcher;
@@ -40,26 +43,43 @@ public sealed class WorkspaceIndexer : IDisposable
     {
         _root = WorkspacePaths.Normalize(root);
         _index = index;
-        _options = options ?? new WorkspaceScanOptions();
-        _filter = new WorkspaceFilter(_root, _options);
+        _filter = new WorkspaceFilter(_root, options);
         _profile = profile;
         Overlay = overlay ?? new OverlayStore(_root, profile);
     }
 
     public OverlayStore Overlay { get; }
 
-    /// <summary>Set while a workspace is prepared so link reading and indexing share one disk read per file.</summary>
+    /// <summary>Set while a workspace is prepared so link reading and indexing can share verified disk reads.</summary>
     public SharedFileReads? SharedReads { get; set; }
+
+    internal Func<string, FileContentStamp?> ContentStamp { get; set; } = FileIdentity.TryGetContentStamp;
+    internal Action<string>? BeforeContentRead { get; set; }
+    internal Action<string>? AfterContentRead { get; set; }
 
     /// <summary>Raised when a background update triggered by an attached watcher fails unexpectedly.</summary>
     public event EventHandler<Exception>? BackgroundError;
 
-    public SearchService CreateSearchService() => new(_index, Overlay);
+    public SearchService CreateSearchService(Func<string, bool>? includeOverlay = null) => new(_index, Overlay, includeOverlay);
 
     /// <summary>Makes search results reflect <paramref name="text"/> for <paramref name="path"/> without writing anything to disk or to the index.</summary>
     public void SetOverlay(string path, string text) => Overlay.Set(path, text);
 
+    internal void SetOverlay(string path, string text, Func<MarkdownAnalysis?>? tryGetAnalysis) =>
+        Overlay.Set(path, text, tryGetAnalysis);
+
     public void ClearOverlay(string path) => Overlay.Clear(path);
+
+    public void RefreshPolicy()
+        => SetPolicy(new WorkspaceFilter(_root, _filter.Options, requireReadableIgnoreFile: true));
+
+    /// <summary>Uses the same captured admission policy as the current workspace scan.</summary>
+    public void SetPolicy(WorkspaceFilter policy)
+    {
+        if (!WorkspacePaths.PathsEqual(_root, policy.Root))
+            throw new ArgumentException("Policy belongs to another workspace.", nameof(policy));
+        _filter = policy;
+    }
 
     /// <summary>Feeds the watcher's change sets into <see cref="ApplyChangesAsync"/>.</summary>
     public void Attach(WorkspaceWatcher watcher)
@@ -78,7 +98,7 @@ public sealed class WorkspaceIndexer : IDisposable
         }
     }
 
-    /// <summary>Scans the workspace and brings the index in line with it. Safe to call repeatedly; unchanged files cost one stat.</summary>
+    /// <summary>Scans the workspace and brings the index in line with it, reusing verified unchanged versions where available.</summary>
     public async Task<IndexingSummary> IndexWorkspaceAsync(IProgress<IndexProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -97,7 +117,11 @@ public sealed class WorkspaceIndexer : IDisposable
     {
         if (!WorkspacePaths.PathsEqual(snapshot.Root, _root)) throw new ArgumentException("Snapshot belongs to another workspace.", nameof(snapshot));
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try { return await ReconcileAsync(progress, cancellationToken, snapshot).ConfigureAwait(false); }
+        try
+        {
+            if (snapshot.Policy is { } policy) SetPolicy(policy);
+            return await ReconcileAsync(progress, cancellationToken, snapshot).ConfigureAwait(false);
+        }
         finally { _gate.Release(); }
     }
 
@@ -110,8 +134,41 @@ public sealed class WorkspaceIndexer : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             cancellationToken.ThrowIfCancellationRequested();
-            _index.Reset("Rebuilt at the user's request");
-            return await ReconcileAsync(progress, cancellationToken, snapshot).ConfigureAwait(false);
+            var policy = snapshot.Policy
+                ?? throw new InvalidOperationException("The workspace scan has no exclusion policy. Rescan before rebuilding the index.");
+            EnsureSnapshotPolicyReadable(snapshot, policy);
+            if (!snapshot.IsComplete)
+                throw new InvalidOperationException("The workspace scan is incomplete. Rescan before rebuilding; the existing search index was kept.");
+            void EnsurePolicyUnchanged()
+            {
+                var current = new WorkspaceFilter(_root, policy.Options, requireReadableIgnoreFile: true);
+                if (current.Revision != policy.Revision)
+                    throw new WorkspacePolicyChangedException("Workspace exclusions changed during the rebuild. Rescan before rebuilding the search index.");
+            }
+            EnsurePolicyUnchanged();
+            cancellationToken.ThrowIfCancellationRequested();
+            var candidate = _index.CreateRebuildCandidate();
+            try
+            {
+                using var rebuilding = new WorkspaceIndexer(_root, candidate, policy.Options, _profile)
+                {
+                    SharedReads = SharedReads,
+                    ContentStamp = ContentStamp,
+                    BeforeContentRead = BeforeContentRead,
+                    AfterContentRead = AfterContentRead,
+                };
+                var summary = await rebuilding.IndexSnapshotAsync(snapshot, progress, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                EnsurePolicyUnchanged();
+                if (summary.Failed > 0 || !summary.IsComplete)
+                    return summary with { WasPublished = false };
+                cancellationToken.ThrowIfCancellationRequested();
+                _index.ReplaceWith(candidate, "Rebuilt at the user's request", EnsurePolicyUnchanged, cancellationToken);
+                EnsurePolicyUnchanged();
+                SetPolicy(policy);
+                return summary with { IndexWasRecreated = true };
+            }
+            finally { candidate.DisposeRebuildCandidate(); }
         }
         finally { _gate.Release(); }
     }
@@ -128,6 +185,22 @@ public sealed class WorkspaceIndexer : IDisposable
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>Removes newly excluded cached documents without resuming paused content indexing.</summary>
+    internal async Task RemoveExcludedAsync(WorkspaceFilter policy, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            SetPolicy(policy);
+            var stamps = ReadStamps(out _);
+            var removals = stamps.Keys.Where(path => IsExplicitlyExcluded(path, policy)).ToList();
+            cancellationToken.ThrowIfCancellationRequested();
+            WriteBatch([], removals, null);
+        }
+        finally { _gate.Release(); }
     }
 
     /// <summary>Re-reads one file if it changed on disk; removes it from the index if it is gone.</summary>
@@ -173,74 +246,151 @@ public sealed class WorkspaceIndexer : IDisposable
     {
         var started = DateTime.UtcNow;
         var recreated = _index.WasRecreated;
-        snapshot ??= await new WorkspaceScanner(_options).ScanAsync(_root, null, ct).ConfigureAwait(false);
+        if (snapshot is null)
+        {
+            var policy = new WorkspaceFilter(_root, _filter.Options, requireReadableIgnoreFile: true);
+            snapshot = await new WorkspaceScanner(policy.Options).ScanAsync(policy, cancellationToken: ct).ConfigureAwait(false);
+            SetPolicy(policy);
+        }
+        var filter = _filter;
+        EnsureSnapshotPolicyReadable(snapshot, filter);
         var files = snapshot.Files;
         var stamps = ReadStamps(out var reset);
         recreated |= reset;
 
         var present = new HashSet<string>(files.Select(f => f.RelativePath), WorkspacePaths.Comparer);
-        var removals = stamps.Keys.Where(p => !present.Contains(p)).ToList();
+        var removals = stamps.Keys.Where(path => !present.Contains(path) && (snapshot.IsComplete
+            || IsExplicitlyExcluded(path, filter))).ToList();
 
         var containment = new PhysicalContainment(_root);
         int indexed = 0, unchanged = 0, failed = 0, processed = 0;
         using var bulk = files.Count > BatchSize ? _index.BeginBulkWrite() : null;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // Parsing continues while the previous batch is written, so neither waits for the other.
-        var batches = Channel.CreateBounded<(FileOutcome[] Results, int Count, string Last)>(new BoundedChannelOptions(2) { SingleReader = true, SingleWriter = true });
+        var batches = Channel.CreateBounded<(FileOutcome[] Results, int Count, string Last, IDisposable Reservation)>(
+            new BoundedChannelOptions(2) { SingleReader = true, SingleWriter = true });
         var pendingRemovals = removals;
         // Full-text segments are far cheaper to build in large transactions than in many small ones.
-        var pendingDocuments = new List<IndexedDocument>(WriteThreshold);
-        void FlushDocuments()
+        var pendingDocuments = new List<IndexedDocument>(BatchSize);
+        var pendingTouches = new List<(string RelativePath, IndexStamp Stamp)>();
+        var batchBudget = WorkspaceAnalysisBudget.CapacityBytes / 2;
+        void FlushDocuments(bool canceled = false, bool includeRemovals = true)
         {
-            if (pendingDocuments.Count == 0 && pendingRemovals.Count == 0) return;
-            WriteBatch(pendingDocuments, pendingRemovals, null);
-            pendingDocuments.Clear();
-            pendingRemovals = [];
+            if (pendingDocuments.Count == 0 && pendingTouches.Count == 0 && (canceled || !includeRemovals || pendingRemovals.Count == 0)) return;
+            if (!canceled) stop.Token.ThrowIfCancellationRequested();
+            try { WriteBatch(pendingDocuments, canceled || !includeRemovals ? [] : pendingRemovals, null, pendingTouches); }
+            finally
+            {
+                pendingDocuments.Clear();
+                pendingTouches.Clear();
+                if (includeRemovals) pendingRemovals = [];
+            }
         }
         System.Runtime.ExceptionServices.ExceptionDispatchInfo? producerFailure = null;
         var writer = Task.Run(async () =>
         {
             try
             {
-                await foreach (var (results, count, last) in batches.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
+                await foreach (var (results, count, last, reservation) in batches.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
                 {
-                    ct.ThrowIfCancellationRequested();
-                    var upserts = results.Where(r => r.Document is not null).Select(r => r.Document!).ToList();
-                    pendingDocuments.AddRange(upserts);
-                    if (pendingDocuments.Count >= WriteThreshold) FlushDocuments();
-                    _index.TouchMany(results.Where(r => r.Touch is not null).Select(r => (r.RelativePath, r.Touch!)).ToArray());
-                    indexed += upserts.Count;
-                    unchanged += results.Count(r => r.Document is null && !r.Failed);
-                    failed += results.Count(r => r.Failed);
-                    processed += count;
-                    progress?.Report(new IndexProgress(processed, files.Count, last));
+                    try
+                    {
+                        foreach (var result in results)
+                        {
+                            if (ct.IsCancellationRequested) break;
+                            if (result.Document is not null)
+                            {
+                                pendingDocuments.Add(result.Document);
+                                indexed++;
+                            }
+                            else
+                            {
+                                if (!result.Failed && result.Touch is not null)
+                                    pendingTouches.Add((result.RelativePath, result.Touch));
+                                unchanged += result.Failed ? 0 : 1;
+                                failed += result.Failed ? 1 : 0;
+                            }
+                        }
+
+                        if (!ct.IsCancellationRequested)
+                        {
+                            if (pendingDocuments.Count > 0 || pendingTouches.Count > 0) FlushDocuments(includeRemovals: false);
+                            processed += count;
+                            progress?.Report(new IndexProgress(processed, files.Count, last));
+                        }
+                        else if (pendingDocuments.Count > 0 || pendingTouches.Count > 0) FlushDocuments(canceled: true, includeRemovals: false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        if (pendingDocuments.Count > 0 || pendingTouches.Count > 0) FlushDocuments(canceled: true, includeRemovals: false);
+                        throw;
+                    }
+                    finally
+                    {
+                        pendingDocuments.Clear();
+                        pendingTouches.Clear();
+                        reservation.Dispose();
+                    }
                 }
             }
             catch { stop.Cancel(); throw; }
-            finally { FlushDocuments(); }
+            finally
+            {
+                while (await batches.Reader.WaitToReadAsync().ConfigureAwait(false))
+                    while (batches.Reader.TryRead(out var unread))
+                        unread.Reservation.Dispose();
+                if (ct.IsCancellationRequested) FlushDocuments(canceled: true);
+                else if (!stop.IsCancellationRequested) FlushDocuments();
+                else
+                {
+                    pendingDocuments.Clear();
+                    pendingTouches.Clear();
+                }
+            }
         }, CancellationToken.None);
         try
         {
-            for (var offset = 0; offset < files.Count; offset += BatchSize)
+            for (var offset = 0; offset < files.Count;)
             {
                 stop.Token.ThrowIfCancellationRequested();
-                var chunk = files.Skip(offset).Take(BatchSize).ToList();
+                var chunk = new List<WorkspaceFile>(BatchSize);
+                long chunkBytes = 0;
+                while (offset < files.Count && chunk.Count < BatchSize)
+                {
+                    var file = files[offset];
+                    var estimate = WorkspaceAnalysisBudget.EstimatedBytes(file.Length);
+                    if (chunk.Count > 0 && chunkBytes + estimate > batchBudget) break;
+                    chunk.Add(file);
+                    chunkBytes += estimate;
+                    offset++;
+                }
                 var results = new ConcurrentBag<FileOutcome>();
-                await Parallel.ForEachAsync(
-                    chunk,
-                    new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount - 1, 1, 16), CancellationToken = stop.Token },
-                    (file, token) =>
-                    {
-                        results.Add(Evaluate(file.RelativePath, file.FullPath, file.Length, file.LastWriteUtc, stamps.GetValueOrDefault(file.RelativePath), containment: containment));
-                        return ValueTask.CompletedTask;
-                    }).ConfigureAwait(false);
-                await batches.Writer.WriteAsync((results.ToArray(), chunk.Count, chunk[^1].RelativePath), stop.Token).ConfigureAwait(false);
+                // Reserve the complete chunk before starting workers. Retained results must not
+                // block an aged request while the rest of the same chunk waits behind it.
+                IDisposable? reservation = await WorkspaceAnalysisBudget.AcquireBytesAsync(chunkBytes, stop.Token).ConfigureAwait(false);
+                try
+                {
+                    await Parallel.ForEachAsync(
+                        chunk,
+                        new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount - 1, 1, 16), CancellationToken = stop.Token },
+                        async (file, token) =>
+                        {
+                            using var worker = await WorkspaceAnalysisBudget.AcquireWorkerAsync(token).ConfigureAwait(false);
+                            results.Add(Evaluate(file.RelativePath, file.FullPath, file.Length, file.LastWriteUtc,
+                                stamps.GetValueOrDefault(file.RelativePath), token, containment: containment));
+                        }).ConfigureAwait(false);
+
+                    var outcomes = results.ToArray();
+                    await batches.Writer.WriteAsync((outcomes, chunk.Count, chunk[^1].RelativePath, reservation), stop.Token).ConfigureAwait(false);
+                    reservation = null;
+                }
+                finally { reservation?.Dispose(); }
             }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { producerFailure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); stop.Cancel(); }
         finally { batches.Writer.TryComplete(); }
-        // Always let the writer finish, so work already parsed is committed before this method returns.
+        // Drain the writer before releasing the index; cancellation keeps completed documents but not pending removals.
         await writer.ConfigureAwait(false);
         producerFailure?.Throw();
         ct.ThrowIfCancellationRequested();
@@ -251,7 +401,23 @@ public sealed class WorkspaceIndexer : IDisposable
         }
 
         progress?.Report(new IndexProgress(files.Count, files.Count, null));
-        return new IndexingSummary(files.Count, indexed, unchanged, removals.Count, failed, DateTime.UtcNow - started, recreated);
+        return new IndexingSummary(files.Count, indexed, unchanged, removals.Count, failed, DateTime.UtcNow - started, recreated,
+            snapshot.IsComplete);
+    }
+
+    private static void EnsureSnapshotPolicyReadable(WorkspaceSnapshot snapshot, WorkspaceFilter policy)
+    {
+        var ignorePath = Path.Combine(policy.Root, WorkspaceScanOptions.IgnoreFileName);
+        if (policy.IgnoreFileIsOnlineOnly || policy.IgnoreFileWarning is not null
+            || snapshot.Warnings.Any(warning => warning.Kind == ScanWarningKind.IgnorePolicyUnavailable
+                || warning.Kind == ScanWarningKind.OnlineOnly && WorkspacePaths.PathsEqual(warning.Path, ignorePath)))
+            throw new IOException("Workspace exclusions are unavailable. Make .ternignore available locally and rescan.");
+    }
+
+    private bool IsExplicitlyExcluded(string relativePath, WorkspaceFilter filter)
+    {
+        var path = Path.Combine(_root, relativePath);
+        return !filter.IsDocument(path) || !filter.IsRelevantChange(path);
     }
 
     private async Task<IndexingSummary> ApplyCoreAsync(WorkspaceChangeSet changes, CancellationToken ct)
@@ -286,9 +452,9 @@ public sealed class WorkspaceIndexer : IDisposable
 
         if (folderStructureChanged)
         {
-            WriteBatch([], removalFiles, removalFolders);
+            ct.ThrowIfCancellationRequested();
             var full = await ReconcileAsync(null, ct).ConfigureAwait(false);
-            return full with { Removed = full.Removed + removalFiles.Count + removalFolders.Count };
+            return full;
         }
 
         var stamps = ReadStamps(out var reset);
@@ -301,6 +467,11 @@ public sealed class WorkspaceIndexer : IDisposable
             var full = WorkspacePaths.Normalize(path);
             if (!_filter.IsRelevantChange(full) || !_filter.IsDocument(full))
             {
+                if (WorkspacePaths.IsUnder(_root, full))
+                {
+                    var excluded = WorkspacePaths.GetRelative(_root, full);
+                    if (stamps.ContainsKey(excluded)) removalFiles.Add(excluded);
+                }
                 continue;
             }
 
@@ -330,11 +501,11 @@ public sealed class WorkspaceIndexer : IDisposable
                 continue;
             }
 
-            if (_options.MaxFileSizeBytes is { } cap && info.Length > cap && !CloudFiles.IsOnlineOnly(info.Attributes))
+            if (_filter.Options.MaxFileSizeBytes is { } cap && info.Length > cap && !CloudFiles.IsOnlineOnly(info.Attributes))
             { removalFiles.Add(relative); continue; }
 
             // A watcher event is an explicit hint that something changed, so coarse timestamps must not hide an edit.
-            var outcome = Evaluate(relative, full, info.Length, info.LastWriteTimeUtc, stamps.GetValueOrDefault(relative), trustStat: false);
+            var outcome = Evaluate(relative, full, info.Length, info.LastWriteTimeUtc, stamps.GetValueOrDefault(relative), ct, trustStat: false);
             if (outcome.Document is not null)
             {
                 upserts.Add(outcome.Document);
@@ -354,11 +525,8 @@ public sealed class WorkspaceIndexer : IDisposable
             }
         }
 
-        WriteBatch(upserts, removalFiles, removalFolders);
-        foreach (var (relative, stamp) in touches)
-        {
-            _index.Touch(relative, stamp);
-        }
+        ct.ThrowIfCancellationRequested();
+        WriteBatch(upserts, removalFiles, removalFolders, touches);
 
         return new IndexingSummary(toCheck.Count, indexed, unchanged, removalFiles.Count + removalFolders.Count, failed, DateTime.UtcNow - started, reset);
     }
@@ -391,16 +559,17 @@ public sealed class WorkspaceIndexer : IDisposable
         }
     }
 
-    private void WriteBatch(List<IndexedDocument> upserts, List<string> removals, List<string>? folders)
+    private void WriteBatch(List<IndexedDocument> upserts, List<string> removals, List<string>? folders,
+        List<(string RelativePath, IndexStamp Stamp)>? touches = null)
     {
-        if (upserts.Count == 0 && removals.Count == 0 && (folders is null || folders.Count == 0))
+        if (upserts.Count == 0 && removals.Count == 0 && (folders is null || folders.Count == 0) && (touches is null || touches.Count == 0))
         {
             return;
         }
 
         try
         {
-            _index.Apply(upserts, removals, folders);
+            _index.Apply(upserts, removals, folders, touches);
         }
         catch (SqliteException ex) when (SearchIndex.IsCorruption(ex))
         {
@@ -409,9 +578,11 @@ public sealed class WorkspaceIndexer : IDisposable
         }
     }
 
-    // Reads and extracts one file. Returns "unchanged" cheaply when mtime and size match the stored stamp.
-    private FileOutcome Evaluate(string relative, string fullPath, long length, DateTime lastWriteUtc, IndexStamp? stored, bool trustStat = true, PhysicalContainment? containment = null)
+    // Reads and extracts one file. Only a verified content version can skip the read.
+    private FileOutcome Evaluate(string relative, string fullPath, long length, DateTime lastWriteUtc, IndexStamp? stored,
+        CancellationToken cancellationToken, bool trustStat = true, PhysicalContainment? containment = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!(containment?.Contains(fullPath) ?? WorkspacePaths.IsPhysicallyContained(_root, fullPath)))
         {
             return new FileOutcome(relative, null, null, true);
@@ -432,7 +603,9 @@ public sealed class WorkspaceIndexer : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new FileOutcome(relative, null, null, true); }
         var ticks = lastWriteUtc.Ticks;
-        if (trustStat && stored is not null && stored.Hash != "online-only" && stored.MtimeTicks == ticks && stored.Size == length)
+        var versionBeforeRead = ContentStamp(fullPath);
+        if (trustStat && versionBeforeRead is not null && stored?.ContentVersion == versionBeforeRead
+            && stored.Hash != "online-only" && stored.MtimeTicks == ticks && stored.Size == length)
         {
             return new FileOutcome(relative, null, null, false);
         }
@@ -440,39 +613,57 @@ public sealed class WorkspaceIndexer : IDisposable
         byte[] bytes;
         try
         {
-            var limit = _options.MaxFileSizeBytes ?? DocumentFileService.MaximumEagerLoadBytes;
-            var loaded = SharedReads is { } shared ? shared.Read(fullPath, () => ReadFile(fullPath, limit)) : ReadFile(fullPath, limit);
+            var limit = _filter.Options.MaxFileSizeBytes ?? DocumentFileService.MaximumEagerLoadBytes;
+            var sharing = versionBeforeRead is null ? FileShare.Read : FileShare.ReadWrite | FileShare.Delete;
+            using var fallbackGuard = versionBeforeRead is null
+                ? File.OpenHandle(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read)
+                : null;
+            BeforeContentRead?.Invoke(fullPath);
+            var loaded = SharedReads is { } shared
+                ? shared.Read(fullPath, () => ReadFile(fullPath, limit, sharing, cancellationToken), cancellationToken)
+                : ReadFile(fullPath, limit, sharing, cancellationToken);
             if (loaded is null || loaded.Length > limit) return new FileOutcome(relative, null, null, true);
             // A shared read from before an edit must not be recorded against the newer file.
-            if (loaded.Length != length) loaded = ReadFile(fullPath, limit);
+            if (loaded.Length != length) loaded = ReadFile(fullPath, limit, sharing, cancellationToken);
             if (loaded is null) return new FileOutcome(relative, null, null, true);
             bytes = loaded;
+            AfterContentRead?.Invoke(fullPath);
+            if (ContentStamp(fullPath) != versionBeforeRead)
+                return new FileOutcome(relative, null, null, true);
+            var afterRead = new FileInfo(fullPath);
+            if (!afterRead.Exists || afterRead.Length != length || afterRead.LastWriteTimeUtc.Ticks != ticks)
+                return new FileOutcome(relative, null, null, true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new FileOutcome(relative, null, null, true);
         }
 
-        var stamp = new IndexStamp(ticks, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
+        cancellationToken.ThrowIfCancellationRequested();
+        var stamp = new IndexStamp(ticks, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)), versionBeforeRead);
+        cancellationToken.ThrowIfCancellationRequested();
         if (stored is not null && string.Equals(stored.Hash, stamp.Hash, StringComparison.Ordinal))
         {
             return new FileOutcome(relative, null, stamp, false);
         }
 
         var text = TextFileCodec.Decode(bytes).Text;
-        var content = MarkdownTextExtractor.Extract(relative, text, _profile);
+        cancellationToken.ThrowIfCancellationRequested();
+        var content = MarkdownTextExtractor.Extract(relative, text, _profile, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         return new FileOutcome(relative, new IndexedDocument(relative, content, stamp), null, false);
     }
 
-    private static byte[]? ReadFile(string path, long limit)
+    private static byte[]? ReadFile(string path, long limit, FileShare sharing, CancellationToken cancellationToken)
     {
-        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, sharing);
         var size = RandomAccess.GetLength(handle);
         if (size > limit) return null;
         var bytes = new byte[size];
         for (var total = 0; total < bytes.Length;)
         {
-            var read = RandomAccess.Read(handle, bytes.AsSpan(total), total);
+            cancellationToken.ThrowIfCancellationRequested();
+            var read = RandomAccess.Read(handle, bytes.AsSpan(total, Math.Min(bytes.Length - total, 256 * 1024)), total);
             if (read == 0) throw new EndOfStreamException();
             total += read;
         }

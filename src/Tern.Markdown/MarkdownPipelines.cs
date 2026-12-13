@@ -1,5 +1,6 @@
 using Markdig;
 using Markdig.Extensions.EmphasisExtras;
+using System.Diagnostics.Metrics;
 
 namespace Tern.Markdown;
 
@@ -19,6 +20,8 @@ public enum MarkdownProfile
 public static class MarkdownPipelines
 {
     private static readonly object CancellationContextKey = new();
+    private static readonly Meter ParseMeter = new("Tern.Markdown");
+    private static readonly Counter<long> ParseCounter = ParseMeter.CreateCounter<long>("tern.markdown.parse");
     private static readonly Lazy<MarkdownPipeline> CommonMark = new(() => Build(MarkdownProfile.CommonMark));
     private static readonly Lazy<MarkdownPipeline> Gfm = new(() => Build(MarkdownProfile.Gfm));
     private static readonly Lazy<MarkdownPipeline> Extended = new(() => Build(MarkdownProfile.Extended));
@@ -34,10 +37,12 @@ public static class MarkdownPipelines
     public static Markdig.Syntax.MarkdownDocument Parse(string text, MarkdownProfile profile, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!cancellationToken.CanBeCanceled) return Markdig.Markdown.Parse(text, For(profile));
+        var pipeline = For(profile);
+        ParseCounter.Add(1);
+        if (!cancellationToken.CanBeCanceled) return Markdig.Markdown.Parse(text, pipeline);
         var context = new MarkdownParserContext();
         context.Properties[CancellationContextKey] = cancellationToken;
-        return Markdig.Markdown.Parse(text, For(profile), context);
+        return Markdig.Markdown.Parse(text, pipeline, context);
     }
 
     private static void ObserveCancellation(MarkdownParserContext? context)

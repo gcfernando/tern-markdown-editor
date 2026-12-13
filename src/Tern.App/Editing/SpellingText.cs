@@ -10,7 +10,7 @@ public static class SpellingText
     {
         ArgumentOutOfRangeException.ThrowIfNegative(start);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (start > text.Length - length) throw new ArgumentOutOfRangeException(nameof(length));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, text.Length - start);
         var characters = text.AsSpan(start, length).ToArray();
         IEnumerable<SourceRange> excluded = analysis.CodeBlocks.Select(block => block.Range)
             .Concat(analysis.CodeSpans).Concat(analysis.Links.Select(link => link.Range));

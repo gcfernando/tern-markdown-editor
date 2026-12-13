@@ -8,6 +8,8 @@ namespace Tern.Rendering.Tests;
 
 public sealed class CorpusConstructTests
 {
+    private static readonly string[] ExpectedAnchors = ["same", "same-1"];
+
     [Theory]
     [InlineData(MarkdownProfile.CommonMark, false)]
     [InlineData(MarkdownProfile.Gfm, true)]
@@ -40,7 +42,7 @@ public sealed class CorpusConstructTests
         Assert.Single(nodes.OfType<FrontMatterNode>()); Assert.Single(nodes.OfType<AlertNode>());
         Assert.Single(nodes.OfType<DefinitionListNode>()); Assert.Single(nodes.OfType<FootnoteSectionNode>());
         Assert.Single(nodes.OfType<MathBlockNode>()); Assert.Single(nodes.OfType<DiagramNode>()); Assert.Single(nodes.OfType<DetailsNode>());
-        Assert.Equal(new[] { "same", "same-1" }, nodes.OfType<HeadingNode>().Select(n => n.Anchor));
+        Assert.Equal(ExpectedAnchors, nodes.OfType<HeadingNode>().Select(n => n.Anchor));
         Assert.Contains(nodes.OfType<TextNode>(), n => n.Text.Contains("Nested item", StringComparison.Ordinal));
     }
 

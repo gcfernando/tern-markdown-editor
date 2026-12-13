@@ -1,0 +1,60 @@
+Before making a change
+Project-specific validation
+Tern documentation
+Start here
+Tern v1.0.7 handover
+Status at handover
+Download and run
+Configuration and local data
+Repository standards
+Formatting and configuration
+Security policy
+Reporting a vulnerability
+Third-party notices
+License texts and inventory
+AI connections
+Beginner guide
+1. Write your first note
+Feature inventory and validation
+Source understanding
+Command placement and default shortcuts
+Restore, build and run
+Warning inventory
+Current GUI task guide
+Write and find in any mode
+Learning content sources
+How far each source was read
+Performance scope
+Run benchmarks
+Privacy and network access
+Local data
+Tern 1.0.0-rc.1
+2026-10-26 quality pass still 1.0.0-rc.1
+Tern 1.0.0-rc.2
+Tern 1.0.0
+October 31 2026 rebuild verification
+Tern 1.0.1
+Tern 1.0.2
+Tern 1.0.3
+Tern 1.0.4
+Six-screen usability and shared-style corrections
+Tern 1.0.5
+Tern 1.0.6
+Characters sent to AI
+Tern 1.0.7 unreleased
+Changed performance
+Downloads and releases
+Download and verify
+Find and replace
+Using Find
+Tern user guide
+Interface and modes
+Tern 1.0.5 workflows
+Start, replay and templates
+Third-party license files
+My practice note
+Things to try
+Silverlight Toolkit
+Reactive Extensions
+1. Design envelope
+2. System architecture

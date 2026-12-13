@@ -18,8 +18,10 @@ namespace Tern.Desktop.Tests;
 
 public sealed class ExportHelpIssueTests
 {
+    private static readonly double[] DisplayScales = [1d, 1.5, 2d];
+
     public static IEnumerable<object[]> Layouts => from size in new[] { (900, 560), (1280, 720) }
-        from scale in new[] { 1d, 1.5, 2d }
+        from scale in DisplayScales
         from theme in new[] { ThemeChoice.Midnight, ThemeChoice.Paper }
         select new object[] { size.Item1, size.Item2, scale, theme };
 
@@ -84,6 +86,54 @@ public sealed class ExportHelpIssueTests
         finally { window.Close(); }
     }
 
+    [AvaloniaFact]
+    public async Task Export_worker_rasterizes_nested_svg_like_the_ui_path_and_propagates_cancellation()
+    {
+        const string inner = "<svg width='10' height='10'><rect width='10' height='10' fill='red'/></svg>";
+        var svg = "<svg width='10' height='10'><image href='data:image/svg+xml;base64,"
+            + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(inner)) + "'/></svg>";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(svg);
+        var expected = Tern.PreviewView.SvgRasterizer.RenderPng(bytes);
+        Assert.NotNull(expected);
+
+        var actual = await Task.Run(() => SvgExportRasterizer.Render(bytes, CancellationToken.None));
+        Assert.Equal(expected, actual);
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Task.Run(() => SvgExportRasterizer.Render(bytes, cancellation.Token)));
+    }
+
+    [AvaloniaFact]
+    public async Task Export_raster_admission_can_be_canceled_without_blocking_the_ui_or_later_exports()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes("<svg width='10' height='10'><rect width='10' height='10' fill='red'/></svg>");
+        using var cancellation = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await SvgExportRasterizer.RenderAdmission.WaitAsync();
+        try
+        {
+            var pending = Task.Run(() =>
+            {
+                entered.SetResult();
+                return SvgExportRasterizer.Render(bytes, cancellation.Token);
+            });
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(pending.IsCompleted);
+            Assert.NotNull(SvgExportRasterizer.Render(bytes));
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            cancellation.Cancel();
+            SvgExportRasterizer.RenderAdmission.Release();
+        }
+
+        Assert.NotNull(await Task.Run(() => SvgExportRasterizer.Render(bytes)));
+    }
+
     [Fact]
     public void One_export_shortcut_opens_all_formats_and_unrelated_help_is_blocked_locally()
     {
@@ -95,11 +145,11 @@ public sealed class ExportHelpIssueTests
         Assert.Equal("Ctrl+Alt+Shift+E", migrated.GetGesture(CommandIds.ExportAs));
         foreach (var question in new[] { "Explain photosynthesis", "Write a poem about cats", "Who won the football match?" })
         {
-            Assert.False(GuideQuestionPrompt.CanAnswer(registry, question));
+            Assert.False(GuideQuestionPrompt.CanAnswer(registry, question, cancellationToken: TestContext.Current.CancellationToken));
             Assert.Throws<InvalidOperationException>(() => GuideQuestionPrompt.Build(registry, question, false, AIConnectionRules.DefaultSendCharacters));
         }
         foreach (var question in new[] { "How do I export a PDF?", "How do I search a note?", "Explain Markdown headings" })
-            Assert.True(GuideQuestionPrompt.CanAnswer(registry, question), question);
+            Assert.True(GuideQuestionPrompt.CanAnswer(registry, question, cancellationToken: TestContext.Current.CancellationToken), question);
     }
 
     [AvaloniaFact]
@@ -118,6 +168,26 @@ public sealed class ExportHelpIssueTests
         Assert.False(f.Window.OverlayLayer.IsVisible);
     }
 
+    [AvaloniaFact]
+    public async Task Quick_start_updates_the_save_hint_after_rebinding_or_unassigning_it()
+    {
+        using var f = new DesktopFixture();
+        await f.Window.RunCommandAsync(CommandIds.Welcome);
+        Pump(f.Window);
+        var card = Assert.Single(f.Window.OverlayLayer.Children.OfType<Border>());
+        var hint = Assert.Single(card.GetVisualDescendants().OfType<TextBlock>(),
+            text => text.Text?.StartsWith("1. Write in Source", StringComparison.Ordinal) == true);
+        Assert.Equal("1. Write in Source → 2. Choose Reading → 3. Save with Ctrl+S", hint.Text);
+
+        Assert.True(f.Shell.Registry.SetBinding(CommandIds.Save, "Ctrl+Alt+F12").Succeeded);
+        f.Window.ApplySettings(); Pump(f.Window);
+        Assert.Equal("1. Write in Source → 2. Choose Reading → 3. Save with Ctrl+Alt+F12", hint.Text);
+
+        f.Shell.Registry.ClearBinding(CommandIds.Save);
+        f.Window.ApplySettings(); Pump(f.Window);
+        Assert.Equal("1. Write in Source → 2. Choose Reading → 3. Choose File → Save", hint.Text);
+    }
+
     private static void CheckScrollWidth(Window window)
     {
         foreach (var scroll in window.GetVisualDescendants().OfType<ScrollViewer>().Where(s => s.IsEffectivelyVisible && s.Viewport.Width > 1))
@@ -128,6 +198,6 @@ public sealed class ExportHelpIssueTests
     {
         var folder = Path.Combine(Screenshots.Folder, "export-help-fix"); Directory.CreateDirectory(folder);
         using var bitmap = window.CaptureRenderedFrame(); Assert.NotNull(bitmap);
-        using var stream = File.Create(Path.Combine(folder, name + ".png")); bitmap.Save(stream);
+        using var stream = File.Create(Path.Combine(folder, name + ".png")); bitmap.Save(stream, new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
     }
 }

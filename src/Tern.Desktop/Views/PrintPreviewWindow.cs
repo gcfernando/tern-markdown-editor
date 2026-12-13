@@ -14,7 +14,7 @@ using Tern.App.Shell;
 namespace Tern.Desktop.Views;
 
 /// <summary>Paginated PDF preview with direct printing and optional PDF handoff. Opening it never submits a print job.</summary>
-public sealed class PrintPreviewWindow : Window
+public sealed class PrintPreviewWindow : Window, IDisposable
 {
     private readonly string _markdown;
     private readonly string _title;
@@ -74,7 +74,9 @@ public sealed class PrintPreviewWindow : Window
                 if (progress.WaitingForUser) _printingActivity?.WaitForUser(progress.Phase);
                 else _printingActivity?.Report(progress.Phase, progress.CompletedPages, progress.TotalPages, "pages handed to Windows");
             });
-        DialogParts.Setup(this, "Print preview — " + title, 1080, 860, DialogGuidance.Print, stableViewport: true, guidance: false);
+        DialogParts.Setup(this, "Print preview — " + title, 1080, 860, DialogGuidance.Print, stableViewport: true,
+                    sizeFamily: DialogSizeFamily.Print);
+        CanMaximize = true; CanMinimize = false;
         AutomationProperties.SetName(_page, "Printable PDF page");
         AutomationProperties.SetName(_status, "Print preview status");
         AutomationProperties.SetLiveSetting(_status, AutomationLiveSetting.Polite);
@@ -89,7 +91,7 @@ public sealed class PrintPreviewWindow : Window
             if (!_updatingNavigation && e.NewValue is { } value && (int)value >= 1 && (int)value <= _navigationPages.Length)
                 Navigation = ShowPageAsync(_navigationPages[(int)value - 1]);
         };
-        var zoom = new ComboBox { ItemsSource = new[] { "Fit page", "100%", "150%" }, SelectedIndex = 1, MinWidth = 100 };
+        var zoom = new ComboBox { ItemsSource = new[] { "Fit page", "100%", "150%" }, SelectedIndex = 0, MinWidth = 100 };
         AutomationProperties.SetName(zoom, "Print preview zoom");
         void FitPage()
         {
@@ -121,7 +123,7 @@ public sealed class PrintPreviewWindow : Window
         _count.VerticalAlignment = VerticalAlignment.Center;
         var summary = new Grid { ColumnDefinitions = new("*,Auto"), [!Grid.ColumnSpacingProperty] = GuideParts.Space(16).ToBinding(), Children = { _selectionStatus, _documentPage } };
         Grid.SetColumn(_documentPage, 1);
-        var header = GuideParts.Card(GuideParts.Vertical(controls, summary)); header.Padding = new Thickness(12);
+        var header = GuideParts.Vertical(controls, summary);
         var close = new Button { Content = "Close", IsCancel = true }; close.Click += (_, _) => Close();
         _print.Click += (_, _) => Printing = PrintSelectedAsync();
         _openPdf.Click += async (_, _) => await OpenPrintablePdfAsync();
@@ -136,12 +138,26 @@ public sealed class PrintPreviewWindow : Window
             _all.Focus(NavigationMethod.Unspecified);
             Preparation = PrepareAsync();
         };
-        Closed += (_, _) =>
-        {
-            _closed = true; _lifetime.Cancel(); ++_renderGeneration; _bitmap?.Dispose(); _bitmap = null;
-            if (_renders == 0) _pdf?.Dispose();
-            if (!_running) { CleanupTemporaryPdfs(); _lifetime.Dispose(); }
-        };
+        Closed += (_, _) => Dispose();
+    }
+
+    public void Dispose()
+    {
+        if (_closed) return;
+        _closed = true;
+        _lifetime.Cancel();
+        ++_renderGeneration;
+        _bitmap?.Dispose();
+        _bitmap = null;
+        if (_renders == 0) DisposePreview();
+        if (!_running) { CleanupTemporaryPdfs(); _lifetime.Dispose(); }
+    }
+
+    private void DisposePreview()
+    {
+        _pdf?.Dispose();
+        _pdf = null;
+        _pageRender.Dispose();
     }
 
     private async Task PrepareAsync()
@@ -153,7 +169,7 @@ public sealed class PrintPreviewWindow : Window
         {
             activity.Report("Rendering the printable PDF");
             _result = await Task.Run(() => PdfExporter.Export(_markdown, new PdfExportOptions { Preview = _options, IncludeFrontMatter = false,
-                RemoteImageBytes = _images, SvgImageBytes = SvgExportRasterizer.Render }, token), token);
+                RemoteImageBytes = _images, SvgImageBytesWithCancellation = SvgExportRasterizer.Render }, token), token);
             token.ThrowIfCancellationRequested();
             if (_result.Truncated)
             {
@@ -217,7 +233,7 @@ public sealed class PrintPreviewWindow : Window
         {
             _pageRender.Release(); _renders--; _rendering = _renders > 0;
             if (!_closed) UpdateSelection();
-            else if (_renders == 0) _pdf?.Dispose();
+            else if (_renders == 0) DisposePreview();
         }
     }
 
@@ -368,7 +384,7 @@ public sealed class PrintPreviewWindow : Window
         {
             var start = pages[index];
             while (index + 1 < pages.Length && pages[index + 1] == pages[index] + 1) index++;
-            groups.Add(start == pages[index] ? start.ToString() : $"{start}–{pages[index]}");
+            groups.Add(start == pages[index] ? start.ToString(System.Globalization.CultureInfo.CurrentCulture) : $"{start}–{pages[index]}");
         }
         var text = string.Join(", ", groups);
         return text.Length > 120 ? text[..117] + "…" : text;

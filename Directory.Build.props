@@ -2,6 +2,10 @@
   <PropertyGroup>
     <!-- Release verification can coexist with an open desktop development build. -->
     <BaseOutputPath Condition="'$(TernBuildOutputRoot)' != ''">$(TernBuildOutputRoot)/$(MSBuildProjectName)/bin/</BaseOutputPath>
+    <MSBuildProjectExtensionsPath Condition="'$(TernDistributionBuild)' == 'true'">$(MSBuildProjectDirectory)/obj/distribution/</MSBuildProjectExtensionsPath>
+    <IntermediateOutputPath Condition="'$(TernDistributionBuild)' == 'true'">obj/distribution/$(Configuration)/</IntermediateOutputPath>
+    <MSBuildProjectExtensionsPath Condition="'$(TernDistributionBuild)' == 'true' and '$(TernBundledContent)' != ''">$(MSBuildProjectDirectory)/obj/standalone/</MSBuildProjectExtensionsPath>
+    <IntermediateOutputPath Condition="'$(TernDistributionBuild)' == 'true' and '$(TernBundledContent)' != ''">obj/standalone/$(Configuration)/</IntermediateOutputPath>
     <TargetFramework>net10.0</TargetFramework>
     <!-- Windows-only desktop/test targets share the recorded PDF projection pack. -->
     <WindowsSdkPackageVersion>10.0.19041.57</WindowsSdkPackageVersion>
@@ -9,11 +13,15 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <WarningLevel>0</WarningLevel>
+    <WarningLevel>999</WarningLevel>
+    <!-- Nullable safety is gated while other existing diagnostics are triaged. -->
+    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <Deterministic>true</Deterministic>
-    <Version>1.0.6</Version>
+    <!-- Normalize source and symbol paths in distributable Release assemblies. -->
+    <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release' and $([System.String]::Copy('$(MSBuildProjectDirectory)').StartsWith('$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory), src))'))">true</ContinuousIntegrationBuild>
+    <Version>1.0.7</Version>
     <Authors>Tern contributors</Authors>
     <Product>Tern</Product>
     <NuGetAudit>true</NuGetAudit>

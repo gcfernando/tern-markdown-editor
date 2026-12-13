@@ -16,9 +16,10 @@ internal sealed record LinkTarget(ResourceDecision? Resolution, string Destinati
 /// <summary>A clickable character range of a <see cref="RichTextBlock"/> and the inline runs that draw it.</summary>
 internal sealed record LinkSpan(int Start, int Length, LinkTarget Target, IReadOnlyList<Avalonia.Controls.Documents.Inline> Runs);
 
-internal sealed class LinkInvokedEventArgs(LinkTarget target) : EventArgs
+internal sealed class LinkInvokedEventArgs(LinkTarget target, bool openInNewTab) : EventArgs
 {
     public LinkTarget Target { get; } = target;
+    public bool OpenInNewTab { get; } = openInNewTab;
 }
 
 /// <summary>
@@ -213,6 +214,13 @@ internal sealed class RichTextBlock : SelectableTextBlock
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (e.InitialPressMouseButton == MouseButton.Right && LinkIndexAt(e.GetPosition(this)) is >= 0 and var linkIndex)
+        {
+            ShowLinkMenu(linkIndex);
+            e.Handled = true;
+            return;
+        }
+
         if (!_pressedOnLink || e.InitialPressMouseButton != MouseButton.Left)
         {
             return;
@@ -229,8 +237,19 @@ internal sealed class RichTextBlock : SelectableTextBlock
         var index = LinkIndexAt(point);
         if (index >= 0)
         {
-            Invoke(index);
+            Invoke(index, e.KeyModifiers is KeyModifiers.Shift or KeyModifiers.Control);
         }
+    }
+
+    internal bool HasLinkAt(Point point) => LinkIndexAt(point) >= 0;
+
+    private void ShowLinkMenu(int index)
+    {
+        var open = new MenuItem { Header = "Open" };
+        open.Click += (_, _) => Invoke(index, false);
+        var openNew = new MenuItem { Header = "Open in new tab" };
+        openNew.Click += (_, _) => Invoke(index, true);
+        new ContextMenu { ItemsSource = new[] { open, openNew } }.Open(this);
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -276,9 +295,10 @@ internal sealed class RichTextBlock : SelectableTextBlock
                     return;
                 }
             }
-            else if (e.Key is Key.Enter or Key.Space && e.KeyModifiers == KeyModifiers.None)
+            else if ((e.Key is Key.Enter or Key.Space && e.KeyModifiers == KeyModifiers.None)
+                || (e.Key == Key.Enter && e.KeyModifiers is KeyModifiers.Shift or KeyModifiers.Control))
             {
-                Invoke(_focusedLink);
+                Invoke(_focusedLink, e.KeyModifiers is KeyModifiers.Shift or KeyModifiers.Control);
                 e.Handled = true;
                 return;
             }
@@ -287,7 +307,8 @@ internal sealed class RichTextBlock : SelectableTextBlock
         base.OnKeyDown(e);
     }
 
-    private void Invoke(int index) => LinkInvoked?.Invoke(this, new LinkInvokedEventArgs(_links[index].Target));
+    private void Invoke(int index, bool openInNewTab) =>
+        LinkInvoked?.Invoke(this, new LinkInvokedEventArgs(_links[index].Target, openInNewTab));
 
     private void SetFocusedLink(int index)
     {

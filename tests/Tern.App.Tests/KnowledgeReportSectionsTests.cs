@@ -5,6 +5,9 @@ namespace Tern.App.Tests;
 
 public sealed class KnowledgeReportSectionsTests
 {
+    private static readonly int[] EvidenceIds = [1];
+    private static readonly int[] ExpectedIds = [1, 2];
+
     private static readonly KnowledgeSource A = new(1, @"C:\synthetic", @"C:\synthetic\A.md", "A.md", "A", null, 1, "", "", []);
     private static readonly KnowledgeSource B = A with { Id = 2, Path = @"C:\synthetic\B.md", RelativePath = "B.md", Title = "B" };
     private static readonly (KnowledgeSource Source, string Text)[] Notes =
@@ -13,7 +16,7 @@ public sealed class KnowledgeReportSectionsTests
     private static string Reply(int sourceId, string fact) => JsonSerializer.Serialize(new
     {
         title = "Recorded facts", headline = "What is recorded?", recommendation = fact,
-        findings = new[] { new { title = "Recorded fact", kind = "Fact", detail = fact, evidenceIds = new[] { 1 } } },
+        findings = new[] { new { title = "Recorded fact", kind = "Fact", detail = fact, evidenceIds = EvidenceIds } },
         evidence = new[] { new { id = 1, sourceId, fact, quote = fact, line = 2 } },
     });
     private const string Executive = """{"title":"Recorded facts","headline":"What is recorded?","recommendation":"Alpha and Beta are recorded.","summaryNextAction":"Review the original notes."}""";
@@ -87,9 +90,9 @@ public sealed class KnowledgeReportSectionsTests
                     ? Reply(2, "Beta is recorded.") : Reply(1, "Alpha is recorded."));
             }, CancellationToken.None);
         Assert.Equal(3, calls.Count);
-        Assert.Equal(new[] { 1, 2 }, report.Report.Evidence.Select(item => item.Id));
-        Assert.Equal(new[] { 1, 2 }, report.Report.Evidence.Select(item => item.SourceId));
-        Assert.Equal(new[] { 1, 2 }, report.Report.Findings.SelectMany(item => item.EvidenceIds));
+        Assert.Equal(ExpectedIds, report.Report.Evidence.Select(item => item.Id));
+        Assert.Equal(ExpectedIds, report.Report.Evidence.Select(item => item.SourceId));
+        Assert.Equal(ExpectedIds, report.Report.Findings.SelectMany(item => item.EvidenceIds));
         Assert.Equal("Alpha and Beta are recorded.", report.Report.Recommendation);
         KnowledgeReportBuilder.ValidateEvidence(report.Report, Notes);
         KnowledgeReportBuilder.ValidateManagementContent(report.Report);

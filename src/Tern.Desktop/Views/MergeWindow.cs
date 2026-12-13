@@ -1,9 +1,14 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Tern.Desktop.Themes;
+using Tern.Desktop.Services;
 using Tern.Domain.Merging;
 
 namespace Tern.Desktop.Views;
@@ -32,7 +37,12 @@ public sealed class MergeWindow : Window
     private readonly TextBox _mine = Pane("My version");
     private readonly TextBox _disk = Pane("Version on disk");
     private readonly TextBox _result = new() { AcceptsReturn = true, FontFamily = new FontFamily("Cascadia Code, Consolas, monospace"), MinHeight = 160 };
-    private readonly StackPanel _choices = new() { Orientation = Orientation.Horizontal, [!StackPanel.SpacingProperty] = GuideParts.Space(4).ToBinding() };
+    private readonly WrapPanel _choices = new()
+    {
+        Orientation = Orientation.Horizontal,
+        [!WrapPanel.ItemSpacingProperty] = GuideParts.Space(4).ToBinding(),
+        [!WrapPanel.LineSpacingProperty] = GuideParts.Space(4).ToBinding(),
+    };
     private string _generated = string.Empty;
     private readonly Button _accept = new() { Content = "Accept merged text", IsDefault = true, Classes = { "accent" } };
     private readonly TextBlock _summary = new() { TextWrapping = TextWrapping.Wrap };
@@ -47,7 +57,8 @@ public sealed class MergeWindow : Window
             _picks[conflict] = Pick.Unreviewed;
         }
 
-        DialogParts.Setup(this, $"Merge changes — {name}", 1000, 700, DialogGuidance.Merge);
+        DialogParts.Setup(this, $"Merge changes — {name}", 1000, 700, DialogGuidance.Merge, sizeFamily: DialogSizeFamily.Merge);
+        CanMaximize = true; CanMinimize = false;
         MinWidth = 700;
         MinHeight = 500;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -73,16 +84,23 @@ public sealed class MergeWindow : Window
         cancel.Click += (_, _) => Close((string?)null);
 
         var panes = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*"), [!Grid.ColumnSpacingProperty] = GuideParts.Space(8).ToBinding(), MinHeight = 180 };
-        panes.Children.Add(LabeledPane("Original saved text", _base));
+        var basePane = LabeledPane("Original saved text", _base);
         var minePane = LabeledPane("Your current edits", _mine);
         var diskPane = LabeledPane("Changed file on disk", _disk);
+        panes.Children.Add(basePane);
         panes.Children.Add(minePane);
         panes.Children.Add(diskPane);
         Grid.SetColumn(minePane, 1);
         Grid.SetColumn(diskPane, 2);
+        var paneViews = new[] { basePane, minePane, diskPane };
+        var tabItems = new[] { new TabItem { Header = "Original" }, new TabItem { Header = "Mine" }, new TabItem { Header = "Disk" } };
+        var comparisonTabs = new TabControl { MinHeight = 180 };
+        foreach (var item in tabItems) comparisonTabs.Items.Add(item);
+        AutomationProperties.SetName(comparisonTabs, "Merge comparison views");
+        var comparison = new ContentControl { Content = panes, MinHeight = 180 };
 
-        var previous = new Button { Content = "Previous", Padding = new Thickness(4) };
-        var next = new Button { Content = "Next", Padding = new Thickness(4) };
+        var previous = new Button { Content = "Previous", MinHeight = 36, MinWidth = 88 };
+        var next = new Button { Content = "Next", MinHeight = 36, MinWidth = 88 };
         AutomationProperties.SetName(previous, "Previous conflict");
         AutomationProperties.SetName(next, "Next conflict");
         previous.Click += (_, _) => Step(-1);
@@ -104,11 +122,12 @@ public sealed class MergeWindow : Window
         right.RowDefinitions[1].MinHeight = 180;
         right.RowDefinitions[4].MinHeight = 160;
         right.Children.Add(_summary);
-        right.Children.Add(panes);
+        right.Children.Add(comparison);
         right.Children.Add(_choices);
-        right.Children.Add(new TextBlock { Text = "Merged result (editable)", FontWeight = FontWeight.SemiBold });
+        var resultLabel = new TextBlock { Text = "Merged result (editable)", FontWeight = FontWeight.SemiBold };
+        right.Children.Add(resultLabel);
         right.Children.Add(_result);
-        Grid.SetRow(panes, 1);
+        Grid.SetRow(comparison, 1);
         Grid.SetRow(_choices, 2);
         Grid.SetRow(right.Children[3], 3);
         Grid.SetRow(_result, 4);
@@ -123,8 +142,82 @@ public sealed class MergeWindow : Window
           new Expander { Header = "Line changes (+/−)", Content = _differences },
           new TextBlock { Text = savesOnAccept ? "Accept applies the merged text and saves it to the file." : "Accept puts the merged text in the editor and leaves it unsaved. Review it, then Save.", TextWrapping = TextWrapping.Wrap } } };
         body.Children.Add(new ScrollViewer { Content = conflicts, IsVisible = _conflicts.Count > 0 });
-        body.Children.Add(right);
-        Grid.SetColumn(right, 1);
+        var rightViewport = new ScrollViewer
+        {
+            Content = right,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        AutomationProperties.SetName(rightViewport, "Merge review viewport");
+        body.Children.Add(rightViewport);
+        Grid.SetColumn(rightViewport, 1);
+        void FitReview()
+        {
+            if (rightViewport.Bounds.Height <= 0) return;
+            var minimum = _summary.DesiredSize.Height + right.RowDefinitions[1].MinHeight
+                + _choices.DesiredSize.Height + resultLabel.DesiredSize.Height
+                + right.RowDefinitions[4].MinHeight + right.RowSpacing * 4;
+            var height = Math.Max(minimum, rightViewport.Bounds.Height);
+            if (!double.IsFinite(right.Height) || Math.Abs(right.Height - height) > .5)
+                right.Height = height;
+        }
+        rightViewport.SizeChanged += (_, _) => FitReview();
+        _summary.SizeChanged += (_, _) => FitReview();
+        _choices.SizeChanged += (_, _) => FitReview();
+        resultLabel.SizeChanged += (_, _) => FitReview();
+        var compactComparison = false;
+        var reflowGeneration = 0;
+        void ReflowComparison()
+        {
+            var compact = right.Bounds.Width < GuideParts.Scaled(700);
+            if (compactComparison == compact) return;
+            compactComparison = compact;
+            var focused = FocusManager?.GetFocusedElement() as Control;
+            var focusedPane = Array.FindIndex(paneViews, pane => focused is not null
+                && (ReferenceEquals(pane, focused) || focused.GetVisualAncestors().Contains(pane)));
+            var scrolls = new[] { _base, _mine, _disk }
+                .Select(pane => pane.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault())
+                .Select(scroll => (Scroll: scroll, Offset: scroll?.Offset ?? default))
+                .ToArray();
+            comparison.Content = null;
+            if (compact)
+            {
+                panes.Children.Clear();
+                for (var i = 0; i < paneViews.Length; i++)
+                {
+                    Grid.SetColumn(paneViews[i], 0);
+                    tabItems[i].Content = paneViews[i];
+                }
+                if (focusedPane >= 0) comparisonTabs.SelectedIndex = focusedPane;
+                comparison.Content = comparisonTabs;
+            }
+            else
+            {
+                for (var i = 0; i < paneViews.Length; i++)
+                {
+                    tabItems[i].Content = null;
+                    Grid.SetColumn(paneViews[i], i);
+                    panes.Children.Add(paneViews[i]);
+                }
+                comparison.Content = panes;
+            }
+            var focusAfterReflow = FocusManager?.GetFocusedElement();
+            var generation = ++reflowGeneration;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!IsVisible || generation != reflowGeneration) return;
+                if (focusedPane >= 0 && focused is not null && focused.IsEffectivelyVisible
+                    && (!compact || comparisonTabs.SelectedIndex == focusedPane)
+                    && ReferenceEquals(FocusManager?.GetFocusedElement(), focusAfterReflow))
+                    focused.Focus(NavigationMethod.Unspecified);
+                foreach (var (scroll, offset) in scrolls)
+                    if (scroll is { IsEffectivelyVisible: true }) scroll.Offset = offset;
+            }, DispatcherPriority.Loaded);
+        }
+        right.SizeChanged += (_, _) => ReflowComparison();
+        _result.GotFocus += (_, _) => _result.BringIntoView();
+        foreach (var button in _choices.Children.OfType<Button>())
+            button.GotFocus += (_, _) => button.BringIntoView();
 
         var root = new Grid { Margin = new Thickness(16), RowDefinitions = new RowDefinitions("*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(12).ToBinding() };
         root.Children.Add(body);

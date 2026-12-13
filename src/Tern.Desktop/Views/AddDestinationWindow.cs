@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -15,7 +16,9 @@ public sealed class AddDestinationWindow : Window
 {
     public AddDestinationWindow(string selectedName, string selectedPath, bool isWorkspace, string actionLabel = "Add")
     {
-        DialogParts.Setup(this, "Choose where to add", 500, 480, DialogGuidance.Create, guidance: false);
+        DialogParts.Setup(this, "Choose where to add", 500, 480, DialogGuidance.Create, sizeFamily: DialogSizeFamily.AddDestination);
+        MinWidth = Math.Max(MinWidth, GuideParts.Scaled(360));
+        MinHeight = Math.Max(MinHeight, GuideParts.Scaled(280));
         var selected = DestinationButton(
             (isWorkspace ? "Workspace · " : "Folder · ") + selectedName,
             selectedPath, "Use selected location");
@@ -48,11 +51,8 @@ public sealed class AddDestinationWindow : Window
         Grid.SetRow(scroll, 1);
         Grid.SetRow(actions, 2);
         Content = content;
-        // The scrollable choices may shrink on a small screen; Cancel remains
-        // outside that viewport and every destination can be brought into view.
-        content.SizeChanged += (_, _) => MinHeight = Math.Min(MaxHeight,
-            heading.DesiredSize.Height + actions.DesiredSize.Height + 68
-            + Math.Min(240, Math.Max(96, Math.Max(selected.DesiredSize.Height, outside.DesiredSize.Height))));
+        selected.GotFocus += (_, _) => selected.BringIntoView();
+        outside.GotFocus += (_, _) => outside.BringIntoView();
         Opened += (_, _) => selected.Focus();
         KeyDown += (_, e) =>
         {

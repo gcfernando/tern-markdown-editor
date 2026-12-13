@@ -25,10 +25,10 @@ public sealed class Release104Tests
     public void Conversational_questions_retrieve_grounded_help(string question, string expected)
     {
         var registry = CommandRegistry.CreateDefault();
-        Assert.True(GuideQuestionPrompt.CanAnswer(registry, question));
-        Assert.Contains(expected, GuideQuestionPrompt.OfflineAnswer(registry, question), StringComparison.OrdinalIgnoreCase);
+        Assert.True(GuideQuestionPrompt.CanAnswer(registry, question, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Contains(expected, GuideQuestionPrompt.OfflineAnswer(registry, question, cancellationToken: TestContext.Current.CancellationToken), StringComparison.OrdinalIgnoreCase);
         Assert.EndsWith(question, GuideQuestionPrompt.Build(registry, question, true, AIConnectionRules.DefaultSendCharacters));
-        Assert.NotEmpty(GuideQuestionPrompt.Relevant(registry, question));
+        Assert.NotEmpty(GuideQuestionPrompt.Relevant(registry, question, cancellationToken: TestContext.Current.CancellationToken));
     }
 
     [AvaloniaFact]
@@ -45,7 +45,7 @@ public sealed class Release104Tests
             Assert.True(tutor.Transcript.IsVisible);
             Assert.Contains("offline answer", tutor.Transcript.Text);
             Assert.Contains("connection", tutor.Transcript.Text, StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(CommandIds.AIConnections, GuideQuestionPrompt.Relevant(f.Shell.Registry, tutor.Question.Text!).First().Id);
+            Assert.Equal(CommandIds.AIConnections, GuideQuestionPrompt.Relevant(f.Shell.Registry, tutor.Question.Text!)[0].Id);
             Assert.Contains("Choose service", tutor.Transcript.Text);
             Assert.Contains("add a new AI connection", tutor.Question.Text);
             Capture(window, "help-offline-recovery");
@@ -87,7 +87,7 @@ public sealed class Release104Tests
         Assert.Contains("Export a formatted copy", names);
         Assert.Contains("Review and print a captured document", names);
         Assert.Contains("Ask about Tern and recover from connection errors", names);
-        Assert.Contains(FeatureCatalog.Search(CommandRegistry.CreateDefault(), "recover connection"), f => f.Id.StartsWith("tutorial.1.0.4.", StringComparison.Ordinal));
+        Assert.Contains(FeatureCatalog.Search(CommandRegistry.CreateDefault(), "recover connection", cancellationToken: TestContext.Current.CancellationToken), f => f.Id.StartsWith("tutorial.1.0.4.", StringComparison.Ordinal));
     }
 
     private static void Pump(Window window) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
@@ -95,6 +95,6 @@ public sealed class Release104Tests
     {
         var folder = Path.Combine(Screenshots.Folder, "v1.0.4"); Directory.CreateDirectory(folder);
         using var bitmap = window.CaptureRenderedFrame(); Assert.NotNull(bitmap);
-        using var stream = File.Create(Path.Combine(folder, name + ".png")); bitmap.Save(stream);
+        using var stream = File.Create(Path.Combine(folder, name + ".png")); bitmap.Save(stream, new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
     }
 }

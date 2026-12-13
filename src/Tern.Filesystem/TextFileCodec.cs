@@ -35,7 +35,7 @@ public static class TextFileCodec
 
     public static IReadOnlyList<EncodingOption> AvailableEncodings { get; } = CreateEncodingOptions();
 
-    private static IReadOnlyList<EncodingOption> CreateEncodingOptions()
+    private static System.Collections.ObjectModel.ReadOnlyCollection<EncodingOption> CreateEncodingOptions()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         var choices = new List<EncodingOption>();

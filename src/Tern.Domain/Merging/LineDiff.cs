@@ -3,8 +3,11 @@ namespace Tern.Domain.Merging;
 /// <summary>Splits text into lines that keep their terminators, so merges never alter line endings.</summary>
 public static class LineSplitter
 {
-    public static string[] Split(string text)
+    public static string[] Split(string text) => Split(text, CancellationToken.None);
+
+    public static string[] Split(string text, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (text.Length == 0)
         {
             return [];
@@ -14,6 +17,7 @@ public static class LineSplitter
         var start = 0;
         for (var i = 0; i < text.Length; i++)
         {
+            if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
             var c = text[i];
             if (c == '\n')
             {
@@ -37,15 +41,20 @@ public static class LineSplitter
             lines.Add(text[start..]);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return [.. lines];
     }
 
     /// <summary>Each line without its terminator; an unterminated last line is marked so adding a final newline still counts as a change.</summary>
-    public static string[] Keys(string[] lines)
+    public static string[] Keys(string[] lines) => Keys(lines, CancellationToken.None);
+
+    public static string[] Keys(string[] lines, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var keys = new string[lines.Length];
         for (var i = 0; i < lines.Length; i++)
         {
+            if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             var line = lines[i];
             var end = line.Length;
             while (end > 0 && line[end - 1] is '\n' or '\r') end--;
@@ -108,14 +117,19 @@ public static class LineDiff
     private const long MaxTraceBytes = 8L * 1024 * 1024;
 
     /// <summary>For each index in <paramref name="a"/>, the matching index in <paramref name="b"/> or -1.</summary>
-    public static int[] MatchLines(IReadOnlyList<string> a, IReadOnlyList<string> b)
+    public static int[] MatchLines(IReadOnlyList<string> a, IReadOnlyList<string> b) =>
+        MatchLines(a, b, CancellationToken.None);
+
+    public static int[] MatchLines(IReadOnlyList<string> a, IReadOnlyList<string> b, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var matches = new int[a.Count];
         Array.Fill(matches, -1);
 
         var prefix = 0;
         while (prefix < a.Count && prefix < b.Count && a[prefix] == b[prefix])
         {
+            if ((prefix & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             matches[prefix] = prefix;
             prefix++;
         }
@@ -123,6 +137,7 @@ public static class LineDiff
         var suffix = 0;
         while (suffix < a.Count - prefix && suffix < b.Count - prefix && a[a.Count - 1 - suffix] == b[b.Count - 1 - suffix])
         {
+            if ((suffix & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             matches[a.Count - 1 - suffix] = b.Count - 1 - suffix;
             suffix++;
         }
@@ -131,13 +146,14 @@ public static class LineDiff
         var bMid = b.Count - prefix - suffix;
         if (aMid > 0 && bMid > 0)
         {
-            MyersMatch(a, prefix, aMid, b, prefix, bMid, matches);
+            MyersMatch(a, prefix, aMid, b, prefix, bMid, matches, cancellationToken);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return matches;
     }
 
-    private static void MyersMatch(IReadOnlyList<string> a, int aStart, int n, IReadOnlyList<string> b, int bStart, int m, int[] matches)
+    private static void MyersMatch(IReadOnlyList<string> a, int aStart, int n, IReadOnlyList<string> b, int bStart, int m, int[] matches, CancellationToken cancellationToken)
     {
         var max = Math.Min(n + m, MaxEditDistance);
         var offset = max + 1;
@@ -147,11 +163,13 @@ public static class LineDiff
         var found = false;
         for (var d = 0; d <= max && !found; d++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             // Fall back to an entirely changed middle before exceeding the budget.
             if ((long)(trace.Count + 1) * v.Length * sizeof(int) > MaxTraceBytes) return;
             trace.Add((int[])v.Clone());
             for (var k = -d; k <= d; k += 2)
             {
+                if ((k & 127) == (d & 1)) cancellationToken.ThrowIfCancellationRequested();
                 int x;
                 if (k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1]))
                 {
@@ -165,6 +183,7 @@ public static class LineDiff
                 var y = x - k;
                 while (x < n && y < m && a[aStart + x] == b[bStart + y])
                 {
+                    if ((x & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
                     x++;
                     y++;
                 }
@@ -187,6 +206,7 @@ public static class LineDiff
         var py = m;
         for (var d = trace.Count - 1; d >= 0; d--)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var vd = trace[d];
             var k = px - py;
             int prevK;
@@ -204,6 +224,7 @@ public static class LineDiff
 
             while (px > prevX && py > prevY)
             {
+                if ((px & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
                 px--;
                 py--;
                 matches[aStart + px] = bStart + py;

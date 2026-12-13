@@ -5,7 +5,9 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using System.Text;
 using Tern.Desktop.Services;
+using Tern.App.AI;
 using Tern.App.Shell;
 
 namespace Tern.Desktop.Views;
@@ -16,39 +18,85 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
     public bool DismissWithEscape => false;
 
     private readonly CancellationTokenSource _lifetime = new();
+    private static readonly SemaphoreSlim ConfigurationChecks = new(2, 2);
+    private CancellationTokenSource? _configurationCheck;
+    private int _configurationGeneration;
+    private bool _checkingConfiguration;
+    private string? _configurationFailure;
     private bool _busy;
     private bool _disposed;
-    private readonly TextBox _question;
+    private readonly ProseBox _question;
+    private readonly TextBox _partial = new() { AcceptsReturn = true, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MinHeight = 80, MaxHeight = 220, IsVisible = false };
+    private readonly TextBlock _partialLabel = GuideParts.Body("Receiving an incomplete suggestion. It cannot be reviewed or applied until generation finishes.");
+    private readonly StringBuilder _partialText = new();
+    private static int PartialCharacterLimit => AIConfig.Limit("partialCharacters");
+    private bool _partialTruncated;
+    private int _requestGeneration;
     private readonly ComboBox _connections;
     private readonly bool _writingOnly;
     private bool _refreshingConnections;
-    private Action _refreshStatus = () => { };
+    private Action _checkConfiguration = () => { };
+    private string? _validationFailure;
+    private readonly Func<string, string, CancellationToken, Task<string?>>? _validate;
     internal ActivityScope? CurrentActivity { get; private set; }
+    internal int RequestGeneration => _requestGeneration;
+
+    internal void ShowPartial(int generation, string delta)
+    {
+        if (_disposed || !_busy || _lifetime.IsCancellationRequested || generation != _requestGeneration || delta.Length == 0) return;
+        if (_partialTruncated) return;
+        var first = !_partial.IsVisible;
+        var available = Math.Max(0, PartialCharacterLimit - _partialText.Length);
+        var take = Math.Min(available, delta.Length);
+        if (take > 0 && take < delta.Length && char.IsHighSurrogate(delta[take - 1]) && char.IsLowSurrogate(delta[take])) take--;
+        if (take == 0 && _partialText.Length > 0 && char.IsHighSurrogate(_partialText[^1]) && char.IsLowSurrogate(delta[0]))
+            _partialText.Length--;
+        _partialText.Append(delta.AsSpan(0, take));
+        _partialTruncated = delta.Length > take;
+        _partial.Text = _partialText.ToString() + (_partialTruncated ? "\n\nPreview limited; it does not contain the full reply." : "");
+        _partialLabel.IsVisible = _partial.IsVisible = true;
+        if (first) _partial.BringIntoView();
+    }
+
+    internal void FitAvailableBounds(Size available)
+    {
+        var width = Math.Max(0, available.Width - Margin.Left - Margin.Right);
+        var height = Math.Max(0, available.Height - Margin.Top - Margin.Bottom);
+        MaxWidth = Math.Min(840, width);
+        MaxHeight = height;
+        var contentHeight = Math.Max(0, height - Padding.Top - Padding.Bottom);
+        _question.MinHeight = Math.Min(260, Math.Max(80, contentHeight * .4));
+        _question.MaxHeight = Math.Max(_question.MinHeight, Math.Min(480, contentHeight * .55));
+    }
 
     public AIPromptPanel(string documentName, AIWorkspaceService workspace, Func<string, string, CancellationToken, Task<string>> generate,
-        Action close, Func<Task> configure, Action<string> select, string shortcut = "Ctrl+Shift+Space",
-        Func<string, string, string?>? validate = null, Func<string, Task>? openTools = null,
+        Action close, Func<Task> configure, Action<string> select, string shortcut = "F9",
+        Func<string, string, CancellationToken, Task<string?>>? validate = null, Func<string, Task>? openTools = null,
         ComboBox? scope = null, string? initialAction = null, Action<string>? changeAction = null, bool writingOnly = false,
         bool isEmptyDraft = false, string? initialInstruction = null, ActivityFeed? activities = null)
     {
+        _validate = validate;
         _writingOnly = writingOnly;
         HorizontalAlignment = HorizontalAlignment.Stretch;
-        VerticalAlignment = VerticalAlignment.Center;
-        Margin = new Thickness(16);
-        MaxWidth = 720;
+        VerticalAlignment = VerticalAlignment.Stretch;
         Padding = new Thickness(20);
-        this[!CornerRadiusProperty] = GuideParts.Radius("Popup").ToBinding();
-        BorderThickness = new Thickness(1);
         Classes.Add("ai-writing-workbench");
-        this.Bind(BoxShadowProperty, this.GetResourceObservable(Themes.ThemeManager.Shadow));
-        this.Bind(BackgroundProperty, this.GetResourceObservable("Tern.Surface"));
-        this.Bind(BorderBrushProperty, this.GetResourceObservable("Tern.Border"));
-        var question = _question = new TextBox
+        var question = _question = new ProseBox { MinHeight = 260, MaxHeight = 380, MaxLength = AIConnectionRules.MaximumTotalCharacters };
+        var longLineNotice = GuideParts.Caption("Very long lines use horizontal scrolling so the complete text stays responsive.");
+        longLineNotice.IsVisible = false;
+        void RefreshLongLines()
         {
-            AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 260, MaxHeight = 380,
-            [!TextBox.FontSizeProperty] = GuideParts.Font("Lead").ToBinding(), Padding = new Thickness(12), MaxLength = AIConnectionRules.MaximumSendCharacters,
+            var questionLong = LongLineText.Configure(question);
+            var partialLong = LongLineText.Configure(_partial);
+            longLineNotice.IsVisible = questionLong || partialLong;
+        }
+        _partial.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.TextProperty) RefreshLongLines();
         };
-        AutomationProperties.SetName(question, "AI writing question");
+        question.SetAutomationName("AI writing question");
+        AutomationProperties.SetName(_partial, "Incomplete AI suggestion");
+        _partialLabel.IsVisible = false;
         var connections = _connections = new ComboBox
         {
             MaxWidth = 280,
@@ -66,13 +114,13 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
         AutomationProperties.SetName(validation, "AI writing validation");
         var progress = new ContentControl { IsVisible = false };
         AutomationProperties.SetName(progress, "AI generation progress");
-        var send = new Button { Content = "Generate for review", MinHeight = 42 };
+        var send = new Button { Content = "Generate for review", MinHeight = 36, MinWidth = 88 };
         send.Classes.Add("accent");
         AutomationProperties.SetName(send, "Generate AI suggestion");
-        var cancel = new Button { Content = "Close" };
-        var retry = new Button { Content = "Retry generation", IsVisible = false };
-        var settings = new Button { Content = "Manage connections", Classes = { "flat" } };
-        var tools = new Button { Content = "Open MCP tools", MinHeight = 42, IsVisible = false };
+        var cancel = new Button { Content = "Close", MinHeight = 36, MinWidth = 88 };
+        var retry = new Button { Content = "Retry generation", IsVisible = false, MinHeight = 36, MinWidth = 88 };
+        var settings = new Button { Content = "Manage connections", Classes = { "flat" }, MinHeight = 36, MinWidth = 88 };
+        var tools = new Button { Content = "Open MCP tools", MinHeight = 36, MinWidth = 88, IsVisible = false };
         tools.Classes.Add("accent"); AutomationProperties.SetName(tools, "Open selected MCP tools");
         var promptTitle = GuideParts.Title("");
         var promptHelp = GuideParts.Body("");
@@ -84,26 +132,11 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
         var setup = new Button { Content = "Set up connection", Classes = { "accent" } };
         var setupHint = GuideParts.Caption("Choose Set up connection to add a local or remote writing model.");
         string? failure = null;
-        static string Starter(string? action) => action switch
-        {
-            "Rewrite" => "Rewrite this for clarity while keeping every fact. Preserve meaning, Markdown structure, links, and code. Return only the rewritten Markdown.",
-            "Summarize" => "Summarize the supplied text in up to five concise Markdown bullets. Keep key facts, decisions, and caveats. Return only the bullets.",
-            "Explain" => "Explain the supplied text in plain language for a beginner. Define essential terms and distinguish what the text says from anything uncertain. Return only the explanation in Markdown.",
-            "Extract action items" => "Extract only explicit action items from the supplied text. Return a Markdown checklist with one item per task. Include owners and due dates only when stated. If there are no tasks, return 'No action items found.'",
-            "Proofread" => "Correct spelling, grammar, and punctuation in the supplied text. Preserve tone, meaning, formatting, links, and code. Return only the corrected Markdown.",
-            "Improve headings" => "Improve only the headings. Preserve their levels and all other Markdown.",
-            _ => ""
-        };
+        static string Starter(string? action) => AIConfig.Current.QuickActions.FirstOrDefault(a => a.Id == action)?.Starter ?? "";
         question.Text = initialInstruction ?? Starter(initialAction);
-        foreach (var (label, action, description) in new[]
+        foreach (var quick in AIConfig.Current.QuickActions.Where(a => a.Shortcut))
         {
-            ("Improve selected text", "Rewrite", "Suggest clearer wording for the selected text."),
-            ("Summarize", "Summarize", "Turn the selected text into a shorter summary."),
-            ("Explain", "Explain", "Explain the selected text in plain language."),
-            ("Extract tasks", "Extract action items", "Turn action items in the selected text into a checklist."),
-            ("Proofread", "Proofread", "Fix spelling and grammar while preserving your wording and tone.")
-        })
-        {
+            var (label, action, description) = (quick.Label, quick.Id, quick.Description);
             var button = new Button { Content = label };
             ToolTip.SetTip(button, description);
             button.Click += (_, _) =>
@@ -122,8 +155,9 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
             if (!profile.CanWrite) return "MCP connections provide tools. Open the tool workspace to select a tool and review its arguments.";
             var instruction = question.Text ?? "";
             if (string.IsNullOrWhiteSpace(instruction)) return "Enter a question or instruction before generating.";
-            return failure ?? (validate is not null ? validate(profile.Id, instruction)
-                : workspace.WritingValidationError(profile.Id, instruction));
+            if (profile.TextPolicy.Problem(instruction) is { } problem) return problem;
+            if (_checkingConfiguration) return "Checking the selected connection settings.";
+            return _configurationFailure ?? failure ?? _validationFailure;
         }
         void Refresh()
         {
@@ -173,17 +207,70 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
                 ? ""
                 : isTool ? "Tool server: " + profile.Destination + ". Your note is not sent when opening tools."
                 : $"{scope?.SelectedItem ?? "Entire document"} and your instruction go to:\n{workspace.Summary(profile).Description}"
-                    + (string.Equals(profile.Kind, "copilot", StringComparison.OrdinalIgnoreCase) ? "\n" + CopilotConnectionWindow.CopilotInputNotice : "");
+                    + (profile.TextPolicy.Notice.Length > 0 ? "\n" + profile.TextPolicy.Notice : "");
             destination.IsVisible = !string.IsNullOrEmpty(destination.Text);
+        }
+        void CheckConfiguration()
+        {
+            _configurationCheck?.Cancel();
+            _configurationCheck?.Dispose();
+            _configurationCheck = null;
+            var generation = ++_configurationGeneration;
+            _configurationFailure = null;
+            _checkingConfiguration = false;
+            if (_disposed || connections.SelectedItem is not WorkspaceConnection { CanWrite: true } profile)
+            {
+                Refresh();
+                return;
+            }
+            _configurationCheck = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            var token = _configurationCheck.Token;
+            _checkingConfiguration = true;
+            Refresh();
+            _ = CheckAsync(profile.Id, generation, token);
+        }
+        async Task CheckAsync(string profileId, int generation, CancellationToken token)
+        {
+            try
+            {
+                var error = await Task.Run(async () =>
+                {
+                    await ConfigurationChecks.WaitAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        token.ThrowIfCancellationRequested();
+                        return workspace.WritingValidationError(profileId, "Check connection settings");
+                    }
+                    finally { ConfigurationChecks.Release(); }
+                }, token);
+                if (_disposed || token.IsCancellationRequested || generation != _configurationGeneration) return;
+                _configurationFailure = error;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceError("AI connection validation failed ({0}).", ex.GetType().Name);
+                if (_disposed || token.IsCancellationRequested || generation != _configurationGeneration) return;
+                _configurationFailure = "The AI connection could not be checked. Review its settings and try again.";
+            }
+            _checkingConfiguration = false;
+            Refresh();
         }
         connections.SelectionChanged += (_, _) =>
         {
             failure = null;
+            _validationFailure = null;
             if (!_refreshingConnections && connections.SelectedItem is WorkspaceConnection profile) select(profile.Id);
+            if (!_refreshingConnections) CheckConfiguration();
+        };
+        question.TextChanged += (_, _) =>
+        {
+            RefreshLongLines();
+            _validationFailure = null;
             Refresh();
         };
-        question.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) Refresh(); };
-        if (scope is not null) scope.SelectionChanged += (_, _) => Refresh();
+        RefreshLongLines();
+        if (scope is not null) scope.SelectionChanged += (_, _) => { _validationFailure = null; Refresh(); };
         tools.Click += async (_, _) =>
         {
             if (!_busy && connections.SelectedItem is WorkspaceConnection { CanWrite: false } selected && openTools is not null)
@@ -210,27 +297,46 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
         send.Click += async (_, _) =>
         {
             if (_busy || ValidationError() is not null || connections.SelectedItem is not WorkspaceConnection profile) { Refresh(); return; }
+            _requestGeneration++;
+            _partialText.Clear();
+            _partialTruncated = false;
+            _partial.Text = "";
+            _partialLabel.Text = "Receiving an incomplete suggestion. It cannot be reviewed or applied until generation finishes.";
+            _partialLabel.IsVisible = _partial.IsVisible = false;
             _busy = true; question.IsReadOnly = true; connections.IsEnabled = settings.IsEnabled = false;
             cancel.Content = "Cancel request"; send.Content = "Generating…"; status.Text = "Validating connection and model before generation…"; Refresh();
-            using var activity = activities?.Begin("AI generation", documentName, cancel: () => { if (!_disposed) _lifetime.Cancel(); });
+            var token = _lifetime.Token;
+            var activity = activities?.Begin("AI generation", documentName, cancel: () => { if (!_disposed) _lifetime.Cancel(); });
             CurrentActivity = activity;
             if (activity is not null)
             {
-                // The shared indicator reports each phase and honors reduced motion.
+                activity.Report("Validating connection and model");
                 progress.Content = new LoadingState(activities!, activity.Id);
                 progress.IsVisible = true;
-                status.Text = "";
-                Refresh();
             }
             try
             {
-                status.Text = await generate(profile.Id, question.Text ?? "", _lifetime.Token);
+                var validationError = _validate is not null
+                    ? await _validate(profile.Id, question.Text ?? "", token)
+                    : await Task.Run(() => workspace.WritingValidationError(profile.Id, question.Text ?? ""), token);
+                token.ThrowIfCancellationRequested();
+                if (validationError is not null)
+                {
+                    _validationFailure = validationError;
+                    status.Text = validationError;
+                    activity?.Fail(validationError);
+                    return;
+                }
+
+                status.Text = "";
+                Refresh();
+                status.Text = await generate(profile.Id, question.Text ?? "", token);
                 activity?.Complete(outcome: "Suggestion ready for review; not applied");
-                if (!_disposed && !_lifetime.IsCancellationRequested) close();
+                if (!_disposed && !token.IsCancellationRequested) close();
             }
             catch (OperationCanceledException)
             {
-                if (_lifetime.IsCancellationRequested)
+                if (token.IsCancellationRequested)
                 {
                     activity?.Cancel("Canceled; no suggestion was applied. Already transmitted text cannot be recalled.");
                     status.Text = "Request canceled. Your note has not changed.";
@@ -239,6 +345,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
                 {
                     activity?.Fail("The model request timed out. No suggestion was applied.");
                     status.Text = failure = "The model request timed out. Your note has not changed. Retry after checking the connection.";
+                    if (_partial.IsVisible) _partialLabel.Text = "Incomplete suggestion: generation timed out. Nothing has been applied.";
                 }
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException
@@ -247,6 +354,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
                 activity?.Fail(ex.Message);
                 status.Text = "Generation failed. Your note has not changed. " + Tern.App.Shell.UserProblem.Plain(ex);
                 failure = "Generation stopped. " + Tern.App.Shell.UserProblem.Plain(ex);
+                if (_partial.IsVisible) _partialLabel.Text = "Incomplete suggestion: generation failed. Nothing has been applied.";
                 activities?.Post("AI generation failed. Your note has not changed.", ActivitySeverity.Error,
                     [new BannerAction("Retry", Retry), new BannerAction("Manage connections", async () => { if (!_disposed) await ConfigureAsync(); })],
                     Tern.App.Shell.UserProblem.Plain(ex));
@@ -254,6 +362,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
             catch (Exception ex) { activity?.Fail(ex.Message); throw; }
             finally
             {
+                activity?.Dispose();
                 CurrentActivity = null;
                 progress.Content = null; progress.IsVisible = false;
                 _busy = false; question.IsReadOnly = false; connections.IsEnabled = settings.IsEnabled = true;
@@ -269,37 +378,41 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
         DetachedFromVisualTree += (_, _) => Dispose();
         var heading = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), [!Grid.ColumnSpacingProperty] = GuideParts.Space(16).ToBinding(), Children =
         {
-            GuideParts.Vertical(GuideParts.Body("✦  Write with AI"), GuideParts.Caption(documentName)),
-            new TextBlock { Text = shortcut, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
+            GuideParts.Caption("Note: " + documentName),
+            new TextBlock { Text = "Shortcut " + shortcut, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center },
         } };
         Grid.SetColumn(heading.Children[1], 1);
         var options = new WrapPanel { [!WrapPanel.ItemSpacingProperty] = GuideParts.Space(12).ToBinding(), [!WrapPanel.LineSpacingProperty] = GuideParts.Space(8).ToBinding() };
         if (scope is not null) options.Children.Add(GuideParts.Vertical(GuideParts.Caption("Text to share"), scope));
         options.Children.Add(connectionField);
+        var instructionCard = GuideParts.Card(GuideParts.Vertical(
+            promptTitle, promptHelp, shortcuts, question, longLineNotice, _partialLabel, _partial));
+        var shareCard = GuideParts.Card(GuideParts.Vertical(options, scopeHelp, setupHint, destination));
         var contentScroll = new ScrollViewer
         {
-            Content = GuideParts.Vertical(
-                promptTitle, promptHelp, shortcuts, question, options, scopeHelp, setupHint, destination, validation, status),
+            Content = GuideParts.Vertical(instructionCard, shareCard, validation, status,
+                DialogHelp.Cards(DialogGuidance.WriteWithAI, "Write with AI")),
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
         };
-        var actions = GuideParts.ButtonRow(settings, cancel, setup, tools, retry, send);
+        var actions = new DialogActions(send, cancel, settings, setup, tools, retry) { Leading = [settings] };
         var footer = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 10, 0, 0),
             Child = GuideParts.Vertical(progress, actions) };
         footer.Bind(BorderBrushProperty, this.GetResourceObservable("Tern.Border"));
         Child = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(12).ToBinding(), Children = { heading, contentScroll, footer } };
         Grid.SetRow(contentScroll, 1); Grid.SetRow(footer, 2);
-        Refresh();
-        _refreshStatus = Refresh;
+        CheckConfiguration();
+        _checkConfiguration = CheckConfiguration;
         AttachedToVisualTree += (_, _) => FocusQuestion();
     }
 
     internal void RefreshConnections(AIWorkspaceService workspace)
     {
         if (_busy || _disposed) return;
+        _validationFailure = null;
         _refreshingConnections = true;
         try { LoadConnections(workspace); }
         finally { _refreshingConnections = false; }
-        _refreshStatus();
+        _checkConfiguration();
     }
 
     private void LoadConnections(AIWorkspaceService workspace)
@@ -320,6 +433,9 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
         if (_disposed) return;
         _disposed = true;
         _lifetime.Cancel();
+        _configurationCheck?.Cancel();
+        _configurationCheck?.Dispose();
+        _configurationCheck = null;
         _lifetime.Dispose();
         GC.SuppressFinalize(this);
     }

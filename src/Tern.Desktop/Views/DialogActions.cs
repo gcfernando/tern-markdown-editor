@@ -13,6 +13,15 @@ internal sealed class DialogActions : Grid
 
     public Button Primary { get; private set; }
 
+    /// <summary>When set, only these buttons stay on the left (for example Back). Every other extra action joins Cancel on the right.</summary>
+    public IReadOnlyCollection<Button>? Leading { get; set; }
+
+    public void Refresh()
+    {
+        _main.Children.Clear();
+        SetPrimary(Primary);
+    }
+
     public DialogActions(Button primary, Button cancel, params Button[] secondary)
     {
         _buttons = [.. secondary.Concat([primary, cancel]).Distinct()];
@@ -37,13 +46,14 @@ internal sealed class DialogActions : Grid
         _main.Children.Clear();
         foreach (var button in _buttons)
         {
-            button.MinHeight = 34;
+            button.MinHeight = 36;
             button.MinWidth = 88;
             button.IsDefault = ReferenceEquals(button, Primary) && !button.Classes.Contains("danger");
             button.IsCancel = ReferenceEquals(button, _cancel);
             button.Classes.Set("accent", button.IsDefault);
-            if (!ReferenceEquals(button, Primary) && !ReferenceEquals(button, _cancel))
-                _secondary.Children.Add(button);
+            if (ReferenceEquals(button, Primary) || ReferenceEquals(button, _cancel)) continue;
+            if (Leading is null || Leading.Contains(button)) _secondary.Children.Add(button);
+            else _main.Children.Add(button);
         }
         _main.Children.Add(Primary);
         if (!ReferenceEquals(Primary, _cancel)) _main.Children.Add(_cancel);

@@ -2,7 +2,9 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
+using System.Runtime.CompilerServices;
 using Tern.Desktop.Services;
 using Tern.Desktop.Views;
 using Tern.Export;
@@ -12,6 +14,79 @@ namespace Tern.Desktop.Tests;
 
 public sealed class DirectPrintWorkflowTests
 {
+    [AvaloniaFact]
+    public async Task Repeated_print_previews_release_closed_windows()
+    {
+        using var f = new DesktopFixture();
+        var windows = new List<WeakReference>();
+        for (var round = 0; round < 100; round++)
+        {
+            windows.Add(await OpenAndClosePreview(f));
+            if ((round + 1) % 20 != 0) continue;
+            for (var attempt = 0; attempt < 40 && windows.Count(window => window.IsAlive) > 1; attempt++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                await Task.Delay(25);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+            Assert.True(windows.Count(window => window.IsAlive) <= 1,
+                $"{windows.Count(window => window.IsAlive)} of {round + 1} closed print previews stayed in memory.");
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> OpenAndClosePreview(DesktopFixture f)
+    {
+        var window = new PrintPreviewWindow("synthetic.md", "# Synthetic print preview", ExportDefaults.PreviewOptions,
+            activities: f.Shell.Activities);
+        window.Show(f.Window);
+        await window.Preparation;
+        Assert.Equal(1, window.PageCount);
+        var reference = new WeakReference(window);
+        window.Close();
+        Dispatcher.UIThread.RunJobs();
+        return reference;
+    }
+
+    [AvaloniaFact]
+    public async Task Print_preview_fits_the_page_on_open_and_resize_without_rendering_it_again()
+    {
+        using var f = new DesktopFixture();
+        var window = new PrintPreviewWindow("fit.md", "# Printable note\n\nA sample page.", ExportDefaults.PreviewOptions);
+        window.Show(f.Window);
+        await window.Preparation;
+        try
+        {
+            Pump(window);
+            var zoom = Assert.Single(window.GetVisualDescendants().OfType<ComboBox>(),
+                control => AutomationProperties.GetName(control) == "Print preview zoom");
+            var page = Assert.Single(window.GetVisualDescendants().OfType<Image>(),
+                control => AutomationProperties.GetName(control) == "Printable PDF page 1 of 1");
+            var viewport = page.GetVisualAncestors().OfType<ScrollViewer>().First();
+            var rendered = Assert.IsAssignableFrom<Avalonia.Media.IImage>(page.Source);
+            Assert.Equal(0, zoom.SelectedIndex);
+            AssertFits(page, viewport);
+
+            window.Width = 800;
+            window.Height = 620;
+            Pump(window);
+            Assert.Same(rendered, page.Source);
+            AssertFits(page, viewport);
+
+            zoom.SelectedIndex = 1;
+            Pump(window);
+            Assert.Same(rendered, page.Source);
+            Assert.True(viewport.Extent.Height > viewport.Viewport.Height,
+                "The explicit 100% setting must retain page scrolling when the page exceeds the viewport.");
+            zoom.SelectedIndex = 0;
+            Pump(window);
+            AssertFits(page, viewport);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public async Task Print_button_passes_the_selected_formatted_PDF_pages_to_the_native_print_service()
     {
@@ -161,4 +236,16 @@ public sealed class DirectPrintWorkflowTests
 
     private static string Status(PrintPreviewWindow window) => window.GetVisualDescendants().OfType<TextBlock>()
         .Single(text => AutomationProperties.GetName(text) == "Print preview status").Text ?? "";
+
+    private static void Pump(Window window)
+    {
+        for (var i = 0; i < 5; i++) { window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); }
+    }
+
+    private static void AssertFits(Image page, ScrollViewer viewport)
+    {
+        Assert.True(page.Bounds.Width > 0 && page.Bounds.Height > 0);
+        Assert.True(viewport.Extent.Width <= viewport.Viewport.Width + 1);
+        Assert.True(viewport.Extent.Height <= viewport.Viewport.Height + 1);
+    }
 }

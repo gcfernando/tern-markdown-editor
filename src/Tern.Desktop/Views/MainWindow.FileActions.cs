@@ -76,7 +76,7 @@ public sealed class FileNameWindow : Window
 {
     public FileNameWindow(bool folder, string parent, bool rename = false, string? initialName = null, string? dialogTitle = null, Func<string, string?>? validateName = null)
     {
-        DialogParts.Setup(this, dialogTitle ?? (rename ? "Rename document" : folder ? "New folder" : "New Markdown file"), 480, 360, DialogGuidance.ItemName);
+        DialogParts.Setup(this, dialogTitle ?? (rename ? "Rename document" : folder ? "New folder" : "New Markdown file"), 480, 360, DialogGuidance.ItemName, fitContentOnFirstOpen: true, sizeFamily: DialogSizeFamily.ItemName);
         var input = new TextBox { Text = initialName ?? (folder ? "New folder" : "New document.md") };
         Avalonia.Automation.AutomationProperties.SetName(input, folder ? "Folder name" : "File name");
         var status = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap, IsVisible = false };
@@ -97,7 +97,6 @@ public sealed class FileNameWindow : Window
             create.IsEnabled = error is null;
             if (IsVisible)
             {
-                DialogParts.FitContentHeight(this, 360);
                 Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 {
                     if (IsVisible && input.IsKeyboardFocusWithin) input.BringIntoView();
@@ -116,17 +115,15 @@ public sealed class FileNameWindow : Window
         ToolTip.SetTip(location, parent);
         var label = dialogTitle?.Contains("workspace", StringComparison.OrdinalIgnoreCase) == true
             ? "Workspace name" : folder ? "Folder name" : "File name";
-        var fields = GuideParts.Vertical(location, new TextBlock { Text = label, FontWeight = Avalonia.Media.FontWeight.SemiBold }, input);
+        var fields = GuideParts.Vertical(location, new TextBlock { Text = label, FontWeight = Avalonia.Media.FontWeight.SemiBold }, input, status);
         var scroll = new ScrollViewer
         {
             Content = fields,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
         };
         var actions = GuideParts.Actions(create, cancel);
-        var footer = GuideParts.Vertical(status, actions);
-        var frame = new Grid { Margin = new Thickness(20), RowDefinitions = new RowDefinitions("*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding(), Children = { scroll, footer } };
-        Grid.SetRow(footer, 1);
-        frame.SizeChanged += (_, _) => MinHeight = Math.Min(MaxHeight, footer.DesiredSize.Height + 100);
+        var frame = new Grid { Margin = new Thickness(20), RowDefinitions = new RowDefinitions("*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding(), Children = { scroll, actions } };
+        Grid.SetRow(actions, 1);
         Content = frame;
         input.PropertyChanged += (_, change) => { if (change.Property == TextBox.TextProperty) RefreshValidation(); };
         Opened += (_, _) => { input.Focus(); input.SelectAll(); };

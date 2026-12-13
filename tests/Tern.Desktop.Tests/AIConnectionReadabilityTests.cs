@@ -42,32 +42,35 @@ public sealed class AIConnectionReadabilityTests
             Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text?.Contains("API account", StringComparison.Ordinal) == true && t.FontSize == 14 * scale);
             Assert.True(Find<TextBlock>(window, "AI setup step").IsEffectivelyVisible);
             Assert.StartsWith("Step 1", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
+            Click(Find<Button>(window, "Next step")); Pump(window);
             Assert.Contains(Text(window), t => t.Contains("OpenAI API", StringComparison.Ordinal));
             Capture(window, $"ai-service-{light}-{width}"); CheckFooter(window);
             Click(Find<Button>(window, "Next step")); Pump(window);
             Assert.StartsWith("Step 2", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
-            Assert.True(Find<TextBox>(window, "Model name").IsEffectivelyVisible);
-            Assert.Equal(14 * scale, Find<TextBox>(window, "Model name").FontSize);
+            Assert.Equal(14 * scale, Find<TextBox>(window, "API key (saved only when you choose Save connection)").FontSize);
             Assert.Contains(Text(window), t => t.Contains("API key", StringComparison.Ordinal));
             var advanced = window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Advanced: service address and protocol"));
             Assert.False(advanced.IsExpanded);
             Assert.Equal('●', Find<TextBox>(window, "API key (saved only when you choose Save connection)").PasswordChar);
-            Assert.Contains(Text(window), t => t == "Model ID");
-            Find<TextBox>(window, "Model name").Text = "test-model";
             Find<TextBox>(window, "API key (saved only when you choose Save connection)").Text = "test-only-key";
             Capture(window, $"ai-configure-{light}-{width}"); CheckFooter(window);
             AssertReachable(window, Find<TextBox>(window, "API key (saved only when you choose Save connection)"));
             Capture(window, $"ai-key-visible-{light}-{width}"); CheckFooter(window);
             advanced.IsExpanded = true; Pump(window); CheckFooter(window);
             AssertReachable(window, Find<TextBox>(window, "Full AI endpoint"));
+            window.AssumeConnectedForTests();
             Click(Find<Button>(window, "Next step")); Pump(window); CheckFooter(window);
             Assert.StartsWith("Step 3", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
-            window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try your own message (optional)")).IsExpanded = true; Pump(window);
-            Assert.True(Find<TextBox>(window, "Exact message to send").IsEffectivelyVisible);
+            Assert.True(Find<AutoCompleteBox>(window, "Smart model choice").IsEffectivelyVisible);
+            Assert.Equal(14 * scale, Find<AutoCompleteBox>(window, "Smart model choice").FontSize);
+            Assert.Contains(Text(window), t => t.StartsWith("Smart model", StringComparison.Ordinal));
+            Find<AutoCompleteBox>(window, "Smart model choice").Text = "test-model";
+            Click(Find<Button>(window, "Next step")); Pump(window); Click(Find<Button>(window, "Next step")); Pump(window); CheckFooter(window);
+            Assert.StartsWith("Step 5", Find<TextBlock>(window, "AI setup step").Text, StringComparison.Ordinal);
             Capture(window, $"ai-review-{light}-{width}");
             Assert.Contains("test-model", Find<TextBlock>(window, "Reviewed AI destination").Text, StringComparison.Ordinal);
-            Click(Find<Button>(window, "Previous step")); Pump(window);
-            Assert.Equal("test-model", Find<TextBox>(window, "Model name").Text);
+            for (var back = 0; back < 2; back++) { Click(Find<Button>(window, "Previous step")); Pump(window); }
+            Assert.Equal("test-model", Find<AutoCompleteBox>(window, "Smart model choice").Text);
             Assert.Equal(0, handler.Calls);
         }
         finally { window.Close(); }
@@ -93,8 +96,8 @@ public sealed class AIConnectionReadabilityTests
                 Pump(window); CheckFooter(window);
                 Assert.Contains(window.GetVisualDescendants().OfType<TextBox>(), t => t.FontSize == 14 * scale);
                 var text = Text(window).ToArray();
-                Assert.Contains(text, t => t == "1  Configure");
-                Assert.Contains(text, t => t == "2  Validate and save");
+                Assert.Contains(text, t => t.StartsWith("1  ", StringComparison.Ordinal));
+                Assert.Contains(text, t => t.StartsWith("2  ", StringComparison.Ordinal));
                 Assert.Contains(window.GetVisualDescendants().OfType<TextBox>(), t => t.PasswordChar == '●');
                 Capture(window, window.GetType().Name + "-default-" + light + "-" + scale);
                 foreach (var expander in window.GetVisualDescendants().OfType<Expander>().ToArray()) { expander.IsExpanded = true; Pump(window); CheckFooter(window); }
@@ -112,14 +115,14 @@ public sealed class AIConnectionReadabilityTests
     private static void AssertReachable(Window window, Control control)
     {
         control.BringIntoView(); Pump(window);
-        var content = Assert.IsType<Grid>(window.Content).Children.OfType<ScrollViewer>().Single();
+        var content = Assert.IsType<Grid>(window.Content).Children.OfType<ScrollViewer>().Single(viewport => Grid.GetRow(viewport) == 1);
         var point = control.TranslatePoint(default, content)!.Value;
         Assert.InRange(point.Y, 0, content.Viewport.Height + 1);
         Assert.True(point.Y + control.Bounds.Height <= content.Viewport.Height + 2, $"Input extends below viewport: {point.Y}+{control.Bounds.Height}>{content.Viewport.Height}");
     }
     private static void CheckFooter(Window window)
     {
-        var content = Assert.IsType<Grid>(window.Content).Children.OfType<ScrollViewer>().Single();
+        var content = Assert.IsType<Grid>(window.Content).Children.OfType<ScrollViewer>().Single(viewport => Grid.GetRow(viewport) == 1);
         Assert.True(content.Viewport.Height > 40, $"Content viewport is only {content.Viewport.Height} high");
         foreach (var button in window.GetVisualDescendants().OfType<Button>().Where(b => b.IsEffectivelyVisible && b.GetVisualAncestors().All(a => a is not ScrollViewer)))
         {

@@ -38,8 +38,7 @@ public sealed class GuiDocumentationCaptureTests
         Assert.NotEmpty(export.Warnings);
         Assert.Single(export.GetVisualDescendants().OfType<Expander>()).IsExpanded = true;
         Capture(export, "export-warnings", theme); export.Close();
-        using var tutor = new HelpTutorView(f.Window.AIWorkspace, f.Shell.Registry, () => Task.CompletedTask, null, null, _ => { }, null,
-            () => "A selected practice excerpt");
+        using var tutor = new HelpTutorView(f.Window.AIWorkspace, f.Shell.Registry, () => Task.CompletedTask, null, null, _ => { }, null);
         tutor.Question.Text = "How do I add a checklist and save my note?";
         var help = new Window { Title = "Ask & learn", Content = tutor, Width = 850, Height = 740 };
         help.Show(f.Window); Capture(help, "tutor-setup", theme); help.Close();
@@ -50,6 +49,6 @@ public sealed class GuiDocumentationCaptureTests
         for (var i = 0; i < 4; i++) { window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); }
         using var frame = window.CaptureRenderedFrame(); Assert.NotNull(frame);
         var folder = Path.Combine(Screenshots.Folder, "gui-pack"); Directory.CreateDirectory(folder);
-        frame.Save(Path.Combine(folder, name + "-" + theme + ".png"));
+        frame.Save(Path.Combine(folder, name + "-" + theme + ".png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
     }
 }

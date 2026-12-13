@@ -7,6 +7,8 @@ namespace Tern.App.Tests;
 
 public sealed class ManagementReportRevisionTests
 {
+    private static readonly string[] ExpectedRequestFields = ["question", "currentReport", "checkIssues", "notes"];
+
     private const string Note = "## Budget — 2027-01-02\r\nThe budget could be reserved, subject to approval: €2,400.\r\n";
     private static readonly KnowledgeSource Source = new(4, @"C:\synthetic", @"C:\synthetic\Plan.md", "Plan.md", "Budget plan", null, 1, "", "", []);
     private static DecisionReport Report() => new()
@@ -57,7 +59,7 @@ public sealed class ManagementReportRevisionTests
 
         using var data = JsonDocument.Parse(request.CurrentInput);
         var root = data.RootElement;
-        Assert.Equal(new[] { "question", "currentReport", "checkIssues", "notes" }, root.EnumerateObject().Select(item => item.Name));
+        Assert.Equal(ExpectedRequestFields, root.EnumerateObject().Select(item => item.Name));
         Assert.True(JsonNode.DeepEquals(JsonSerializer.SerializeToNode(report), JsonNode.Parse(root.GetProperty("currentReport").GetRawText())));
         Assert.Equal(issues, root.GetProperty("checkIssues").EnumerateArray().Select(item => item.GetString()).ToArray());
         var note = Assert.Single(root.GetProperty("notes").EnumerateArray());

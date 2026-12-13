@@ -1,12 +1,12 @@
 # Downloads and releases
 
-Tern's distribution target is **Windows x64**. Application version metadata is **1.0.6**. A preview label, passing subset of checks or release publication does not establish stable native acceptance.
+Tern's distribution target is **Windows x64**. The unreleased development version is **1.0.7**. A preview label, passing subset of checks or release publication does not establish stable native acceptance.
 
 See the [1.0.5 release notes](release-notes-1.0.5.md) and [current workflow guide](workflows-1.0.5.md) for the updated controls and Windows distributions.
 
 ## Download and verify
 
-Use [GitHub Releases](https://github.com/gcfernando/tern-markdown-editor/releases). Select a complete release containing `Tern.exe`, `Tern-1.0.5.msi`, `Tern-win-x64.zip` and `SHA256SUMS.txt`, and read its signing and validation notes. The automatically generated source archives are not application packages. If a release has no application assets, do not treat its source ZIP as a substitute.
+Use [GitHub Releases](https://github.com/gcfernando/tern-markdown-editor/releases). The latest published version, 1.0.6, contains `Tern.exe`, `Tern-1.0.6.msi`, `Tern-win-x64.zip` and `SHA256SUMS.txt`; read its signing and validation notes. The automatically generated source archives are not application packages. If a release has no application assets, do not treat its source ZIP as a substitute.
 
 ```powershell
 Get-FileHash .\Tern-win-x64.zip -Algorithm SHA256
@@ -40,11 +40,11 @@ Use the pinned SDK and prerequisites in [development](development.md). From the 
 
 `BuildRelease.ps1` requires fresh build/output directories, prepares a self-contained publish under `../tern-build-output/release-build/publish`, invokes `tools/package_release.py` with explicit publish/output arguments, and runs `tools/TestRelease.ps1` against the extracted package. The helper stages all three downloads and the checksum manifest under `../tern-build-output/release/`:
 
-Before publishing it runs `tools\UpdateDocumentationScreenshots.ps1`: current Release-build synthetic UI captures replace all 20 maintained documentation images. The step rejects failed captures, stale files or screenshot captions that do not match the assembly's informational version, and records image hashes/version under its fresh `artifacts\test-results\docs-capture-*` directory. These are actual headless renders, not native Windows/DPI acceptance. Run that script separately when updating illustrated documentation.
+Before publishing it runs `tools\UpdateDocumentationScreenshots.ps1`: current Release-build synthetic UI captures replace all 20 maintained documentation images and seven embedded guide illustrations. The step rejects failed captures, stale files or captions that do not match the assembly's product version. It records the full informational version and image hashes under its fresh `../tern-build-output/docs-capture-*` directory. These are actual headless renders, not native Windows/DPI acceptance. Run that script separately when updating illustrated documentation.
 
 ```text
 ../tern-build-output/release/Tern.exe
-../tern-build-output/release/Tern-1.0.6.msi
+../tern-build-output/release/Tern-1.0.7.msi
 ../tern-build-output/release/Tern-win-x64.zip
 ../tern-build-output/release/SHA256SUMS.txt
 ```
@@ -66,13 +66,13 @@ The existing local-publish script remains separate:
 # Output: ../tern-build-output/publish/win-x64/Tern.exe and companion files
 ```
 
-That output is not the final release ZIP. An executable under `src/Tern.Desktop/bin/Release/net10.0/` is also a development output, not a self-contained package guarantee.
+That output is not the final release ZIP. An executable under `src/Tern.Desktop/bin/Release/net10.0-windows10.0.19041.0/` is also a development output, not a self-contained package guarantee.
 
 ## Automated publication
 
 The [release workflow](https://github.com/gcfernando/tern-markdown-editor/actions/workflows/release.yml) restores locked dependencies, builds, runs the reproducible automated gate and packages Windows x64. Successful main-branch publication uses a unique preview identity including the source commit and run. Review the actual workflow and release evidence for a particular candidate; configured automation is not evidence that an uncompleted run succeeded.
 
-The reproducible gate reads six explicit clauses from `tools/automated-test-filter.txt`, excluding eight cases that need untracked original corpus/sample files, rendering inventories, accepted remote-image payloads or an interactive Windows Shell recycle bin. These tests remain available for explicit acceptance when their prerequisites are supplied. General rendering, image and synthetic scrollbar tests remain in CI. Exclusions do not certify unavailable inputs, and the filtered result is not a full-suite pass or native accessibility/printing certification. The [validation guide](BEGINNER_REVIEW_VALIDATION.md#automated-gate-and-external-cases) records the exact boundaries.
+The reproducible gate reads five explicit clauses from `tools/automated-test-filter.txt`, excluding eight cases that need untracked original corpus/sample files, rendering inventories or an interactive Windows Shell recycle bin. These tests remain available for explicit acceptance when their prerequisites are supplied. The offline remote-image acceptance fixture runs in CI alongside the general rendering, image and synthetic scrollbar tests. Exclusions do not certify unavailable inputs, and the filtered result is not a full-suite pass or native accessibility/printing certification. The [validation guide](BEGINNER_REVIEW_VALIDATION.md#automated-gate-and-external-cases) records the exact boundaries.
 
 ## Update, rollback and removal
 
@@ -104,7 +104,7 @@ In Review AI suggestion, compare the complete BEFORE and AFTER text. Use Back to
 
 ## Tern 1.0.5 Windows distributions
 
-Build with `tools/BuildRelease.ps1` in a fresh build/output directory. It creates the portable ZIP, standalone `Tern.exe` and `Tern-1.0.5.msi`, hashes every download, checks MSI registry scope and payload coverage, and smokes both executable forms from paths with spaces. `tools/TestMsiPayload.ps1` performs direct cabinet extraction and compares all payload hashes without installing associations.
+The 1.0.5 distribution included the portable ZIP, standalone `Tern.exe` and `Tern-1.0.5.msi`. The current `tools/BuildRelease.ps1` creates the same package forms for the version in `Directory.Build.props`, hashes every download, checks MSI registry scope and payload coverage, and smokes both executable forms from paths with spaces. `tools/TestMsiPayload.ps1` performs direct cabinet extraction and compares all payload hashes without installing associations.
 
 The MSI build uses the pinned WiX 3.14.1 binaries from the official WiX release; `tools/GetWix.ps1` verifies their SHA-256. The compiler and linker are build-only dependencies. The MSI embeds unmodified WixUI and WixUtil helpers; their license and exact source references are included under `licenses/wix/3.14.1`. Windows Installer ICE validation requires a normal Windows account with access to the Installer service. The wizard presents Welcome, the MIT license, installation folder, optional Start menu/desktop shortcuts, confirmation, progress and a successful Finish page with optional Launch Tern. It registers the Tern icon for Installed apps. The per-user MSI intentionally produces ICE91 notices; it does not offer a machine-wide install. The language-neutral SQLite binary is declared with neutral language metadata. An additional ICE61 notice records the intentional ability to replace the earlier same-version 1.0.5 candidate; removal occurs inside the installer transaction for rollback. Full validation output is retained with the candidate.
 

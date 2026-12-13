@@ -22,7 +22,10 @@ public enum QuickOpenMode
 public sealed record QuickOpenResults(
     QuickOpenMode Mode,
     IReadOnlyList<QuickOpenMatch<string>> Files,
-    IReadOnlyList<QuickOpenMatch<HeadingCandidate>> Headings);
+    IReadOnlyList<QuickOpenMatch<HeadingCandidate>> Headings)
+{
+    public string? Error { get; init; }
+}
 
 /// <summary>
 /// Fuzzy matching for the file switcher and command palette. A query matches when its characters appear in order
@@ -40,15 +43,25 @@ public static class QuickOpen
     private const int MaxHaystack = 600;
 
     public static IReadOnlyList<QuickOpenMatch<string>> Match(string? query, IEnumerable<string> candidates, int limit = 50) =>
-        Match(query, candidates, static s => s, limit);
+        Match(query, candidates, limit, CancellationToken.None);
 
-    public static IReadOnlyList<QuickOpenMatch<T>> Match<T>(string? query, IEnumerable<T> candidates, Func<T, string> text, int limit = 50)
+    public static IReadOnlyList<QuickOpenMatch<string>> Match(string? query, IEnumerable<string> candidates, int limit,
+        CancellationToken cancellationToken) =>
+        Match(query, candidates, static s => s, limit, cancellationToken);
+
+    public static IReadOnlyList<QuickOpenMatch<T>> Match<T>(string? query, IEnumerable<T> candidates, Func<T, string> text, int limit = 50) =>
+        Match(query, candidates, text, limit, CancellationToken.None);
+
+    public static IReadOnlyList<QuickOpenMatch<T>> Match<T>(string? query, IEnumerable<T> candidates, Func<T, string> text, int limit,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         limit = Math.Max(1, limit);
         var terms = SplitTerms(query);
         var results = new List<QuickOpenMatch<T>>();
         foreach (var candidate in candidates)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var value = text(candidate);
             if (TryMatchTerms(terms, value, out var score, out var indices))
             {
@@ -56,27 +69,38 @@ public static class QuickOpen
             }
         }
 
-        return [.. results
+        cancellationToken.ThrowIfCancellationRequested();
+        var matches = results
             .OrderByDescending(r => r.Score)
             .ThenBy(r => text(r.Item).Length)
             .ThenBy(r => text(r.Item), StringComparer.Ordinal)
-            .Take(limit)];
+            .Take(limit).ToArray();
+        cancellationToken.ThrowIfCancellationRequested();
+        return matches;
     }
 
 
     public static IReadOnlyList<QuickOpenMatch<HeadingCandidate>> MatchHeadings(string? query, IEnumerable<HeadingCandidate> headings, int limit = 50) =>
-        Match(query, headings, static h => h.Text, limit);
+        MatchHeadings(query, headings, limit, CancellationToken.None);
+
+    public static IReadOnlyList<QuickOpenMatch<HeadingCandidate>> MatchHeadings(string? query, IEnumerable<HeadingCandidate> headings, int limit,
+        CancellationToken cancellationToken) =>
+        Match(query, headings, static h => h.Text, limit, cancellationToken);
 
     /// <summary>A query starting with <c>#</c> searches headings across the workspace (the rest of the query is the heading text); anything else searches files.</summary>
-    public static QuickOpenResults Search(string? query, IEnumerable<string> files, IEnumerable<HeadingCandidate> headings, int limit = 50)
+    public static QuickOpenResults Search(string? query, IEnumerable<string> files, IEnumerable<HeadingCandidate> headings, int limit = 50) =>
+        Search(query, files, headings, limit, CancellationToken.None);
+
+    public static QuickOpenResults Search(string? query, IEnumerable<string> files, IEnumerable<HeadingCandidate> headings, int limit,
+        CancellationToken cancellationToken)
     {
         var trimmed = query?.TrimStart() ?? string.Empty;
         if (trimmed.StartsWith('#'))
         {
-            return new QuickOpenResults(QuickOpenMode.Headings, [], MatchHeadings(trimmed.TrimStart('#'), headings, limit));
+            return new QuickOpenResults(QuickOpenMode.Headings, [], MatchHeadings(trimmed.TrimStart('#'), headings, limit, cancellationToken));
         }
 
-        return new QuickOpenResults(QuickOpenMode.Files, Match(trimmed, files, limit), []);
+        return new QuickOpenResults(QuickOpenMode.Files, Match(trimmed, files, limit, cancellationToken), []);
     }
 
     private static List<Rune[]> SplitTerms(string? query)

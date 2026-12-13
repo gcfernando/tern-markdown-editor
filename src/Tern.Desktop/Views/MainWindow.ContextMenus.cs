@@ -3,6 +3,10 @@ using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using Tern.App.Documents;
+using Tern.Desktop.ViewModels;
+using Tern.Filesystem;
+using Tern.Workspaces;
 
 namespace Tern.Desktop.Views;
 
@@ -76,6 +80,7 @@ public partial class MainWindow
         {
             if (Equals(action.Tag, "tab.closeAll")) action.IsEnabled = _shell.Tabs.Count > 0;
             else if (action.Tag is "tab.close" or "tab.closeRight" or "tab.closeOthers") action.IsEnabled = false;
+            else if ((Equals(action.Header, "Git") && context is DocumentTab or SideRow) || (Equals(action.Header, "Git history and changes…") && context is SideRow)) ApplyGitMenuState(action, context);
         }
         // The row's own menu also handles its surrounding item padding. Opening a menu
         // must not activate a Library entry or start a network request.
@@ -87,6 +92,27 @@ public partial class MainWindow
         foreach (var action in menu.Items.OfType<MenuItem>())
             if (action.Tag is "tab.close" or "tab.closeRight" or "tab.closeOthers")
                 action.IsEnabled = tab is not null && _shell.Tabs.Contains(tab);
+    }
+
+    private void ApplyGitMenuState(MenuItem item, object? context)
+    {
+        var (enabled, tip) = GitMenuState(context);
+        item.IsEnabled = enabled;
+        ToolTip.SetShowOnDisabled(item, true);
+        ToolTip.SetTip(item, tip);
+    }
+
+    /// <summary>Whether the Git submenu is usable for a tab or side-list row, and the tooltip that says why not.</summary>
+    internal (bool Enabled, string Tip) GitMenuState(object? context)
+    {
+        const string usable = "Read-only: look at earlier versions of this file. Nothing is changed.";
+        var path = context switch { DocumentTab tab => tab.FilePath, SideRow row => row.Path, _ => null };
+        if (context is SideRow { IsOnline: true }) return (false, "This file is online-only. Make it available locally first.");
+        if (context is SideRow { IsMissing: true }) return (false, "This file is missing from disk, so it has no Git history to show.");
+        if (path is null) return (false, "Save this file first. Git history needs a saved file.");
+        if (context is SideRow { CanReviewGit: false }) return (false, "This entry cannot be opened right now, so Git history is unavailable.");
+        var treeRow = _treeRoots.SelectMany(root => root.Flatten()).FirstOrDefault(r => !r.IsDirectory && WorkspacePaths.PathsEqual(r.FullPath, path));
+        return treeRow is { IsInGitRepository: false } ? (false, "This file is not in a Git repository") : (true, usable);
     }
 
     private void EnsureLibraryEntryMenu(ContextMenu menu)

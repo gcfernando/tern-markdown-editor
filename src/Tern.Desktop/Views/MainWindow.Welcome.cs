@@ -42,7 +42,7 @@ public partial class MainWindow
         var choices = new WrapPanel { [!WrapPanel.ItemSpacingProperty] = GuideParts.Space(8).ToBinding(), [!WrapPanel.LineSpacingProperty] = GuideParts.Space(8).ToBinding() };
         foreach (var id in new[] { CommandIds.NewFile, CommandIds.OpenFile, CommandIds.OpenFolder })
         {
-            var button = new Button { Content = _shell.Registry.Commands.Single(c => c.Id == id).Title, Tag = id, MinWidth = 130, MinHeight = 38 };
+            var button = new Button { Content = _shell.Registry.Commands.Single(c => c.Id == id).Title, Tag = id, MinWidth = 130, MinHeight = 36 };
             if (id == CommandIds.NewFile) button.Classes.Add("accent");
             button.Click += async (_, _) => { _welcomeIsOpen = false; HideOverlay(); await RunCommandAsync(id); UpdateChrome(); };
             choices.Children.Add(button);
@@ -54,7 +54,9 @@ public partial class MainWindow
         example.Children.Add(GuideParts.Vertical(sourceHeading, new TextBlock { Text = "**Important words**", FontFamily = new FontFamily("Cascadia Code, Consolas, monospace"), TextWrapping = TextWrapping.Wrap }));
         var rendered = GuideParts.Vertical(new TextBlock { Text = "A heading", [!TextBlock.FontSizeProperty] = GuideParts.Font("Section").ToBinding(), FontWeight = FontWeight.SemiBold }, new TextBlock { Text = "Important words", FontWeight = FontWeight.Bold });
         Grid.SetColumn(rendered, 1); example.Children.Add(rendered);
-        var teaching = GuideParts.Card(GuideParts.Vertical(GuideParts.Caption("1. Write in Source → 2. Choose Reading → 3. Save with Ctrl+S"), example));
+        var teachingHint = GuideParts.Caption("");
+        teachingHint[!TextBlock.TextProperty] = this.GetResourceObservable("Tern.QuickStartHint").ToBinding();
+        var teaching = GuideParts.Card(GuideParts.Vertical(teachingHint, example));
         teaching.Tag = "quick-start-teaching";
         panel.Children.Add(teaching);
         var sample = new Button { Content = "Try a sample document" };
@@ -105,24 +107,27 @@ public partial class MainWindow
         _replayingWelcome = true;
         var close = new Button { Content = "Close", HorizontalAlignment = HorizontalAlignment.Right };
         close.Click += (_, _) => { _replayingWelcome = false; HideOverlay(); UpdateFirstNoteChecklist(); };
+        var content = new ScrollViewer { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            Content = WelcomeContent() };
+        var frame = new Grid { RowDefinitions = new("*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(12).ToBinding(),
+            Children = { content, close } };
+        Grid.SetRow(close, 1);
         ShowOverlay(new Border { MaxWidth = 780, MaxHeight = Math.Max(180, Bounds.Height - 80),
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-            Classes = { "card" }, Padding = new Thickness(28),
-            Child = new ScrollViewer { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-                Content = GuideParts.Vertical(WelcomeContent(), close) } });
+            Classes = { "card" }, Padding = new Thickness(28), Child = frame });
         UpdateLayout();
         OverlayLayer.GetVisualDescendants().OfType<Button>().FirstOrDefault()?.Focus();
         UpdateFirstNoteChecklist();
     }
 
-    private void DismissOnboarding()
+    private async void DismissOnboarding()
     {
         _shell.Settings.OnboardingDismissed = true;
         _welcomeIsOpen = _onboardingSession = false;
         _replayingWelcome = false;
         HideOverlay();
         UpdateChrome();
-        _shell.SaveSettings();
+        await _shell.SaveSettingsAsync();
     }
 
     private void OnDismissChecklistClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => DismissOnboarding();

@@ -6,6 +6,8 @@ namespace Tern.App.Shell;
 /// <summary>Turns a failure into what happened, the likely reason and what the user can do next.</summary>
 public sealed record UserProblem(string Title, string Why, string Next)
 {
+    private static readonly string[] TechnicalMessageFragments = ["Sequence contains", "Object reference", "Nullable object", "Collection was modified", "Parameter '", "HRESULT", "0x8"];
+
     public string Text => $"{Title}. {Why} {Next}";
 
     /// <param name="includeMessage">False where the raw message must stay out of the visible text and belongs in the report.</param>
@@ -51,7 +53,7 @@ public sealed record UserProblem(string Title, string Why, string Next)
         return problem.Why + " " + problem.Next;
     }
 
-    private static bool LooksTechnical(string message) => new[] { "Sequence contains", "Object reference", "Nullable object", "Collection was modified", "Parameter '", "HRESULT", "0x8" }
+    private static bool LooksTechnical(string message) => TechnicalMessageFragments
         .Any(marker => message.Contains(marker, StringComparison.Ordinal));
 
     private static string Sentence(string message)

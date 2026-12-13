@@ -39,15 +39,15 @@ public sealed partial class AIWritingWorkflowTests
         Assert.True(panel.CheckedContentReady);
         var answer = string.Join('\n', Find<StackPanel>(panel, "Answer").Children.OfType<SelectableTextBlock>().Select(line => line.Text));
         Assert.All(facts, fact => Assert.Contains(fact, answer));
-        Assert.Single(requests.Where(text => HasPurpose(text, AIPurpose.Report)));
-        Assert.Single(requests.Where(text => HasPurpose(text, AIPurpose.ReportCheck)));
+        Assert.Single(requests, text => HasPurpose(text, AIPurpose.Report));
+        Assert.Single(requests, text => HasPurpose(text, AIPurpose.ReportCheck));
         Assert.DoesNotContain(requests, text => HasPurpose(text, AIPurpose.Answer) || HasPurpose(text, AIPurpose.Email));
         var calls = requests.Count; var reads = panel.NoteReadCount; var renders = panel.ContentRenderCount;
         var output = Path.Combine(f.AppData, "kept-feature-report.pdf");
         string? email = null; byte[]? print = null; var pickedReady = false;
         panel.CopyText = value => { email = value; return Task.CompletedTask; };
         panel.PickPdfPath = _ => { pickedReady = panel.CheckedContentReady && panel.ContentRenderCount == renders; return Task.FromResult<string?>(output); };
-        panel.PrintPdf = (_, bytes, _) => { print = bytes; return Task.CompletedTask; };
+        panel.PrintPdf = (_, _, bytes, _) => { print = bytes; return Task.CompletedTask; };
         f.Shell.Settings.OfflineMode = true; panel.RefreshSettings();
         await PrepareReport(panel, "Save as PDF");
         Find<CheckBox>(panel, "Report reviewed").IsChecked = true;
@@ -56,11 +56,13 @@ public sealed partial class AIWritingWorkflowTests
         Assert.True(pickedReady);
         foreach (var option in new[] { "Copy for email", "Print", "Add to my note" })
         {
+            if (option == "Print") await Until(() => Find<RadioButton>(panel, option).IsEnabled);
             Find<RadioButton>(panel, option).IsChecked = true;
             Assert.True(Find<CheckBox>(panel, "Report reviewed").IsChecked);
             Assert.True(Find<Button>(panel, "Finish report").IsEnabled);
             Click(Find<Button>(panel, "Finish report"));
-            await Until(() => !Find<Button>(panel, "Cancel").IsEnabled);
+            await Until(() => !Find<Button>(panel, "Cancel").IsEnabled
+                && (option != "Add to my note" || f.Window.OverlayLayer.Children.OfType<AIEditReview>().Any()));
         }
         Assert.NotNull(email); Assert.Contains("Subject: Feature report", email);
         Assert.NotNull(print); Assert.Equal(File.ReadAllBytes(output), print);
@@ -80,6 +82,7 @@ public sealed partial class AIWritingWorkflowTests
             await GetAnswer(panel); await PrepareReport(panel, "Save as PDF");
             var root = f.Shell.OpenWorkspaces.Single();
             Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>()).Close();
+            await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
             var store = ExploreTaskStore.For(f.Shell);
             var saved = Assert.IsType<ExploreTaskCheckpoint>(store.Load(root.Root, root.IsPrivate));
             var forgedDraft = saved.Draft! with { Report = saved.Draft!.Report with { Recommendation = "The launch budget is approved and reserved." } };
@@ -115,6 +118,7 @@ public sealed partial class AIWritingWorkflowTests
             File.WriteAllText(staleTemporary, "orphaned task write"); File.WriteAllText(unrelated, "keep unrelated file");
             Click(Find<Button>(panel, "Done with this task")); Pump(f.Window);
             Assert.Null(store.Load(root.Root, root.IsPrivate));
+            Assert.True(await store.FlushPendingAsync());
             Assert.False(File.Exists(store.FileFor(root.Root))); Assert.False(panel.CheckedContentReady);
             Assert.False(File.Exists(staleTemporary)); Assert.True(File.Exists(unrelated));
             Assert.Empty(panel.CurrentReportMarkdown); Assert.Empty(Find<TextBox>(panel, "Report recommendation").Text ?? "");
@@ -175,7 +179,7 @@ public sealed partial class AIWritingWorkflowTests
     [AvaloniaFact]
     public async Task An_overlay_counter_reused_in_a_new_workspace_session_requires_a_digest_and_rejects_changed_content()
     {
-        using var f = Fixture((request, token) => AnswerOrReport(request, token, TwoSourceAnswer));
+        using var f = Fixture((request, token) => AnswerOrReport(request, TwoSourceAnswer, token));
         const string text = "# Launch plan\n\nWe decided the project launch is on 14 April.";
         var path = await f.WriteAsync("session-overlay/launch-plan.md", text);
         var folder = Path.GetDirectoryName(path)!;

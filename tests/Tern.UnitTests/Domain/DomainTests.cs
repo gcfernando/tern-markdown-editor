@@ -20,6 +20,33 @@ public class DocumentSessionTests
     }
 
     [Fact]
+    public void Pending_sessions_never_expose_placeholder_text_and_only_defer_untouched_content()
+    {
+        var format = TextFileFormat.NewFileDefault;
+        var baseline = new DiskBaseline(5, DateTime.UtcNow, "original");
+        var session = new DocumentSession("a.md", string.Empty, format, null, isContentPending: true);
+        Assert.True(session.IsReadOnly);
+        Assert.Throws<InvalidOperationException>(() => session.Buffer);
+        Assert.Throws<InvalidOperationException>(() => session.GetSnapshot());
+        Assert.Throws<InvalidOperationException>(() => session.ApplyEdits([TextEdit.Insert(0, "unsafe")]));
+        Assert.Throws<InvalidOperationException>(() => session.ChangeFormat(format with { HasBom = true }));
+
+        session.MaterializePendingContent("hello", format, baseline, isReadOnly: false);
+        Assert.False(session.IsContentPending);
+        Assert.False(session.IsDirty);
+        Assert.Equal("hello", session.GetSnapshot().Text);
+        session.DeferUneditedContent();
+        Assert.True(session.IsContentPending);
+        Assert.Null(session.Baseline);
+        Assert.Throws<InvalidOperationException>(() => session.GetSnapshot());
+
+        session.MaterializePendingContent("new disk text", format, baseline, isReadOnly: false);
+        session.ApplyEdits([TextEdit.Insert(0, "edit ")]);
+        Assert.Throws<InvalidOperationException>(() => session.DeferUneditedContent());
+        Assert.Equal("edit new disk text", session.GetSnapshot().Text);
+    }
+
+    [Fact]
     public void Each_real_edit_advances_the_revision_and_marks_dirty()
     {
         var session = Create();
@@ -130,6 +157,58 @@ public class DocumentSessionTests
     }
 
     [Fact]
+    public void Deferred_equal_length_verification_is_conservative_and_rejects_stale_results()
+    {
+        var saved = new string('a', 100_000);
+        var session = Create(saved);
+        var buffer = new CountingBuffer(saved);
+        session.AttachBuffer(buffer);
+        var requests = 0;
+        session.ContentVerificationRequested += (_, _) => requests++;
+        buffer.Reads = 0;
+
+        session.ApplyEdits([new TextEdit(0, 1, "b")]);
+        var staleRevision = session.TextRevision;
+        Assert.True(session.IsDirty);
+        Assert.Equal(0, buffer.Reads);
+        session.ApplyEdits([new TextEdit(0, 1, "c")]);
+        session.CompleteContentVerification(staleRevision, ContentHasher.Hash(saved));
+        Assert.True(session.IsDirty);
+        Assert.Equal(0, buffer.Reads);
+        Assert.Equal(2, requests);
+
+        session.ApplyEdits([new TextEdit(0, 1, "a")]);
+        Assert.True(session.IsDirty);
+        session.CompleteContentVerification(session.TextRevision, ContentHasher.Hash(saved));
+        Assert.False(session.IsDirty);
+    }
+
+    [Fact]
+    public void Attachment_with_different_text_advances_revision_and_cannot_reuse_clean_state()
+    {
+        var session = Create("hello");
+        session.AttachBuffer(new CountingBuffer("other"));
+        Assert.True(session.IsDirty);
+        Assert.Equal(1, session.Revision);
+        Assert.Equal(1, session.TextRevision);
+        Assert.Equal("other", session.GetSnapshot().Text);
+
+        session.AttachBuffer(new CountingBuffer("other"));
+        Assert.Equal(1, session.Revision);
+        Assert.True(session.IsDirty);
+    }
+
+    [Fact]
+    public void Saving_rewritten_text_at_the_same_revision_does_not_mark_different_live_text_clean()
+    {
+        var session = Create("abc");
+        session.MarkSaved(new DocumentSnapshot(session.Revision, "abd"), session.Format,
+            new DiskBaseline(3, DateTime.UtcNow, "hash"));
+        Assert.True(session.IsDirty);
+        Assert.Equal("abc", session.GetSnapshot().Text);
+    }
+
+    [Fact]
     public void Read_only_sessions_reject_edits()
     {
         var session = new DocumentSession("a.md", "x", TextFileFormat.NewFileDefault, null, isReadOnly: true);
@@ -186,6 +265,20 @@ public class DocumentSessionTests
         {
             _text = _history.Pop();
             Changed?.Invoke(this, new BufferChangedEventArgs(true));
+        }
+    }
+
+    private sealed class CountingBuffer(string text) : IDocumentBuffer
+    {
+        private string _text = text;
+        public event EventHandler<BufferChangedEventArgs>? Changed;
+        public int Reads { get; set; }
+        public int Length => _text.Length;
+        public string GetText() { Reads++; return _text; }
+        public void Apply(IReadOnlyList<TextEdit> edits)
+        {
+            _text = TextEdit.ApplyAll(_text, edits);
+            Changed?.Invoke(this, new BufferChangedEventArgs(false));
         }
     }
 }

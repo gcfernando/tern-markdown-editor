@@ -31,7 +31,7 @@ public sealed class Sandbox : IDisposable
     }
 
     /// <summary>Creates a directory junction (no privilege needed on Windows) or a symlink elsewhere. Returns false when neither is possible.</summary>
-    public bool TryLinkDirectory(string linkPath, string target)
+    public static bool TryLinkDirectory(string linkPath, string target)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(linkPath)!);
         if (OperatingSystem.IsWindows())
@@ -60,7 +60,7 @@ public sealed class Sandbox : IDisposable
         }
     }
 
-    public bool TryLinkFile(string linkPath, string target)
+    public static bool TryLinkFile(string linkPath, string target)
     {
         try
         {

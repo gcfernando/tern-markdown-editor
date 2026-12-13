@@ -11,6 +11,8 @@ public static class PreviewKeys
     public const string FindMatch = "Tern.FindMatch";
     public const string FindMatchOther = "Tern.FindMatchOther";
     public const string FindMatchOutline = "Tern.FindMatchOutline";
+    public const string FindMatchOtherOutline = "Tern.FindMatchOtherOutline";
+    public const string FindMatchForeground = "Tern.FindMatchForeground";
     /// <summary>Body text.</summary>
     public const string Foreground = "Tern.Preview.Foreground";
 
@@ -101,7 +103,7 @@ public static class PreviewTheme
         accent: "#2DD4BF", selection: "#663880FF", mark: "#6B5A12", error: "#E58A8A",
         keyword: "#FF7B72", codeString: "#A5D6FF", function: "#D2A8FF", type: "#FFA657", constant: "#79C0FF", comment: "#9198A1",
         warningForeground: "#1F2328", focusBackground: "#2DD4BF", focusForeground: "#0D1117", markLink: "#B6DEFF", markLinkBroken: "#FFD1D1",
-        find: "#66FBBF24", findOther: "#33FBBF24", findOutline: "#FBBF24");
+        find: "#EA8E07", findOther: "#D8B42E", findOutline: "#FFD28E", findOtherOutline: "#E5BF33", findForeground: "#101010");
 
     /// <summary>A dark navy theme with teal accents.</summary>
     public static ResourceDictionary Midnight() => ToDictionary(Defaults);
@@ -114,7 +116,7 @@ public static class PreviewTheme
         accent: "#0F766E", selection: "#553880FF", mark: "#FFE58A", error: "#B42318",
         keyword: "#CF222E", codeString: "#0A3069", function: "#8250DF", type: "#953800", constant: "#0550AE", comment: "#59636E",
         warningForeground: "#FFFFFF", focusBackground: "#0F766E", focusForeground: "#FFFFFF", markLink: "#0550AE", markLinkBroken: "#9C2118",
-        find: "#55FFB300", findOther: "#40FFD54F", findOutline: "#92400E"));
+        find: "#EA8E07", findOther: "#D8B42E", findOutline: "#994800", findOtherOutline: "#8D7100", findForeground: "#101010"));
 
     /// <summary>The brush for <paramref name="key"/> in the Midnight set, used until the host defines the key.</summary>
     internal static IBrush Fallback(string key) => Defaults.TryGetValue(key, out var brush) ? brush : Brushes.Gray;
@@ -144,11 +146,13 @@ public static class PreviewTheme
         string warning, string caution, string accent, string selection, string mark, string error,
         string keyword, string codeString, string function, string type, string constant, string comment,
         string warningForeground, string focusBackground, string focusForeground, string markLink, string markLinkBroken,
-        string find, string findOther, string findOutline) => new()
+        string find, string findOther, string findOutline, string findOtherOutline, string findForeground) => new()
         {
             [PreviewKeys.FindMatch] = Solid(find),
             [PreviewKeys.FindMatchOther] = Solid(findOther),
             [PreviewKeys.FindMatchOutline] = Solid(findOutline),
+            [PreviewKeys.FindMatchOtherOutline] = Solid(findOtherOutline),
+            [PreviewKeys.FindMatchForeground] = Solid(findForeground),
             [PreviewKeys.Background] = Solid(background),
             [PreviewKeys.Foreground] = Solid(foreground),
             [PreviewKeys.Muted] = Solid(muted),

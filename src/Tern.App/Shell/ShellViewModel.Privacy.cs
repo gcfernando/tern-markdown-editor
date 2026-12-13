@@ -6,8 +6,11 @@ namespace Tern.App.Shell;
 
 public sealed partial class ShellViewModel
 {
+    private static readonly string[] DatabaseSuffixes = ["", "-wal", "-shm", "-journal"];
+
     private string[] _privateRoots = [];
     public RecoveryStore DiscardedDrafts { get; }
+    public event Func<WorkspaceSession, Task>? PrivateWorkspaceCleanup;
 
     private void RememberPrivateRoot(string root) =>
         _privateRoots = _privateRoots.Append(root).Distinct(WorkspacePaths.Comparer).ToArray();
@@ -35,8 +38,17 @@ public sealed partial class ShellViewModel
             if (entries.Corrupt.Count > 0)
                 throw new IOException("Private mode is active, but unreadable older recovery copies cannot be associated with a workspace. Review recovery storage before assuming all old copies were removed. Unreadable copies were kept.");
         }
-        foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
-            File.Delete(Path.Combine(Paths.IndexDirectory, WorkspaceSession.IndexFileName(workspace.Root)) + suffix);
+        await Task.Run(() =>
+        {
+            var database = Path.Combine(Paths.IndexDirectory, WorkspaceSession.IndexFileName(workspace.Root));
+            var warnings = Search.SearchIndex.CleanupRebuildCandidates(database);
+            if (warnings.Count > 0)
+                throw new IOException("Private workspace cleanup is incomplete. " + string.Join(" ", warnings));
+            foreach (var suffix in DatabaseSuffixes) File.Delete(database + suffix);
+        }).ConfigureAwait(true);
+        if (PrivateWorkspaceCleanup is { } cleanup)
+            foreach (Func<WorkspaceSession, Task> participant in cleanup.GetInvocationList())
+                await participant(workspace).ConfigureAwait(true);
     }
 
     public async Task<bool> ClearHistoryAsync(DocumentTab? tab = null, WorkspaceSession? workspace = null)

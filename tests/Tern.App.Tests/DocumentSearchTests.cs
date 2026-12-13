@@ -5,12 +5,15 @@ namespace Tern.App.Tests;
 
 public sealed class DocumentSearchTests
 {
+    private static readonly int[] LiteralMatchOffsets = [0, 26];
+    private static readonly int[] RegexMatchOffsets = [0, 4, 8];
+
     [Fact]
     public async Task Whole_words_do_not_split_combining_marks_or_identifiers()
     {
         var result = await InFileFinder.FindAsync("cafe cafe\u0301 cafe_name café CAFE", new FindOptions("cafe", WholeWord: true));
         Assert.Null(result.Error);
-        Assert.Equal(new[] { 0, 26 }, result.Matches.Select(m => m.Start));
+        Assert.Equal(LiteralMatchOffsets, result.Matches.Select(m => m.Start));
     }
 
     [Fact]
@@ -18,7 +21,7 @@ public sealed class DocumentSearchTests
     {
         var result = await InFileFinder.FindAsync("one\ntwo\nthree", new FindOptions("^", UseRegex: true));
         Assert.Null(result.Error);
-        Assert.Equal(new[] { 0, 4, 8 }, result.Matches.Select(m => m.Start));
+        Assert.Equal(RegexMatchOffsets, result.Matches.Select(m => m.Start));
         Assert.All(result.Matches, m => Assert.Equal(0, m.Length));
     }
 

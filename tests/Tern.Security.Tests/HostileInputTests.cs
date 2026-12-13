@@ -174,10 +174,10 @@ public class HostileInputTests
         var hostile = new StringBuilder();
         for (var i = 0; i < 2000; i++)
         {
-            hostile.Append("[[").Append(new string('a', 50)).Append("]] [x](").Append(new string('.', i % 50)).Append("/..\\x) ");
+            hostile.Append("[[").Append('a', 50).Append("]] [x](").Append('.', i % 50).Append("/..\\x) ");
         }
 
-        hostile.Append("[a](").Append(new string('(', 100_000)).Append(")\n");
+        hostile.Append("[a](").Append('(', 100_000).Append(")\n");
         var file = box.Write("a.md", hostile.ToString());
         var graph = new LinkGraph(box.Workspace);
         await Task.Run(() => graph.LoadAsync([file], new DiskProvider())).WaitAsync(TimeSpan.FromSeconds(30));

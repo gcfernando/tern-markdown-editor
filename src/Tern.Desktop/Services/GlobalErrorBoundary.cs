@@ -21,10 +21,16 @@ internal sealed class GlobalErrorBoundary : IDisposable
 
     internal void HandleUiException(Exception exception, out bool handled)
     {
-        handled = true;
-        if (exception is OperationCanceledException) return;
+        handled = !RequiresTermination(exception);
+        if (!handled || exception is OperationCanceledException) return;
         _shell.ReportUnexpectedError("an unexpected error occurred", exception);
     }
+
+    private static bool RequiresTermination(Exception exception) =>
+        exception is OutOfMemoryException or StackOverflowException or AccessViolationException ||
+        (exception is AggregateException aggregate
+            ? aggregate.InnerExceptions.Any(RequiresTermination)
+            : exception.InnerException is { } cause && RequiresTermination(cause));
 
     private void OnUiThreadException(object? sender, DispatcherUnhandledExceptionEventArgs e)
     {

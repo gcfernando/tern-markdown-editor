@@ -9,6 +9,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System.Text.Json;
 using Tern.App.Commands;
+using Tern.App.AI;
 using Tern.App.Help;
 using Tern.App.Settings;
 using Tern.Markdown;
@@ -21,6 +22,7 @@ namespace Tern.Desktop.Views;
 /// <summary>Searchable preference cards with category navigation and contextual feature guides.</summary>
 public sealed class SettingsWindow : Window
 {
+    private readonly Func<Window, Task>? _manageTemplates;
     private readonly Func<string, Task>? _openFeature;
     private readonly Func<string, Task>? _askAI;
     private readonly Func<string, CancellationToken, Task<string>>? _answerAI;
@@ -59,20 +61,23 @@ public sealed class SettingsWindow : Window
     public SettingsWindow(AppSettings settings, CommandRegistry? registry = null, Func<string, Task>? openFeature = null, Func<string, Task>? askAI = null,
         Func<Window, Task>? configureAI = null, Func<IReadOnlyList<AIConnectionProfile>>? aiProfiles = null, string? initialCategory = null,
         Func<string, CancellationToken, Task<string>>? answerAI = null, Func<IReadOnlyList<WorkspaceConnection>>? workspaceConnections = null,
-        Action? commit = null)
+        Action? commit = null, Func<Task>? commitAsync = null, Func<Action, Action, Task>? commitTransactionAsync = null,
+        Func<string, string, string?>? renameConnection = null, Func<Window, Task>? manageTemplates = null)
     {
         var liveSettings = settings;
         settings = WorkingSettings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
         var liveRegistry = registry ?? CommandRegistry.CreateDefault();
         registry = new CommandRegistry(liveRegistry.Commands);
-        registry.LoadOverrides(liveRegistry.Overrides);
+        registry.LoadOverrides(liveRegistry.Overrides, liveRegistry.ExplicitOverrideIds);
+        _manageTemplates = manageTemplates;
         _openFeature = openFeature;
         _askAI = askAI;
         _answerAI = answerAI;
         registry ??= CommandRegistry.CreateDefault();
-        DialogParts.Setup(this, "Settings", 940, 760, DialogGuidance.Settings);
+        DialogParts.Setup(this, "Settings", 940, 760, DialogGuidance.Settings, sizeFamily: DialogSizeFamily.Settings);
+        CanMaximize = true; CanMinimize = false;
         MinWidth = 720;
-        MinHeight = 520;
+        MinHeight = 640;
         var search = new TextBox { PlaceholderText = "Find a setting, such as wrap, font or restore…" };
         AutomationProperties.SetName(search, "Find a setting");
         var categoryKeys = SettingsNavigation.Categories.Select(category => category.Key).ToArray();
@@ -125,33 +130,50 @@ public sealed class SettingsWindow : Window
                 top.Children.Add(new TextBlock { Text = feature.Name, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
                 var host = new Border { Child = editor };
                 reloadEditors[feature.Property] = () =>
-                {
-                    var replacement = CreateEditor(settings, feature.Property, registry);
-                    if (replacement is CheckBox check) check.Content = feature.Name;
-                    AutomationProperties.SetName(replacement, feature.Property == nameof(AppSettings.EditorFontFamily) ? "Editor font options" : feature.Name); ToolTip.SetTip(replacement, feature.Description); host.Child = replacement;
-                };
+                    {
+                        var replacement = CreateEditor(settings, feature.Property, registry);
+                        if (replacement is CheckBox check) check.Content = feature.Name;
+                        AutomationProperties.SetName(replacement, feature.Property == nameof(AppSettings.EditorFontFamily) ? "Editor font options" : feature.Name); ToolTip.SetTip(replacement, feature.Description); host.Child = replacement;
+                    };
                 var card = GuideParts.Card(GuideParts.Vertical(top, GuideParts.Body(feature.Description), host));
                 cards.Add((feature, card));
                 list.Children.Add(card);
             }
         }
         var aiSummary = GuideParts.Body("");
-        var aiWritingDescription = GuideParts.Caption("");
         var aiList = new StackPanel { [!StackPanel.SpacingProperty] = GuideParts.Space(8).ToBinding() };
+        string? selectedAiId = null;
+        var aiRows = new Dictionary<string, (Border Card, InlineRename Name)>(StringComparer.Ordinal);
+        void SelectAi(string id)
+        {
+            selectedAiId = id;
+            foreach (var (key, row) in aiRows)
+            {
+                row.Card.BorderThickness = new Thickness(key == id ? 2 : 1);
+                if (key == id) row.Card.Bind(Border.BorderBrushProperty, row.Card.GetResourceObservable(Tern.Desktop.Themes.ThemeManager.Focus));
+                else row.Card.ClearValue(Border.BorderBrushProperty);
+            }
+        }
         void RefreshAI()
         {
-            var profiles = workspaceConnections?.Invoke() ?? (aiProfiles?.Invoke() ?? []).Select(p => new WorkspaceConnection(p.Id, p.Name, "api", p.Model, p.Endpoint, AIConnectionRules.NormalizeSendCharacters(p.SendCharacters))).ToArray();
-            var shortcut = Gesture.Describe(registry.GetGesture(CommandIds.AskAI));
-            var writingAction = shortcut.Length > 0 ? "Press " + shortcut : "Choose Edit → Write with AI";
-            aiWritingDescription.Text = "Choose a connection in the main toolbar. " + writingAction + " in Source, Reading preview or the Reference pane. Choose what to share, generate a suggestion and review it before applying changes. For an MCP connection, choose Open MCP tools to review and run a tool separately.";
+            var profiles = workspaceConnections?.Invoke() ?? (aiProfiles?.Invoke() ?? []).Select(p => new WorkspaceConnection(p.Id, p.Name, ConnectionKinds.Api, p.ModelSummary, p.Endpoint, AIConnectionRules.NormalizeSendCharacters(p.SendCharacters))).ToArray();
             aiSummary.Text = profiles.Count == 0 ? "Connect a service once. Your saved connections will be ready throughout Tern."
-                : $"{profiles.Count} saved {(profiles.Count == 1 ? "connection" : "connections")} · Switch between them from the main toolbar.";
-            aiList.Children.Clear();
+                : $"{profiles.Count} saved {(profiles.Count == 1 ? "connection" : "connections")} · Choose one in Write with AI.";
+            aiList.Children.Clear(); aiRows.Clear();
             foreach (var profile in profiles)
-                aiList.Children.Add(GuideParts.Card(GuideParts.Vertical(new TextBlock { Text = profile.Name, FontWeight = FontWeight.SemiBold },
-                    GuideParts.Caption(profile.ProviderLabel + " · " + profile.Summary))));
+            {
+                var id = profile.Id;
+                var rename = new InlineRename(profile.Name, "Connection name " + profile.Name, name => renameConnection?.Invoke(id, name) ?? "Renaming is not available here.", emphasized: true);
+                var card = GuideParts.Card(GuideParts.Vertical(rename, GuideParts.Caption(profile.ProviderLabel + " · " + profile.Summary)));
+                card.Focusable = true;
+                card.AddHandler(PointerPressedEvent, (_, _) => { SelectAi(id); if (!rename.IsEditing) card.Focus(); }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+                aiRows[id] = (card, rename);
+                aiList.Children.Add(card);
+            }
+            if (selectedAiId is null || !aiRows.ContainsKey(selectedAiId)) selectedAiId = profiles.Count == 0 ? null : profiles[0].Id;
+            if (selectedAiId is not null) SelectAi(selectedAiId);
         }
-        var connections = new Button { Content = "Manage AI connections", IsEnabled = configureAI is not null || openFeature is not null, Classes = { "accent" } };
+        var connections = new Button { Content = "Manage AI connections", IsEnabled = configureAI is not null || openFeature is not null };
         AutomationProperties.SetName(connections, "Configure AI connections");
         connections.Click += async (_, _) =>
         {
@@ -161,15 +183,13 @@ public sealed class SettingsWindow : Window
         };
         var aiHeading = GuideParts.Title("AI connections");
         var aiCards = GuideParts.Vertical(GuideParts.Card(GuideParts.Vertical(GuideParts.Caption("YOUR WRITING COMPANIONS"),
-            aiSummary, connections)), aiList,
-            GuideParts.Card(GuideParts.Vertical(GuideParts.Body("Write where you work"), aiWritingDescription)),
-            GuideParts.Caption("Saved keys stay in Windows Credential Manager. Requests start only when you explicitly validate, generate, ask, connect or run a reviewed tool. AI edits remain unsaved until you save the note."));
+            aiSummary, connections)), aiList);
         groups["AI connections"] = (aiHeading, aiCards);
         aiSection.Children.Add(aiHeading);
         aiSection.Children.Add(aiCards);
         sections.Children.Add(aiSection);
         var integrationStatus = MessageTones.Follow(GuideParts.Body(WindowsFileAssociations.CurrentRegistration()));
-        var register = new Button { Content = "Register this copy with Windows", IsEnabled = OperatingSystem.IsWindows(), Classes = { "accent" } };
+        var register = new Button { Content = "Register this copy with Windows", IsEnabled = OperatingSystem.IsWindows() };
         register.Click += (_, _) =>
         {
             try { WindowsFileAssociations.RegisterCurrentCopy(); integrationStatus.Text = "Registered this copy. Your default app was kept.\n" + WindowsFileAssociations.CurrentRegistration(); }
@@ -189,6 +209,11 @@ public sealed class SettingsWindow : Window
         sections.Children.Add(windowsSection);
         RefreshAI();
         Activated += (_, _) => RefreshAI();
+        // A rename or save anywhere updates this list immediately, with no reload.
+        EventHandler<AIConnectionsChangedEventArgs> connectionsChanged = (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => { if (IsVisible) RefreshAI(); });
+        AIConnectionManager.ConnectionsChanged += connectionsChanged;
+        IntegrationProfileStore.ConnectionsChanged += connectionsChanged;
+        Closed += (_, _) => { AIConnectionManager.ConnectionsChanged -= connectionsChanged; IntegrationProfileStore.ConnectionsChanged -= connectionsChanged; };
         void Filter()
         {
             var words = (search.Text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -198,7 +223,7 @@ public sealed class SettingsWindow : Window
             windowsSection.IsVisible = words.Length == 0 ? navigation.SelectedItem as string == "Windows integration"
                 : words.All(w => "Windows integration Explorer Markdown registration default app Open with Tern remove unregister".Contains(w, StringComparison.OrdinalIgnoreCase));
             aiSection.IsVisible = words.Length == 0 ? navigation.SelectedItem as string == "AI connections"
-                : words.All(w => "AI connections providers models keys Ollama Claude writing".Contains(w, StringComparison.OrdinalIgnoreCase));
+                : words.All(w => AIConfig.Message("ui.settingsKeywords").Contains(w, StringComparison.OrdinalIgnoreCase));
             foreach (var (category, group) in groups)
             {
                 if (category == "AI connections") continue;
@@ -208,8 +233,8 @@ public sealed class SettingsWindow : Window
                 if (group.Heading.Parent is Control section) section.IsVisible = visible;
             }
             var count = cards.Count(c => c.Card.IsVisible);
-            results.Text = windowsSection.IsVisible ? "Windows integration · Changes take effect immediately" : aiSection.IsVisible ? "AI connections · Set up once, use throughout Tern"
-                : count == 0 ? "No settings match. Try another word." : $"{count} {(count == 1 ? "setting" : "settings")} · Apply or Done commits changes; Cancel discards pending changes";
+            results.Text = windowsSection.IsVisible ? "Windows integration · Changes take effect immediately" : aiSection.IsVisible ? "AI connections · Saved automatically, no Apply needed"
+                : count == 0 ? "No settings match. Try another word." : $"{count} {(count == 1 ? "setting" : "settings")} · Apply saves and closes; Cancel closes without saving";
         }
         search.TextChanged += (_, _) => Filter();
         navigation.SelectionChanged += (_, _) =>
@@ -219,68 +244,113 @@ public sealed class SettingsWindow : Window
             if (navigation.SelectedItem is string category)
                 Dispatcher.UIThread.Post(() => { if (groups.TryGetValue(category, out var group)) group.Heading.BringIntoView(); }, DispatcherPriority.Background);
         };
-        var close = new Button { Content = "Done", IsDefault = true, MinWidth = 96, HorizontalAlignment = HorizontalAlignment.Right };
-        close.Classes.Add("accent");
-        AutomationProperties.SetName(close, "Close settings");
         var apply = new Button { Content = "Apply" };
+        AutomationProperties.SetName(apply, "Apply settings and close");
+        ToolTip.SetTip(apply, "Save your changes and close.");
         var cancel = new Button { Content = "Cancel", IsCancel = true };
-        var resetCategory = new Button { Content = "Reset this category to defaults" };
-        var applyStatus = MessageTones.Follow(GuideParts.Body("AI connection and credential changes are managed separately and take effect immediately."));
+        ToolTip.SetTip(cancel, "Close without saving. You are asked first if there are pending changes.");
+        var resetCategory = new Button { Content = "Reset category" };
+        AutomationProperties.SetName(resetCategory, "Reset this category to defaults");
+        ToolTip.SetTip(resetCategory, "Reset only the selected category to its defaults. Nothing is saved until you choose Apply.");
+        var resetAll = new Button { Content = "Default" };
+        AutomationProperties.SetName(resetAll, "Reset all categories to defaults");
+        ToolTip.SetTip(resetAll, "Reset every category to its defaults. Nothing is saved until you choose Apply.");
+        var applyStatus = MessageTones.Follow(GuideParts.Body("Connections save immediately."));
         string PendingState() => JsonSerializer.Serialize(new
         {
             Settings = settings,
-            Bindings = registry.Overrides.OrderBy(binding => binding.Key, StringComparer.Ordinal)
+            Bindings = registry.Overrides.OrderBy(binding => binding.Key, StringComparer.Ordinal),
+            ExplicitBindings = registry.ExplicitOverrideIds.Order(StringComparer.Ordinal)
         });
         var appliedState = PendingState();
-        bool Commit()
+        var committing = false;
+        async Task<bool> CommitAsync()
         {
-            var previous = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(liveSettings))!;
-            var previousBindings = liveRegistry.Overrides.ToDictionary();
+            if (committing) return false;
+            committing = true;
+            apply.IsEnabled = cancel.IsEnabled = resetCategory.IsEnabled = resetAll.IsEnabled = false;
+            applyStatus.Text = "Saving settings...";
             try
             {
                 settings.Normalize();
-                foreach (var feature in FeatureCatalog.SettingsFeatures)
-                {
-                    var property = typeof(AppSettings).GetProperty(feature.Property)!;
-                    property.SetValue(liveSettings, property.GetValue(settings));
-                }
-                // Clone mutable collections before committing so further pending edits remain private.
-                liveSettings.WorkspaceExclusions = [.. settings.WorkspaceExclusions];
-                liveSettings.ExportPreferences = settings.ExportPreferences.Clone();
-                liveSettings.SavedWorkspaceSearches = settings.SavedWorkspaceSearches
-                    .ToDictionary(pair => pair.Key, pair => new List<string>(pair.Value ?? []));
-                liveSettings.RemoteImageTrustedFiles = [.. settings.RemoteImageTrustedFiles];
-                liveSettings.KeyBindings = registry.Overrides.ToDictionary();
-                liveRegistry.LoadOverrides(liveSettings.KeyBindings);
-                commit?.Invoke();
                 settings.KeyBindings = registry.Overrides.ToDictionary();
-                appliedState = PendingState();
+                var committedState = PendingState();
+                var staged = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
+                var stagedBindings = registry.Overrides.ToDictionary();
+                var stagedExplicit = registry.ExplicitOverrideIds;
+                var properties = FeatureCatalog.SettingsFeatures.Where(feature => feature.Property != nameof(AppSettings.ReportTemplates)).Select(feature => typeof(AppSettings).GetProperty(feature.Property)!)
+                    .Concat(new[] { nameof(AppSettings.WorkspaceExclusions), nameof(AppSettings.SkippedFolders), nameof(AppSettings.ExportPreferences),
+                        nameof(AppSettings.SavedWorkspaceSearches), nameof(AppSettings.RemoteImageTrustedFiles),
+                        nameof(AppSettings.KeyBindings) }.Select(name => typeof(AppSettings).GetProperty(name)!))
+                    .Distinct().ToArray();
+                AppSettings? previous = null;
+                Dictionary<string, string>? previousBindings = null;
+                IReadOnlyCollection<string>? previousExplicit = null;
+                Dictionary<System.Reflection.PropertyInfo, string>? appliedValues = null;
+                void Apply()
+                {
+                    previous = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(liveSettings))!;
+                    previousBindings = liveRegistry.Overrides.ToDictionary();
+                    previousExplicit = liveRegistry.ExplicitOverrideIds;
+                    foreach (var property in properties) property.SetValue(liveSettings, property.GetValue(staged));
+                    liveRegistry.LoadOverrides(stagedBindings, stagedExplicit);
+                    appliedValues = properties.ToDictionary(property => property,
+                        property => JsonSerializer.Serialize(property.GetValue(liveSettings), property.PropertyType));
+                }
+                void Rollback()
+                {
+                    if (previous is null || previousBindings is null || previousExplicit is null || appliedValues is null) return;
+                    foreach (var property in properties)
+                        if (JsonSerializer.Serialize(property.GetValue(liveSettings), property.PropertyType) == appliedValues[property])
+                            property.SetValue(liveSettings, property.GetValue(previous));
+                    if (liveRegistry.Overrides.Count == stagedBindings.Count
+                        && liveRegistry.Overrides.All(pair => stagedBindings.TryGetValue(pair.Key, out var value) && value == pair.Value)
+                        && liveRegistry.ExplicitOverrideIds.ToHashSet(StringComparer.Ordinal).SetEquals(stagedExplicit))
+                        liveRegistry.LoadOverrides(previousBindings, previousExplicit);
+                }
+                if (commitTransactionAsync is not null) await commitTransactionAsync(Apply, Rollback);
+                else
+                {
+                    Apply();
+                    try { commit?.Invoke(); if (commitAsync is not null) await commitAsync(); }
+                    catch { Rollback(); throw; }
+                }
+                appliedState = committedState;
                 applyStatus.Text = "Settings applied."; return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
             {
-                foreach (var property in typeof(AppSettings).GetProperties().Where(p => p.CanWrite)) property.SetValue(liveSettings, property.GetValue(previous));
-                liveRegistry.LoadOverrides(previousBindings);
                 applyStatus.Text = "Settings could not be saved. Pending changes are kept here for retry. " + Tern.App.Shell.UserProblem.Plain(ex);
                 return false;
             }
+            finally
+            {
+                committing = false;
+                apply.IsEnabled = cancel.IsEnabled = resetAll.IsEnabled = true;
+                UpdateResetScope();
+            }
         }
-        apply.Click += (_, _) => Commit();
-        close.Click += (_, _) => { if (Commit()) Close(); };
+        apply.Click += async (_, _) => { if (await CommitAsync()) Close(); };
         cancel.Click += (_, _) => Close();
-        resetCategory.Click += (_, _) =>
+        void ResetFeatures(Func<SettingFeature, bool> include, string message)
         {
-            if (!resetCategory.IsEnabled) return;
             var defaults = new AppSettings();
-            foreach (var feature in FeatureCatalog.SettingsFeatures.Where(f => f.Category == navigation.SelectedItem as string))
+            foreach (var feature in FeatureCatalog.SettingsFeatures.Where(include))
             {
                 var property = typeof(AppSettings).GetProperty(feature.Property)!;
                 property.SetValue(settings, property.GetValue(defaults));
                 if (feature.Property == nameof(AppSettings.KeyBindings)) registry.ResetAll();
                 reloadEditors[feature.Property]();
             }
-            applyStatus.Text = "Category defaults are pending. Choose Apply or Done to commit them.";
+            applyStatus.Text = message;
+        }
+        resetCategory.Click += (_, _) =>
+        {
+            if (!resetCategory.IsEnabled) return;
+            ResetFeatures(f => f.Category == navigation.SelectedItem as string, "This category is reset to its defaults but not saved yet. Choose Apply to save it, or Cancel to discard.");
         };
+        resetAll.Click += (_, _) =>
+            ResetFeatures(_ => true, "All categories are reset to their defaults but not saved yet. Choose Apply to save them, or Cancel to discard.");
         void UpdateResetScope() => resetCategory.IsEnabled = string.IsNullOrWhiteSpace(search.Text)
             && FeatureCatalog.SettingsFeatures.Any(feature => feature.Category == navigation.SelectedItem as string);
         search.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) UpdateResetScope(); };
@@ -308,19 +378,30 @@ public sealed class SettingsWindow : Window
         Grid.SetColumn(contentScroll, 1);
         Grid.SetRowSpan(contentScroll, 2);
         var description = GuideParts.Body("Your editor, your rhythm. Personalize your workspace and connect the AI services you use.");
-        var footer = GuideParts.Vertical(applyStatus, GuideParts.Actions(close, cancel, resetCategory, apply));
-        var layout = new Grid { Margin = new Thickness(28), RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding(), Children =
+        var statusViewport = new ScrollViewer
         {
-            GuideParts.Vertical(GuideParts.Caption("SETTINGS"), GuideParts.Title("Make Tern yours"), description),
+            Content = applyStatus, MaxHeight = GuideParts.Scaled(42),
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+        };
+        AutomationProperties.SetName(statusViewport, "Settings save status");
+        var footer = GuideParts.Vertical(statusViewport, GuideParts.Actions(apply, cancel, resetAll, resetCategory));
+        var settingsCaption = GuideParts.Caption("SETTINGS");
+        var layout = new Grid { [!Grid.MarginProperty] = GuideParts.Pad("Dialog").ToBinding(), RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding(), Children =
+        {
+            GuideParts.Vertical(settingsCaption, GuideParts.Title("Make Tern yours"), description),
             search, body, footer,
         }};
         for (var i = 0; i < layout.Children.Count; i++) Grid.SetRow(layout.Children[i], i);
         void FitNavigation()
         {
             var compact = ClientSize.Width < GuideParts.Scaled(900);
+            var compactHeight = ClientSize.Height < GuideParts.Scaled(350);
             sidebar.IsVisible = !compact;
             categoryChoice.IsVisible = compact;
             description.IsVisible = !compact;
+            settingsCaption.IsVisible = !compactHeight;
+            if (compactHeight) layout.Margin = new Thickness(16); else layout.Bind(Grid.MarginProperty, GuideParts.Pad("Dialog"));
             body.ColumnDefinitions[0].Width = compact ? new GridLength(0) : new GridLength(Math.Clamp(GuideParts.Scaled(180), 220, 320));
             Grid.SetColumn(categoryChoice, compact ? 1 : 0);
             Grid.SetRow(contentScroll, compact ? 1 : 0);
@@ -344,6 +425,8 @@ public sealed class SettingsWindow : Window
         var forceClose = false;
         Closing += async (_, e) =>
         {
+            if (e.Cancel) return;
+            if (committing) { e.Cancel = true; return; }
             if (forceClose || PendingState() == appliedState) return;
             e.Cancel = true;
             if (closingDecision) return;
@@ -360,7 +443,12 @@ public sealed class SettingsWindow : Window
             }
             finally { closingDecision = false; }
         };
-        KeyDown += (_, e) => { if (e.Key == Key.Escape) { Close(); e.Handled = true; } };
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { Close(); e.Handled = true; }
+            else if (e.Key == Key.F2 && e.Source is not TextBox && aiSection.IsVisible && selectedAiId is not null && aiRows.TryGetValue(selectedAiId, out var row) && !row.Name.IsEditing)
+            { row.Name.Begin(); e.Handled = true; }
+        };
     }
 
     private Control CreateEditor(AppSettings settings, string property, CommandRegistry registry)
@@ -402,6 +490,12 @@ public sealed class SettingsWindow : Window
                     SelectedItem = settings.DefaultLineEnding, MinWidth = 220 };
                 endings.SelectionChanged += (_, _) => { if (endings.SelectedItem is LineEnding value) settings.DefaultLineEnding = value; };
                 return endings;
+            case nameof(AppSettings.OpenLinkedNotesInNewTabs):
+                var linkMode = new ComboBox { ItemsSource = new[] { "Current tab", "New tab" },
+                    SelectedIndex = settings.OpenLinkedNotesInNewTabs ? 1 : 0, MinWidth = 220 };
+                AutomationProperties.SetName(linkMode, "Open linked notes in");
+                linkMode.SelectionChanged += (_, _) => settings.OpenLinkedNotesInNewTabs = linkMode.SelectedIndex == 1;
+                return linkMode;
             case nameof(AppSettings.DefaultProfile): return Choice(settings.DefaultProfile, v => settings.DefaultProfile = v);
             case nameof(AppSettings.DefaultViewMode): return Choice(settings.DefaultViewMode, v => settings.DefaultViewMode = v);
             case nameof(AppSettings.PreviewFontFamily):
@@ -441,7 +535,15 @@ public sealed class SettingsWindow : Window
             case nameof(AppSettings.PreviewFontSize): return DialogParts.Number(settings.PreviewFontSize, 8, 48, 1, v => { settings.PreviewFontSize = v; RefreshTypography(); });
             case nameof(AppSettings.ReadingWidth): return DialogParts.Number(settings.ReadingWidth, 360, 1600, 20, v => settings.ReadingWidth = v);
             case nameof(AppSettings.PreviewFullWidth): return Check(settings.PreviewFullWidth, v => settings.PreviewFullWidth = v);
-            case nameof(AppSettings.UiScale): return DialogParts.Number(settings.UiScale, AppSettings.MinimumUiScale, 2.5, 0.1, v => { settings.UiScale = v; RefreshTypography(); });
+            case nameof(AppSettings.UiScale):
+                var scaleValues = new List<double> { 0.9166666666666666, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5 };
+                if (!scaleValues.Any(v => Math.Abs(v - settings.UiScale) < .001)) { scaleValues.Add(settings.UiScale); scaleValues.Sort(); }
+                var scaleBox = new ComboBox { ItemsSource = scaleValues, MinWidth = 220,
+                    ItemTemplate = new FuncDataTemplate<double>((v, _) => new TextBlock { Text = Math.Round(v * 100).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "%" }) };
+                scaleBox.SelectedItem = scaleValues.First(v => Math.Abs(v - settings.UiScale) < .001);
+                AutomationProperties.SetName(scaleBox, "Interface text scale");
+                scaleBox.SelectionChanged += (_, _) => { if (scaleBox.SelectedItem is double v) { settings.UiScale = v; RefreshTypography(); } };
+                return scaleBox;
             case nameof(AppSettings.ScaleDocumentText): return Check(settings.ScaleDocumentText, v => { settings.ScaleDocumentText = v; RefreshTypography(); });
             case nameof(AppSettings.SidebarWidth): return DialogParts.Number(settings.SidebarWidth, 180, 800, 10, v => settings.SidebarWidth = v);
             case nameof(AppSettings.SidebarVisible): return Check(settings.SidebarVisible, v => settings.SidebarVisible = v);
@@ -453,6 +555,10 @@ public sealed class SettingsWindow : Window
                 var exclusions = new TextBox { Text = string.Join('\n', settings.WorkspaceExclusions), AcceptsReturn = true, MinHeight = 90, TextWrapping = TextWrapping.Wrap };
                 exclusions.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) settings.WorkspaceExclusions = (exclusions.Text ?? "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList(); };
                 return exclusions;
+            case nameof(AppSettings.SkippedFolders):
+                var skipped = new TextBox { Text = string.Join('\n', settings.SkippedFolders), AcceptsReturn = true, MinHeight = 90, TextWrapping = TextWrapping.Wrap };
+                skipped.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) settings.SkippedFolders = (skipped.Text ?? "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList(); };
+                return skipped;
             case nameof(AppSettings.KeyBindings):
                 var shortcuts = new Button { Content = "Edit keyboard shortcuts" };
                 shortcuts.Click += async (_, _) => await new ShortcutsWindow(registry, _openFeature, _askAI, _answerAI).ShowDialog(this);
@@ -485,14 +591,17 @@ public sealed class SettingsWindow : Window
             case nameof(AppSettings.TaskGroupByFile): return Check(settings.TaskGroupByFile, v => settings.TaskGroupByFile = v);
             case nameof(AppSettings.InsertSpacesForTab): return Check(settings.InsertSpacesForTab, v => settings.InsertSpacesForTab = v);
             case nameof(AppSettings.SyncScroll): return Check(settings.SyncScroll, v => settings.SyncScroll = v);
-            case nameof(AppSettings.RestoreSession): return Check(settings.RestoreSession, v => settings.RestoreSession = v);
+                        case nameof(AppSettings.RestoreSession): return Check(settings.RestoreSession, v => settings.RestoreSession = v);
             case nameof(AppSettings.AutoReloadCleanDocuments): return Check(settings.AutoReloadCleanDocuments, v => settings.AutoReloadCleanDocuments = v);
             case nameof(AppSettings.EnsureFinalNewlineOnSave): return Check(settings.EnsureFinalNewlineOnSave, v => settings.EnsureFinalNewlineOnSave = v);
             case nameof(AppSettings.TrimTrailingWhitespaceOnSave): return Check(settings.TrimTrailingWhitespaceOnSave, v => settings.TrimTrailingWhitespaceOnSave = v);
-            case nameof(AppSettings.AllowExternalLinkOpening): return Check(settings.AllowExternalLinkOpening, v => settings.AllowExternalLinkOpening = v);
-            case nameof(AppSettings.HistoryBudgetMiB): return DialogParts.Number(settings.HistoryBudgetMiB, 1, 1024, 1, v => settings.HistoryBudgetMiB = (int)v);
             case nameof(AppSettings.KnowledgeAssistantEnabled): return Check(settings.KnowledgeAssistantEnabled, v => settings.KnowledgeAssistantEnabled = v);
             case nameof(AppSettings.KnowledgeAllowRemote): return Check(settings.KnowledgeAllowRemote, v => settings.KnowledgeAllowRemote = v);
+            case nameof(AppSettings.ReportTemplates):
+                var templates = new Button { Content = "Manage report templates", IsEnabled = _manageTemplates is not null };
+                templates.Click += async (_, _) => { if (_manageTemplates is not null) await _manageTemplates(this); };
+                return templates;
+            case nameof(AppSettings.AllowExternalLinkOpening): return Check(settings.AllowExternalLinkOpening, v => settings.AllowExternalLinkOpening = v);
             default: throw new ArgumentOutOfRangeException(nameof(property));
         }
     }

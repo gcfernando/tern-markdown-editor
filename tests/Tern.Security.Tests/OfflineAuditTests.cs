@@ -3,6 +3,7 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Reflection.Emit;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 
 namespace Tern.Security.Tests;
 
@@ -28,7 +29,9 @@ public class OfflineAuditTests
         "System.Net.Http.HttpRequestException", "System.Net.Http.Headers.HttpRequestHeaders", "System.Net.Http.Headers.HttpResponseHeaders",
         "System.Net.Http.Headers.HttpContentHeaders", "System.Net.Http.Headers.HttpHeaderValueCollection`1",
         "System.Net.Http.Headers.MediaTypeWithQualityHeaderValue", "System.Net.Http.Headers.ProductInfoHeaderValue",
-        // Used only by RemoteImageLoader to request fresh, non-stored image responses.
+        // Header-value inspection is used only to reject Pragma: no-cache responses from session reuse.
+        "System.Net.Http.Headers.NameValueHeaderValue",
+        // Used only by the reviewed RemoteImageLoader for guarded request and response cache directives.
         "System.Net.Http.Headers.CacheControlHeaderValue", "System.Net.HttpStatusCode", "System.Net.IPAddress",
         // The reviewed handler explicitly assigns Credentials=null; the setter signature references this interface.
         "System.Net.ICredentials", "System.Net.Dns", "System.Net.DnsEndPoint", "System.Net.EndPoint", "System.Net.IPEndPoint",
@@ -40,7 +43,7 @@ public class OfflineAuditTests
     // redirect/cookie/proxy handling, and no background connection attempts.
     private static readonly HashSet<string> AIConnectionTypes = new(StringComparer.Ordinal)
     {
-        "System.Net.Http.HttpClient", "System.Net.Http.HttpClientHandler", "System.Net.Http.HttpMessageHandler",
+        "System.Net.Http.HttpClient", "System.Net.Http.HttpClientHandler", "System.Net.Http.HttpMessageHandler", "System.Net.Http.SocketsHttpHandler",
         "System.Net.Http.HttpMessageInvoker", "System.Net.Http.HttpRequestMessage", "System.Net.Http.HttpMethod",
         "System.Net.Http.HttpResponseMessage", "System.Net.Http.HttpCompletionOption", "System.Net.Http.HttpContent",
         "System.Net.Http.StringContent", "System.Net.Http.Headers.AuthenticationHeaderValue",
@@ -242,6 +245,8 @@ public class OfflineAuditTests
         // never sends a request; exact strings keep unknown destinations reviewable.
         var reviewedConnectionText = new HashSet<string>(StringComparer.Ordinal)
         {
+            // Dummy preview values for template placeholders; never fetched.
+            "[Launch plan](file:///launch-plan.md)", "https://contoso.example",
             // Destination validation help only. InsertLinkWindow checks Uri syntax;
             // neither displaying this hint nor validating a web address fetches it.
             "Enter a complete http:// or https:// address.",
@@ -263,6 +268,37 @@ public class OfflineAuditTests
             // DeepSeek preset; requests still need an explicit validation or reviewed send.
             "https://api.deepseek.com/chat/completions",
             "https://api.deepseek.com/models",
+            // Additional OpenAI-compatible service presets. Requests still need an explicit validation or reviewed send.
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "https://generativelanguage.googleapis.com/v1beta/openai/models",
+            "https://api.mistral.ai/v1/chat/completions",
+            "https://api.mistral.ai/v1/models",
+            "https://api.groq.com/openai/v1/chat/completions",
+            "https://api.groq.com/openai/v1/models",
+            "https://api.x.ai/v1/chat/completions",
+            "https://api.x.ai/v1/models",
+            "https://openrouter.ai/api/v1/chat/completions",
+            "https://openrouter.ai/api/v1/models",
+            "https://api.together.xyz/v1/chat/completions",
+            "https://api.together.xyz/v1/models",
+            "https://api.fireworks.ai/inference/v1/chat/completions",
+            "https://api.fireworks.ai/inference/v1/models",
+            "https://api.cerebras.ai/v1/chat/completions",
+            "https://api.cerebras.ai/v1/models",
+            "https://api.perplexity.ai/chat/completions",
+            "http://localhost:1234/v1/chat/completions",
+            "http://localhost:1234/v1/models",
+            // Documentation for those presets opens only after its explicit link is clicked.
+            "https://ai.google.dev/gemini-api/docs/openai",
+            "https://docs.mistral.ai/api/",
+            "https://console.groq.com/docs/openai",
+            "https://docs.x.ai/docs/overview",
+            "https://openrouter.ai/docs/quickstart",
+            "https://docs.together.ai/docs/openai-api-compatibility",
+            "https://docs.fireworks.ai/tools-sdks/openai-compatibility",
+            "https://inference-docs.cerebras.ai/resources/openai",
+            "https://docs.perplexity.ai/",
+            "https://lmstudio.ai/docs/app/api/endpoints/openai",
             "http://localhost:11434/api/chat",
             "http://localhost:11434/api/tags",
             // Provider documentation opens only after its explicit link is clicked.
@@ -420,9 +456,13 @@ public class OfflineAuditTests
                     {
                         var token = MetadataTokens.EntityHandle(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(position, 4)));
                         var target = ReferencedType(reader, token);
+                        var aiResponseMediaType = aiOwner
+                            && reader.GetString(reader.GetTypeDefinition(owner).Name) == "AIConnectionClient"
+                            && reader.GetString(method.Name) == "ResponseMediaType"
+                            && target == "System.Net.Http.Headers.MediaTypeHeaderValue";
                         if (target.StartsWith("System.Net", StringComparison.Ordinal) && !AllowedSystemNetTypes.Contains(target)
                             && !(reviewedOwner && ImageCacheTypes.Contains(target) || aiOwner && AIConnectionTypes.Contains(target) || mcpOwner && MCPConnectionTypes.Contains(target)
-                                || markdownUrlOwner && MarkdownUrlTypes.Contains(target)))
+                                || markdownUrlOwner && MarkdownUrlTypes.Contains(target) || aiResponseMediaType))
                             problems.Add($"{Path.GetFileName(path)} {reader.GetString(reader.GetTypeDefinition(owner).Name)}.{reader.GetString(method.Name)} -> {target}");
                     }
                     position += opcode.OperandType switch
@@ -472,14 +512,16 @@ public class OfflineAuditTests
         Assert.True(count > 10);
     }
 
-    private static string FindRepoRoot()
+    private static string FindRepoRoot([CallerFilePath] string sourceFile = "")
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Tern.slnx")))
+        foreach (var location in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory, Path.GetDirectoryName(sourceFile) })
         {
-            directory = directory.Parent;
+            if (string.IsNullOrEmpty(location)) continue;
+            var directory = new DirectoryInfo(location);
+            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Tern.slnx")))
+                directory = directory.Parent;
+            if (directory is not null) return directory.FullName;
         }
-
-        return directory?.FullName ?? throw new InvalidOperationException("Tern.slnx not found above the test binaries.");
+        throw new InvalidOperationException("Tern.slnx was not found above the test binaries, working directory or source file.");
     }
 }

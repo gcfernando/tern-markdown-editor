@@ -59,23 +59,7 @@ public sealed class PersistenceCrashTests
 
     private static async Task TerminateAtPhaseAsync(string mode, string phase, string root, Guid sessionId)
     {
-        var start = new ProcessStartInfo
-        {
-            FileName = Environment.GetEnvironmentVariable("TERN_TEST_PWSH") ?? "pwsh",
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            WorkingDirectory = root,
-        };
-        start.Environment["TEMP"] = root;
-        start.Environment["TMP"] = root;
-        foreach (var argument in new[]
-        {
-            "-NoLogo", "-NoProfile", "-NonInteractive", "-File", Path.Combine(AppContext.BaseDirectory, "Fixtures", "PersistenceCrashHost.ps1"),
-            "-Mode", mode, "-Phase", phase, "-FixtureRoot", root, "-AssemblyDirectory", AppContext.BaseDirectory,
-            "-SessionId", sessionId.ToString(),
-        }) start.ArgumentList.Add(argument);
+        var start = Tern.UnitTests.Recovery.CrashHostProcess.StartInfo(root, mode, phase, sessionId.ToString());
         using var process = new Process { StartInfo = start };
         var started = false;
         try
@@ -87,7 +71,7 @@ public sealed class PersistenceCrashTests
             }
             catch (Win32Exception ex)
             {
-                throw new Xunit.Sdk.XunitException("UNMET prerequisite: PowerShell 7 is required for the isolated process-crash fixture. Set TERN_TEST_PWSH to its executable. " + ex.Message);
+                throw new Xunit.Sdk.XunitException("UNMET prerequisite: The .NET host is required for the isolated process-crash fixture. " + ex.Message);
             }
             var errors = process.StandardError.ReadToEndAsync();
             var reached = false;

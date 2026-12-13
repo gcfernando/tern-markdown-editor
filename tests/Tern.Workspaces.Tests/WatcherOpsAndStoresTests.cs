@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using Tern.Workspaces;
 
@@ -102,7 +103,7 @@ public sealed class WorkspaceWatcherTests : IDisposable
 
     private IEnumerable<WorkspaceChange> All => _sets.SelectMany(s => s.Changes);
 
-    private async Task<bool> WaitForAsync(Func<bool> condition)
+    private static async Task<bool> WaitForAsync(Func<bool> condition)
     {
         for (var i = 0; i < 150; i++)
         {
@@ -349,6 +350,42 @@ public sealed class FileOperationsTests : IDisposable
     }
 
     [Fact]
+    public async Task Failed_case_only_folder_rename_restores_the_original_location()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        _dir.Write("docs/a.md", "original");
+        _ops.AfterCaseRenameHop = _ => throw new IOException("Simulated rename failure.");
+
+        var result = await _ops.RenameAsync(_dir.Combine("docs"), "Docs");
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("original", _dir.Read("docs/a.md"));
+        Assert.Empty(Directory.EnumerateDirectories(_dir.Path, "*.tern-rename"));
+    }
+
+    [Fact]
+    public async Task Failed_case_only_rename_reports_the_preserved_hop_if_rollback_collides()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        _dir.Write("docs/a.md", "original");
+        string? preserved = null;
+        _ops.AfterCaseRenameHop = hop =>
+        {
+            preserved = hop;
+            _dir.Write("docs/other.md", "other");
+            throw new IOException("Simulated rename failure.");
+        };
+
+        var result = await _ops.RenameAsync(_dir.Combine("docs"), "Docs");
+
+        Assert.False(result.Succeeded);
+        Assert.NotNull(preserved);
+        Assert.Contains(preserved, result.Message);
+        Assert.Equal("original", File.ReadAllText(Path.Combine(preserved, "a.md")));
+        Assert.Equal("other", _dir.Read("docs/other.md"));
+    }
+
+    [Fact]
     public async Task Moving_handles_collisions_and_workspace_boundaries()
     {
         _dir.Write("a.md", "source");
@@ -391,6 +428,75 @@ public sealed class FileOperationsTests : IDisposable
         Assert.Equal("proj copy", Path.GetFileName(result.Path));
         Assert.Equal("b", File.ReadAllText(Path.Combine(result.Path!, "sub", "b.md")));
         Assert.Equal("a", _dir.Read("proj/a.md"));
+    }
+
+    [Fact]
+    public void Duplicating_a_folder_reports_skipped_links_without_touching_their_targets()
+    {
+        _dir.Write("proj/a.md", "a");
+        using var outside = new TempDirectory();
+        outside.Write("secret.md", "outside");
+        var link = _dir.Combine("proj/linked");
+        try { Directory.CreateSymbolicLink(link, outside.Path); }
+        catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
+        {
+            using var process = Process.Start(new ProcessStartInfo("cmd.exe")
+            {
+                ArgumentList = { "/c", "mklink", "/J", link, outside.Path },
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            })!;
+            var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            Assert.True(process.ExitCode == 0, output);
+        }
+
+        var result = _ops.Duplicate(_dir.Combine("proj"));
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Contains("linked", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("a", File.ReadAllText(Path.Combine(result.Path!, "a.md")));
+        Assert.False(Directory.Exists(Path.Combine(result.Path!, "linked")));
+        Assert.Equal("outside", outside.Read("secret.md"));
+    }
+
+    [Fact]
+    public void Failed_folder_copy_reports_its_incomplete_staging_path_without_publishing_a_partial_copy()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var locked = _dir.Write("proj/locked.md", "original");
+        using var handle = new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        var result = _ops.Duplicate(_dir.Combine("proj"));
+        handle.Dispose();
+
+        Assert.False(result.Succeeded);
+        Assert.False(Directory.Exists(_dir.Combine("proj copy")));
+        var staging = Assert.Single(Directory.EnumerateDirectories(_dir.Path, ".tern-copy-*"));
+        Assert.Contains(staging, result.Message);
+        Assert.Equal("original", _dir.Read("proj/locked.md"));
+    }
+
+    [Fact]
+    public void Folder_copy_does_not_merge_into_a_destination_created_during_preparation()
+    {
+        _dir.Write("proj/a.md", "original");
+        _ops.BeforeDuplicatePublish = target =>
+        {
+            Directory.CreateDirectory(target);
+            File.WriteAllText(Path.Combine(target, "other.md"), "other");
+        };
+
+        var result = _ops.Duplicate(_dir.Combine("proj"));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("other", _dir.Read("proj copy/other.md"));
+        Assert.False(File.Exists(_dir.Combine("proj copy/a.md")));
+        var staging = Assert.Single(Directory.EnumerateDirectories(_dir.Path, ".tern-copy-*"));
+        Assert.Contains(staging, result.Message);
+        Assert.Equal("original", File.ReadAllText(Path.Combine(staging, "a.md")));
+        Assert.Equal("original", _dir.Read("proj/a.md"));
     }
 }
 

@@ -38,34 +38,49 @@ internal static class AIWire
 public sealed class AIRequestWireTests
 {
     [Theory]
-    [InlineData("https://api.openai.com/v1/chat/completions", "o1", "developer")]
-    [InlineData("https://api.openai.com/v1/chat/completions", "gpt-6-astra", "developer")]
-    [InlineData("https://api.openai.com/v1/chat/completions", "gpt-4o", "system")]
-    [InlineData("https://compatible.example/v1/chat/completions", "gpt-6-astra", "system")]
-    [InlineData("http://localhost/v1/chat/completions", "o1", "system")]
-    public async Task Developer_is_used_only_for_documented_official_endpoint_model_capabilities(string endpoint, string model, string role)
+    [InlineData("https://api.openai.com/v1/chat/completions", "any-model")]
+    [InlineData("https://compatible.example/v1/chat/completions", "other/model:7b")]
+    [InlineData("http://localhost/v1/chat/completions", "local")]
+    public async Task The_system_role_is_used_for_every_service_and_model_without_guessing_from_names(string endpoint, string model)
     {
         var request = AIRequest.Create(AIPurpose.Writing, "Return only the revised Markdown.", "Rewrite this current text.");
         using var client = new AIConnectionClient(new RoleHandler(async (http, token) =>
         {
             using var payload = JsonDocument.Parse(await http.Content!.ReadAsStringAsync(token));
-            AIWire.AssertIndependent(payload.RootElement, request, role);
+            AIWire.AssertIndependent(payload.RootElement, request, "system");
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"choices":[{"message":{"content":"Done"}}]}""") };
         }));
         Assert.Equal("Done", await client.SendAsync(new Uri(endpoint), model, "synthetic-key", request, CancellationToken.None));
     }
 
-    [Theory]
-    [InlineData("o1-preview")]
-    [InlineData("o1-mini-2024-09-12")]
-    public async Task Models_without_an_instruction_role_are_rejected_before_transmission(string model)
+    [Fact]
+    public async Task A_service_that_refuses_the_system_role_is_learned_and_instructions_move_into_the_user_message()
     {
-        using var client = new AIConnectionClient(new RoleHandler((_, _) => throw new InvalidOperationException("No transport may start.")));
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendAsync(new Uri("https://api.openai.com/v1/chat/completions"), model,
-            "synthetic-key", AIRequest.ConnectionTest("Reply OK"), CancellationToken.None));
-        Assert.Contains("cannot accept Tern's instructions", error.Message);
+        AIWireOptions.ResetLearned();
+        var request = AIRequest.Create(AIPurpose.Writing, "Return only the revised Markdown.", "Rewrite this current text.");
+        var roles = new List<string[]>();
+        using var client = new AIConnectionClient(new RoleHandler(async (http, token) =>
+        {
+            using var payload = JsonDocument.Parse(await http.Content!.ReadAsStringAsync(token));
+            var messages = payload.RootElement.GetProperty("messages").EnumerateArray().ToArray();
+            roles.Add([.. messages.Select(m => m.GetProperty("role").GetString()!)]);
+            if (messages.Any(m => m.GetProperty("role").GetString() == "system"))
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":{"message":"The system role is not supported by this model.","type":"invalid_request_error"}}""") };
+            Assert.Equal(request.Instructions + request.UserInput, messages.Single().GetProperty("content").GetString());
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"choices":[{"message":{"content":"Done"}}]}""") };
+        }));
+        var endpoint = new Uri("https://learns-roles.example/v1/chat/completions");
+        Assert.Equal("Done", await client.SendAsync(endpoint, "model-x", "synthetic-key", request, CancellationToken.None));
+        Assert.Equal("Done", await client.SendAsync(endpoint, "model-x", "synthetic-key", request, CancellationToken.None));
+        Assert.Equal(3, roles.Count);
+        Assert.Equal(["system", "user"], roles[0]);
+        Assert.Equal(["user"], roles[1]);
+        Assert.Equal(["user"], roles[2]);
+        Assert.Equal("Done", await client.SendAsync(endpoint, "model-x", "different-synthetic-key", request, CancellationToken.None));
+        Assert.Equal(["system", "user"], roles[3]);
+        Assert.Equal(["user"], roles[4]);
+        AIWireOptions.ResetLearned();
     }
-
     private sealed class RoleHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => send(request, cancellationToken);

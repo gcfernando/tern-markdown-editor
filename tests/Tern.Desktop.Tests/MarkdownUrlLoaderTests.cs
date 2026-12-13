@@ -8,6 +8,8 @@ namespace Tern.Desktop.Tests;
 
 public sealed class MarkdownUrlLoaderTests
 {
+    private static readonly string[] ExpectedHosts = ["raw.githubusercontent.com"];
+
     [Theory]
     [InlineData("https://github.com/owner/repo/blob/main/README.md?plain=1#intro", "/owner/repo/main/README.md")]
     [InlineData("https://github.com/owner/repo/blob/feature%2Ftopic/docs/A%20B.md?raw=true", "/owner/repo/feature%2Ftopic/docs/A%20B.md")]
@@ -26,7 +28,7 @@ public sealed class MarkdownUrlLoaderTests
         using var loader = new MarkdownUrlLoader(handler, (host, token) => { resolvedHosts.Add(host); return PublicDns(host, token); });
         var document = await loader.LoadAsync(url, TestContext.Current.CancellationToken);
         Assert.Equal("# GitHub copy", document.Text); Assert.Equal("raw.githubusercontent.com", document.SourceUrl.Host);
-        Assert.Equal(new[] { "raw.githubusercontent.com" }, resolvedHosts); Assert.Equal(1, handler.Calls);
+        Assert.Equal(ExpectedHosts, resolvedHosts); Assert.Equal(1, handler.Calls);
     }
 
     [Theory]

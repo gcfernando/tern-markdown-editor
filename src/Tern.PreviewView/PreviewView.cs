@@ -89,11 +89,7 @@ public sealed class PreviewView : Decorator
 
     public PreviewView()
     {
-        _factory = new BlockFactory(FontSize, OnLinkTarget, _remoteImageLoader);
         _panel = new BlockPanel();
-        _panel.SetFactory(slot => _factory.CreateHost(slot));
-        _panel.HeightsChanged += OnHeightsChanged;
-
         _page = new Border
         {
             Child = _panel,
@@ -107,6 +103,9 @@ public sealed class PreviewView : Decorator
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = _page,
         };
+        _factory = new BlockFactory(FontSize, OnLinkTarget, _remoteImageLoader, () => _scroller.Viewport.Height);
+        _panel.SetFactory(slot => _factory.CreateHost(slot));
+        _panel.HeightsChanged += OnHeightsChanged;
         SmoothScrolling.SetIsEnabled(this, true);
         SmoothScrolling.SetDuration(this, ReduceMotion ? TimeSpan.Zero : SmoothScrolling.StandardDuration);
         SmoothScrolling.SetSuppressMotion(this, ReduceMotion);
@@ -196,6 +195,9 @@ public sealed class PreviewView : Decorator
     /// <summary>A block was double-clicked (or Ctrl-clicked); the host should reveal this source line in the editor.</summary>
     public event EventHandler<SourceLineEventArgs>? SourceLineActivated;
 
+    /// <summary>The user asked the host to copy a complete source range for a bounded block.</summary>
+    public event EventHandler<SourceCopyEventArgs>? SourceCopyRequested;
+
     /// <summary>The user scrolled and the source line at the top of the viewport changed.</summary>
     public event EventHandler<SourceLineEventArgs>? TopSourceLineChanged;
 
@@ -239,6 +241,20 @@ public sealed class PreviewView : Decorator
                 return;
             }
         }
+    }
+
+    internal bool RequestSourceCopy(Control source, int relativeOffset, int length)
+    {
+        if (Document is not { } document || SourceCopyRequested is not { } handler || length < 0) return false;
+        for (Visual? current = source; current is not null; current = current.GetVisualParent())
+        {
+            if (current is not BlockHost host) continue;
+            var start = (long)host.Slot.Node.Source.StartOffset + relativeOffset;
+            if (start < 0 || start + length > document.SourceLength) return false;
+            handler(this, new SourceCopyEventArgs(document, (int)start, length));
+            return true;
+        }
+        return false;
     }
 
     /// <summary>Moves one reading page without requiring a precise scrollbar drag.</summary>
@@ -336,13 +352,40 @@ public sealed class PreviewView : Decorator
         if (SearchMatch is null) return false;
         ScrollToSourceLine(line);
         UpdateLayout();
+        var fullyAvailable = true;
+        if (Document is not null && _panel.Slots.Count > 0)
+        {
+            var index = Math.Max(0, Document.FindBlockIndexAtLine(line));
+            var slot = _panel.Slots[index];
+            for (var depth = 0; depth < 64 && slot.Host is { } host; depth++)
+            {
+                var changed = false;
+                foreach (var paged in host.GetVisualDescendants().OfType<PagedBlockView>().ToList())
+                {
+                    changed |= paged.ShowSourceRange(SearchMatch.Start - slot.Node.Source.StartOffset,
+                        SearchMatch.Length, out var available);
+                    fullyAvailable &= available;
+                }
+                if (!changed) break;
+                UpdateLayout();
+            }
+        }
+        if (!fullyAvailable) return false;
         foreach (var text in this.GetVisualDescendants().OfType<RichTextBlock>())
         {
             if (!text.IsEffectivelyVisible) continue;
-            var range = text.SearchRanges(activeOnly: true).FirstOrDefault();
-            if (range.Length == 0) continue;
-            var rect = text.TextLayout.HitTestTextRange(range.Start, range.Length).FirstOrDefault();
-            if (rect.Width <= 0) continue;
+            var rectangles = text.SearchRanges(activeOnly: true)
+                .SelectMany(range => text.TextLayout.HitTestTextRange(range.Start, range.Length))
+                .Where(rect => rect.Width > 0 && rect.Height > 0).ToArray();
+            if (rectangles.Length == 0) continue;
+            var rect = rectangles[0];
+            foreach (var next in rectangles.Skip(1))
+            {
+                var left = Math.Min(rect.Left, next.Left);
+                var top = Math.Min(rect.Top, next.Top);
+                rect = new Rect(left, top, Math.Max(rect.Right, next.Right) - left, Math.Max(rect.Bottom, next.Bottom) - top);
+            }
+            if (rect.Height > Math.Max(0, _scroller.Viewport.Height - 24)) rect = rectangles[0];
             var target = rect.Translate(new Vector(text.Padding.Left, text.Padding.Top));
             text.BringIntoView(target.Inflate(12));
             UpdateLayout();
@@ -370,7 +413,16 @@ public sealed class PreviewView : Decorator
         SetAnchor(slot, index, 0);
         _anchorRelativeLine = Math.Clamp(line - node.Source.StartLine, 0, Math.Max(0, node.Source.EndLine - node.Source.StartLine));
         ApplyAnchor();
-        ExpandDetailsForLine(slot, line);
+        for (var depth = 0; depth < 64; depth++)
+        {
+            ExpandDetailsForLine(slot, line);
+            UpdateLayout();
+            if (slot.Host is not { } host) break;
+            var changed = false;
+            foreach (var paged in host.GetVisualDescendants().OfType<PagedBlockView>().ToList())
+                changed |= paged.ShowSourceLine(line - node.Source.StartLine);
+            if (!changed) break;
+        }
         UpdateLayout();
         ApplyAnchor();
     }
@@ -526,7 +578,7 @@ public sealed class PreviewView : Decorator
     {
         SmoothScrolling.CancelWithin(this);
         ReleaseImages();
-        _factory = new BlockFactory(FontSize, OnLinkTarget, _remoteImageLoader);
+        _factory = new BlockFactory(FontSize, OnLinkTarget, _remoteImageLoader, () => _scroller.Viewport.Height);
         var document = Document;
         if (document is null)
         {
@@ -534,7 +586,8 @@ public sealed class PreviewView : Decorator
         }
 
         var line = TopSourceLine;
-        var slots = document.Blocks.Select(NewSlot).ToList();
+        var slots = Enumerable.Range(0, document.Blocks.Count)
+            .Select(index => NewSlot(document.Blocks[index], document.BlockFingerprints[index])).ToList();
         _panel.SetSlots(slots);
         RestoreByLine(line);
     }
@@ -564,7 +617,8 @@ public sealed class PreviewView : Decorator
         _imageCleanup = _imageCleanup.IsCompletedSuccessfully ? cleanup : Task.WhenAll(_imageCleanup, cleanup);
     }
 
-    private BlockSlot NewSlot(BlockNode block) => new(block, NodeContent.Hash(block), HeightEstimator.Estimate(block, EstimateWidth(), FontSize));
+    private BlockSlot NewSlot(BlockNode block, PreviewFingerprint fingerprint) =>
+        new(block, fingerprint, HeightEstimator.Estimate(block, EstimateWidth(), FontSize));
 
     private void UpdatePageWidth()
     {
@@ -622,7 +676,7 @@ public sealed class PreviewView : Decorator
     private List<BlockSlot> ReuseSlots(PreviewDocument document)
     {
         // Blocks are matched on content and size, ignoring where they sit, so an edit only rebuilds the blocks it touched.
-        var pool = new Dictionary<(ulong Hash, int Span), Queue<BlockSlot>>();
+        var pool = new Dictionary<(PreviewFingerprint Hash, int Span), Queue<BlockSlot>>();
         foreach (var old in _panel.Slots)
         {
             var key = (old.Hash, old.Node.Source.EndLine - old.Node.Source.StartLine);
@@ -635,9 +689,10 @@ public sealed class PreviewView : Decorator
         }
 
         var slots = new List<BlockSlot>(document.Blocks.Count);
-        foreach (var block in document.Blocks)
+        for (var index = 0; index < document.Blocks.Count; index++)
         {
-            var hash = NodeContent.Hash(block);
+            var block = document.Blocks[index];
+            var hash = document.BlockFingerprints[index];
             if (pool.TryGetValue((hash, block.Source.EndLine - block.Source.StartLine), out var queue) && queue.Count > 0)
             {
                 var reused = queue.Dequeue();
@@ -850,10 +905,24 @@ public sealed class PreviewView : Decorator
 
         var y = Math.Max(0, offset - _page.Padding.Top);
         var index = _panel.IndexAtOffset(y);
-        var node = _panel.Slots[index].Node;
+        var slot = _panel.Slots[index];
+        var node = slot.Node;
         if (node is FootnoteSectionNode)
         {
             return node.Source.StartLine;
+        }
+
+        if (slot.Host is { } host)
+        {
+            var localY = y - _panel.TopOf(index) - host.Margin.Top;
+            int? pagedLine = null;
+            foreach (var paged in host.GetVisualDescendants().OfType<PagedBlockView>())
+            {
+                if (paged.TranslatePoint(default, host) is not { } point
+                    || localY < point.Y || localY > point.Y + paged.Bounds.Height) continue;
+                pagedLine = node.Source.StartLine + paged.SourceLineAt(localY - point.Y);
+            }
+            if (pagedLine is { } visible) return Math.Clamp(visible, node.Source.StartLine, node.Source.EndLine);
         }
 
         var height = _panel.HeightOf(index);
@@ -862,7 +931,7 @@ public sealed class PreviewView : Decorator
         return Math.Min(node.Source.EndLine, node.Source.StartLine + (int)Math.Floor((fraction * span) + 1e-6));
     }
 
-    private void OnLinkTarget(LinkTarget target)
+    private void OnLinkTarget(LinkTarget target, bool openInNewTab)
     {
         if (target.FootnoteNumber > 0)
         {
@@ -887,7 +956,7 @@ public sealed class PreviewView : Decorator
                 }
 
             default:
-                LinkActivated?.Invoke(this, new LinkActivatedEventArgs(target.Resolution, target.Destination));
+                LinkActivated?.Invoke(this, new LinkActivatedEventArgs(target.Resolution, target.Destination, openInNewTab));
                 return;
         }
     }
@@ -935,15 +1004,16 @@ public sealed class PreviewView : Decorator
 
     private void OnPointerReleasedForLine(object? sender, PointerReleasedEventArgs e)
     {
-        if (e.InitialPressMouseButton == MouseButton.Left && e.KeyModifiers == KeyModifiers.Control)
+        if (e.InitialPressMouseButton == MouseButton.Left && e.KeyModifiers == KeyModifiers.Control
+            && !(e.Source is RichTextBlock text && text.HasLinkAt(e.GetPosition(text))))
         {
             RaiseSourceLine(e.Source);
         }
     }
 
-    internal void RequestSourceEdit(Control source) => RaiseSourceLine(source);
+    internal void RequestSourceEdit(Control source) => RaiseSourceLine(source, editSource: true);
 
-    private void RaiseSourceLine(object? source)
+    private void RaiseSourceLine(object? source, bool editSource = false)
     {
         if (source is not Visual visual)
         {
@@ -960,7 +1030,7 @@ public sealed class PreviewView : Decorator
 
             if (current is BlockHost host)
             {
-                SourceLineActivated?.Invoke(this, new SourceLineEventArgs(host.Slot.Node.Source.StartLine + Math.Max(0, relative)));
+                SourceLineActivated?.Invoke(this, new SourceLineEventArgs(host.Slot.Node.Source.StartLine + Math.Max(0, relative), editSource));
                 return;
             }
         }

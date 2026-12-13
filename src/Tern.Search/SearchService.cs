@@ -27,9 +27,16 @@ public sealed record SearchPage(IReadOnlyList<SearchHit> Hits, int Offset, bool 
 {
     public static SearchPage Empty { get; } = new([], 0, false);
     public string? Error { get; init; }
+    public SearchRevision? Revision { get; init; }
+    public bool ChangedDuringQuery { get; init; }
+    public bool Restarted { get; init; }
 }
 
-public sealed record SearchOptions(int Limit = 20, int Offset = 0, int SnippetLength = 160);
+/// <summary>Identifies the indexed and unsaved content used by a search page.</summary>
+public readonly record struct SearchRevision(long Reader, long Index, long Overlay);
+
+/// <param name="PathPrefix">Optional workspace-relative folder (forward slashes) that limits results to that folder and everything below it.</param>
+public sealed record SearchOptions(int Limit = 20, int Offset = 0, int SnippetLength = 160, string? PathPrefix = null);
 
 /// <summary>
 /// Runs user queries against the index, merging in unsaved editor buffers. Any text is a valid query: it is parsed into
@@ -42,11 +49,13 @@ public sealed class SearchService
 
     private readonly SearchIndex _index;
     private readonly OverlayStore? _overlay;
+    private readonly Func<string, bool>? _includeOverlay;
 
-    public SearchService(SearchIndex index, OverlayStore? overlay = null)
+    public SearchService(SearchIndex index, OverlayStore? overlay = null, Func<string, bool>? includeOverlay = null)
     {
         _index = index;
         _overlay = overlay;
+        _includeOverlay = includeOverlay;
     }
 
     public SearchPage Query(string? text, SearchOptions? options = null, CancellationToken cancellationToken = default)
@@ -61,18 +70,28 @@ public sealed class SearchService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var overlayDocs = _overlay?.Snapshot() ?? [];
+        long overlayRevision = 0;
+        var overlayDocs = _overlay?.Snapshot(out overlayRevision) ?? [];
+        if (_includeOverlay is not null)
+            overlayDocs = overlayDocs.Where(document => _includeOverlay(Path.Combine(_index.Root, document.RelativePath))).ToArray();
         var overlayPaths = new HashSet<string>(overlayDocs.Select(d => d.RelativePath), WorkspacePaths.Comparer);
-        var need = offset + limit + 1;
+        var scope = NormalizeScope(options.PathPrefix);
+        if (scope.Length > 0) overlayDocs = overlayDocs.Where(d => d.RelativePath.StartsWith(scope, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var need = (long)offset + limit + 1;
 
         List<Candidate> candidates;
         var corpus = new CorpusStats(0, 0);
         var indexFailed = false;
+        (long Reader, long Data)? firstRevision = null;
         try
         {
-            (candidates, corpus) = _index.Read(connection => (
-                QueryDisk(connection, parsed, need, overlayPaths, cancellationToken),
-                overlayDocs.Count > 0 ? SearchIndex.ReadCorpusStats(connection) : new CorpusStats(0, 0)));
+            (candidates, corpus, firstRevision) = _index.Read(connection =>
+            {
+                var revision = _index.ReadRevision(connection);
+                var disk = QueryDisk(connection, parsed, need, overlayPaths, scope, cancellationToken);
+                var stats = overlayDocs.Count > 0 ? SearchIndex.ReadCorpusStats(connection) : new CorpusStats(0, 0);
+                return (disk, stats, ((long Reader, long Data)?)revision);
+            }, cancellationToken);
         }
         catch (SqliteException)
         {
@@ -92,24 +111,65 @@ public sealed class SearchService
         var ordered = candidates
             .OrderByDescending(c => c.Score)
             .ThenBy(c => c.RelativePath, WorkspacePaths.Comparer)
+            .ThenBy(c => c.RelativePath, StringComparer.Ordinal)
             .ToList();
         var page = ordered.Skip(offset).Take(limit).ToList();
         var terms = HighlightTerms(parsed);
 
-        var bodies = ReadBodies(page.Where(c => c.Overlay is null).Select(c => c.Id), out var bodyReadFailed);
+        var bodies = ReadBodies(page.Where(c => c.Overlay is null).Select(c => c.Id), cancellationToken, out var bodyReadFailed);
         var hits = new List<SearchHit>(page.Count);
         foreach (var candidate in page)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var body = candidate.Overlay is { } overlay ? overlay.Content.Body : bodies.GetValueOrDefault(candidate.Id, string.Empty);
-            hits.Add(BuildHit(candidate, body, terms, Math.Max(40, options.SnippetLength)));
+            hits.Add(BuildHit(candidate, body, terms, Math.Max(40, options.SnippetLength), cancellationToken));
         }
 
-        return new SearchPage(hits, offset, ordered.Count > offset + limit)
+        (long Reader, long Data)? finalRevision = null;
+        if (!indexFailed && !bodyReadFailed)
+        {
+            try { finalRevision = _index.Read(_index.ReadRevision, cancellationToken); }
+            catch (SqliteException) { indexFailed = true; }
+        }
+
+        return new SearchPage(hits, offset, ordered.Count > (long)offset + limit)
         {
             Error = indexFailed || bodyReadFailed
                 ? "The search index could not be read. Try again. If this continues, close all workspaces, choose Reset Tern → Search indexes, then reopen the workspace. Matches from unsaved notes may still be shown."
                 : null,
+            Revision = firstRevision is { } revision ? new SearchRevision(revision.Reader, revision.Data, overlayRevision) : null,
+            ChangedDuringQuery = firstRevision != finalRevision || (_overlay?.Revision ?? 0) != overlayRevision,
+        };
+    }
+
+    /// <summary>Returns a page from the same content revision, or restarts at the first page when content changed.</summary>
+    public SearchPage QueryConsistentPage(string? text, SearchOptions options, SearchRevision? expectedRevision, CancellationToken cancellationToken = default)
+    {
+        var offset = Math.Max(0, options.Offset);
+        var restarted = offset > 0 && expectedRevision is null;
+        if (restarted) offset = 0;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var page = Query(text, options with { Offset = offset }, cancellationToken);
+            if (page.Error is not null) return page with
+            {
+                Hits = page.ChangedDuringQuery ? [] : page.Hits,
+                HasMore = false,
+                Restarted = restarted,
+            };
+            if (!page.ChangedDuringQuery && (expectedRevision is null || page.Revision == expectedRevision))
+                return page with { Restarted = restarted };
+            offset = 0;
+            expectedRevision = null;
+            restarted = true;
+        }
+
+        return new SearchPage([], 0, false)
+        {
+            Error = "Search results kept changing while they were prepared. Try the search again.",
+            ChangedDuringQuery = true,
+            Restarted = true,
         };
     }
 
@@ -117,9 +177,14 @@ public sealed class SearchService
     public IEnumerable<SearchHit> QueryAll(string? text, int pageSize = 50, CancellationToken cancellationToken = default)
     {
         var offset = 0;
+        SearchRevision? revision = null;
         while (true)
         {
             var page = Query(text, new SearchOptions(pageSize, offset), cancellationToken);
+            if (page.Error is { } error) throw new InvalidOperationException(error);
+            if (page.ChangedDuringQuery || (offset > 0 && page.Revision != revision))
+                throw new InvalidOperationException("Search results changed while paging. Run the search again.");
+            revision = page.Revision;
             foreach (var hit in page.Hits)
             {
                 yield return hit;
@@ -130,17 +195,30 @@ public sealed class SearchService
                 yield break;
             }
 
-            offset += page.Hits.Count;
+            offset = checked(offset + page.Hits.Count);
         }
+    }
+
+    /// <summary>Returns "" for the whole workspace, otherwise "folder/sub/" so only whole folder names match.</summary>
+    internal static string NormalizeScope(string? prefix)
+    {
+        var p = (prefix ?? string.Empty).Replace('\\', '/').Trim('/');
+        return p.Length == 0 || p == "." ? string.Empty : p + "/";
     }
 
     private static double? Match(OverlayDocument document, ParsedQuery parsed, CorpusStats corpus) =>
         InMemoryMatcher.Score(document, parsed, corpus);
 
-    private static List<Candidate> QueryDisk(SqliteConnection connection, ParsedQuery parsed, int need, HashSet<string> overlayPaths, CancellationToken ct)
+    private static List<Candidate> QueryDisk(SqliteConnection connection, ParsedQuery parsed,     long need, HashSet<string> overlayPaths, string scope, CancellationToken ct)
     {
         using var command = connection.CreateCommand();
         var exclusion = string.Empty;
+            if (scope.Length > 0)
+            {
+                exclusion = " AND substr(d.path, 1, @plen) = @pfx COLLATE NOCASE";
+                command.Parameters.AddWithValue("@plen", scope.Length);
+                command.Parameters.AddWithValue("@pfx", scope);
+            }
         if (overlayPaths.Count is > 0 and <= MaxOverlayExclusions)
         {
             var names = new List<string>();
@@ -152,23 +230,24 @@ public sealed class SearchService
                 command.Parameters.AddWithValue(name, path);
             }
 
-            exclusion = " AND d.path NOT IN (" + string.Join(',', names) + ")";
+            exclusion += " AND d.path COLLATE TERN_PATH NOT IN (" + string.Join(',', names) + ")";
         }
 
         var match = parsed.ToMatchExpression();
         if (match is not null)
         {
-            command.CommandText = "SELECT d.id, d.path, d.title, d.tags, bm25(fts, 10.0, 5.0, 4.0, 2.0, 1.0) AS score FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH @match" + exclusion + " ORDER BY score, d.path LIMIT @limit";
+            command.CommandText = "SELECT d.id, d.path, d.title, d.tags, bm25(fts, 10.0, 5.0, 4.0, 2.0, 1.0) AS score FROM fts JOIN docs d ON d.id = fts.rowid WHERE fts MATCH @match" + exclusion + " ORDER BY score, d.path COLLATE TERN_PATH, d.path LIMIT @limit";
             command.Parameters.AddWithValue("@match", match);
         }
         else
         {
-            command.CommandText = "SELECT d.id, d.path, d.title, d.tags, 0.0 AS score FROM docs d WHERE d.id NOT IN (SELECT rowid FROM fts WHERE fts MATCH @neg)" + exclusion + " ORDER BY d.path LIMIT @limit";
+            command.CommandText = "SELECT d.id, d.path, d.title, d.tags, 0.0 AS score FROM docs d WHERE d.id NOT IN (SELECT rowid FROM fts WHERE fts MATCH @neg)" + exclusion + " ORDER BY d.path COLLATE TERN_PATH, d.path LIMIT @limit";
             command.Parameters.AddWithValue("@neg", parsed.ToExclusionExpression());
         }
 
-        command.Parameters.AddWithValue("@limit", overlayPaths.Count > MaxOverlayExclusions ? (long)need + overlayPaths.Count : need);
+        command.Parameters.AddWithValue("@limit", overlayPaths.Count > MaxOverlayExclusions ? need + overlayPaths.Count : need);
         var result = new List<Candidate>();
+        ct.ThrowIfCancellationRequested();
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -191,10 +270,10 @@ public sealed class SearchService
         return result;
     }
 
-    private SearchHit BuildHit(Candidate candidate, string body, List<HighlightTerm> terms, int snippetLength)
+    private SearchHit BuildHit(Candidate candidate, string body, List<HighlightTerm> terms, int snippetLength, CancellationToken cancellationToken)
     {
-        var snippet = SnippetBuilder.Build(body, terms, snippetLength);
-        var titleHighlights = SnippetBuilder.FindHighlights(candidate.Title, terms);
+        var snippet = SnippetBuilder.Build(body, terms, snippetLength, cancellationToken);
+        var titleHighlights = SnippetBuilder.FindHighlights(candidate.Title, terms, cancellationToken);
         return new SearchHit(
             WorkspacePaths.Normalize(Path.Combine(_index.Root, candidate.RelativePath.Replace('/', Path.DirectorySeparatorChar))),
             candidate.RelativePath,
@@ -208,7 +287,7 @@ public sealed class SearchService
             candidate.Overlay is not null);
     }
 
-    private Dictionary<long, string> ReadBodies(IEnumerable<long> ids, out bool failed)
+    private Dictionary<long, string> ReadBodies(IEnumerable<long> ids, CancellationToken cancellationToken, out bool failed)
     {
         failed = false;
         var wanted = ids.ToList();
@@ -222,17 +301,27 @@ public sealed class SearchService
         {
             _index.Read(connection =>
             {
-                using var command = connection.CreateCommand();
-                command.CommandText = "SELECT body FROM fts WHERE rowid = @id";
-                var parameter = command.Parameters.Add("@id", SqliteType.Integer);
-                foreach (var id in wanted)
+                foreach (var batch in wanted.Chunk(250))
                 {
-                    parameter.Value = id;
-                    bodies[id] = command.ExecuteScalar() as string ?? string.Empty;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using var command = connection.CreateCommand();
+                    var names = new string[batch.Length];
+                    for (var i = 0; i < batch.Length; i++)
+                    {
+                        names[i] = "@id" + i.ToString(CultureInfo.InvariantCulture);
+                        command.Parameters.Add(names[i], SqliteType.Integer).Value = batch[i];
+                    }
+                    command.CommandText = "SELECT rowid, body FROM fts WHERE rowid IN (" + string.Join(',', names) + ")";
+                    using var reader = command.ExecuteReader();
+                    while (reader.Read())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        bodies[reader.GetInt64(0)] = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+                    }
                 }
 
                 return 0;
-            });
+            }, cancellationToken);
         }
         catch (SqliteException)
         {
@@ -268,10 +357,10 @@ internal static class SnippetBuilder
 {
     private const string Ellipsis = "\u2026";
 
-    public static Snippet Build(string body, List<HighlightTerm> terms, int maxLength)
+    public static Snippet Build(string body, List<HighlightTerm> terms, int maxLength, CancellationToken cancellationToken)
     {
-        var lines = MarkdownTextExtractor.SplitLines(body);
-        var tokens = Tokenizer.Tokenize(body);
+        var lines = MarkdownTextExtractor.SplitLines(body, cancellationToken);
+        var tokens = terms.Count == 0 ? [] : Tokenizer.Tokenize(body, cancellationToken);
         TextToken? first = null;
         foreach (var token in tokens)
         {
@@ -286,7 +375,7 @@ internal static class SnippetBuilder
         int matchColumn;
         if (first is { } hit)
         {
-            lineIndex = LineOf(body, hit.Start, out var lineStart);
+            lineIndex = LineOf(body, hit.Start, out var lineStart, cancellationToken);
             matchColumn = hit.Start - lineStart;
         }
         else
@@ -304,20 +393,20 @@ internal static class SnippetBuilder
 
         var prefix = windowStart > leading ? Ellipsis : string.Empty;
         var text = prefix + slice + (windowEnd < line.TrimEnd().Length ? Ellipsis : string.Empty);
-        var highlights = FindHighlights(slice, terms)
+        var highlights = FindHighlights(slice, terms, cancellationToken)
             .Select(h => new HighlightRange(h.Start + prefix.Length, h.Length))
             .ToList();
         return new Snippet(text, highlights, lineIndex + 1);
     }
 
-    public static IReadOnlyList<HighlightRange> FindHighlights(string text, List<HighlightTerm> terms)
+    public static IReadOnlyList<HighlightRange> FindHighlights(string text, List<HighlightTerm> terms, CancellationToken cancellationToken)
     {
         if (terms.Count == 0 || text.Length == 0)
         {
             return [];
         }
 
-        return [.. Tokenizer.Tokenize(text).Where(t => IsMatch(t.Folded, terms)).Select(t => new HighlightRange(t.Start, t.Length))];
+        return [.. Tokenizer.Tokenize(text, cancellationToken).Where(t => IsMatch(t.Folded, terms)).Select(t => new HighlightRange(t.Start, t.Length))];
     }
 
     private static bool IsMatch(string folded, List<HighlightTerm> terms)
@@ -334,12 +423,13 @@ internal static class SnippetBuilder
     }
 
     // Zero-based line of an offset; lines end at \n, \r\n or a lone \r, matching MarkdownTextExtractor.SplitLines.
-    private static int LineOf(string text, int offset, out int lineStart)
+    private static int LineOf(string text, int offset, out int lineStart, CancellationToken cancellationToken)
     {
         var line = 0;
         lineStart = 0;
         for (var i = 0; i < offset; i++)
         {
+            if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (text[i] == '\n' || (text[i] == '\r' && (i + 1 >= text.Length || text[i + 1] != '\n')))
             {
                 line++;

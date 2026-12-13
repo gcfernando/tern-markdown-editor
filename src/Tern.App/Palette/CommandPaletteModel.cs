@@ -5,10 +5,10 @@ namespace Tern.App.Palette;
 
 public sealed record PaletteEntry(string CommandId, string Title, string Category, string Shortcut);
 
-/// <summary>Filters the command list for the palette: every typed word must appear in the title or category, and title matches rank first.</summary>
+/// <summary>Ranks command titles, categories, aliases and relevant help matches for the palette.</summary>
 public static class CommandPaletteModel
 {
-    private static readonly IReadOnlyDictionary<string, string[]> Aliases = new Dictionary<string, string[]>
+    private static readonly Dictionary<string, string[]> Aliases = new Dictionary<string, string[]>
     {
         [CommandIds.Heading1] = ["make a title", "add a title", "big heading"],
         [CommandIds.InsertImage] = ["add a picture", "insert photo", "add image"],
@@ -21,7 +21,20 @@ public static class CommandPaletteModel
     {
         var words = (query ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var ranked = new List<(int Rank, PaletteEntry Entry)>();
-        var helpMatches = FeatureCatalog.Search(registry, query).Select(f => f.LaunchCommandId ?? f.Id).ToHashSet(StringComparer.Ordinal);
+        var helpWords = GuideQuery.Words(query);
+        var correctedWords = helpWords.Select(GuideQuery.CorrectHelpTerm).Distinct(StringComparer.Ordinal).ToArray();
+        var features = FeatureCatalog.Search(registry, query);
+        bool MatchesPaletteDetails(FeatureHelp feature, IReadOnlyList<string> terms)
+        {
+            // Command steps mention incidental actions that should not become palette aliases.
+            var taskDetails = registry.TryGet(feature.Id, out _) ? "" : string.Join(' ', feature.TutorialSteps ?? []);
+            var content = $"{feature.Name} {feature.Category} {feature.Description} {feature.AdvancedDetails} {taskDetails}";
+            return GuideQuery.Matches(content, terms);
+        }
+        var matchingFeatures = features.Where(feature => MatchesPaletteDetails(feature, helpWords)).ToArray();
+        if (matchingFeatures.Length == 0 && !helpWords.SequenceEqual(correctedWords, StringComparer.Ordinal))
+            matchingFeatures = features.Where(feature => MatchesPaletteDetails(feature, correctedWords)).ToArray();
+        var helpMatches = matchingFeatures.Select(f => f.LaunchCommandId ?? f.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var command in registry.Commands)
         {
             var rank = Rank(command, words);

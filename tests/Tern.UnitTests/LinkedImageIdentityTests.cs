@@ -49,6 +49,52 @@ public sealed class LinkedImageIdentityTests : IDisposable
         Assert.Empty(new LinkedImageStore(_root).Get(copy));
     }
 
+    [Fact]
+    public void Worker_snapshot_keeps_original_grants_and_records_legacy_identity_without_transferring_it_to_a_replacement()
+    {
+        var note = Path.Combine(_root, "note.md");
+        var image = Path.Combine(_root, "a.png");
+        var other = Path.Combine(_root, "b.png");
+        File.WriteAllText(note, "original");
+        File.WriteAllText(Path.Combine(_root, "linked-images.json"), System.Text.Json.JsonSerializer.Serialize(new
+        {
+            version = 1,
+            files = new Dictionary<string, string[]> { [note] = [image] }
+        }));
+        var store = new LinkedImageStore(_root);
+        var snapshot = store.Capture();
+        var (files, observed) = snapshot.Lookup(note);
+        Assert.Equal([image], files);
+        Assert.NotNull(observed);
+        Assert.True(store.IsCurrent(snapshot, note));
+        store.Observe(snapshot, note, observed.Value);
+        Assert.False(store.IsCurrent(snapshot, note));
+        var stamped = store.Capture(note);
+        Assert.True(store.IsCurrent(stamped, note));
+        File.Delete(note);
+        File.WriteAllText(note, "replacement");
+        File.SetCreationTimeUtc(note, DateTime.UtcNow.AddHours(2));
+        Assert.Empty(store.Get(note));
+        Assert.True(store.Save(note, [other]));
+        Assert.False(store.IsCurrent(stamped, note));
+        Assert.Equal([image], files);
+        Assert.Equal([other], store.Get(note));
+    }
+
+    [Fact]
+    public void A_snapshot_without_a_grant_becomes_stale_when_a_grant_is_added()
+    {
+        var note = Path.Combine(_root, "note.md");
+        var image = Path.Combine(_root, "a.png");
+        File.WriteAllText(note, "note");
+        var store = new LinkedImageStore(_root);
+        var snapshot = store.Capture(note);
+        Assert.False(snapshot.HasImages(note));
+        Assert.True(store.IsCurrent(snapshot, note));
+        Assert.True(store.Save(note, [image]));
+        Assert.False(store.IsCurrent(snapshot, note));
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(_root, true); } catch (IOException) { }

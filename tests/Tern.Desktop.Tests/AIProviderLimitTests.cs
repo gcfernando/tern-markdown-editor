@@ -23,25 +23,71 @@ public sealed class AIProviderLimitTests
     private static HttpResponseMessage Json(HttpStatusCode status, string body) => new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 
     [Theory]
-    [InlineData(100, 4096)]
-    [InlineData(256_000, 262_144)]
-    public void Ollama_requests_a_context_large_enough_for_the_text(int characters, int expected)
+    [InlineData(100)]
+    [InlineData(256_000)]
+    public void Ollama_rejects_context_loss_and_uses_the_servers_context_unless_explicitly_configured(int characters)
     {
-        using var json = JsonDocument.Parse(AIProviders.Get("ollama-chat").CreateRequest("model", new string('x', characters)));
-        Assert.Equal(expected, json.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
+        var request = new string('x', characters);
+        var adapter = AIProviders.Get("ollama-chat");
+        using var json = JsonDocument.Parse(adapter.CreateRequest("model", request));
+        Assert.False(json.RootElement.GetProperty("truncate").GetBoolean());
+        Assert.False(json.RootElement.GetProperty("shift").GetBoolean());
+        Assert.False(json.RootElement.TryGetProperty("options", out _));
+        var configured = Tern.App.AI.AIConfig.CloneProtocol(adapter.Preset);
+        configured.ContextFloor = configured.ContextMaximum = characters;
+        using var fixedRequest = JsonDocument.Parse(AIProviders.Create(configured).CreateRequest("model", request));
+        Assert.Equal(characters, fixedRequest.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
+    }
+
+    [Fact]
+    public async Task Published_context_blocks_oversized_input_before_transport_when_output_reservation_is_unknown()
+    {
+        var adapter = AIProviders.Get("ollama-chat");
+        var request = Tern.App.AIRequest.CurrentText(new string('x', 2048)) with { Capacity = new(null, 1024) };
+        Assert.Null(adapter.RequestedOutputTokens(request));
+        var stub = new Stub((_, _) => throw new InvalidOperationException("Unexpected network request"));
+        using var client = new AIConnectionClient(stub);
+        await Assert.ThrowsAsync<AIModelBudgetException>(() => client.SendAsync(new Uri("http://localhost:11434/api/chat"),
+            Guid.NewGuid().ToString("N"), "", request, adapter, TestContext.Current.CancellationToken));
+        Assert.Empty(stub.Bodies);
+    }
+
+    [Fact]
+    public void Local_context_respects_the_configured_range_and_each_selected_models_capacity()
+    {
+        var settings = Tern.App.AI.AIConfig.CloneProtocol(AIProviders.Get("ollama-chat").Preset);
+        settings.ContextFloor = 701;
+        settings.ContextMaximum = 6801;
+        settings.ContextHeadroomTokens = 199;
+        var adapter = AIProviders.Create(settings);
+        var request = Tern.App.AIRequest.CurrentText(new string('x', 10000)) with { Capacity = new(null, 3007) };
+        using var smaller = JsonDocument.Parse(adapter.CreateRequest(Guid.NewGuid().ToString("N"), request));
+        Assert.Equal(3007, smaller.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
+        using var larger = JsonDocument.Parse(adapter.CreateRequest(Guid.NewGuid().ToString("N"), request with { Capacity = new(null, 9001) }));
+        Assert.Equal(6801, larger.RootElement.GetProperty("options").GetProperty("num_ctx").GetInt32());
+        Assert.Throws<InvalidOperationException>(() => adapter.CreateRequest("opaque", request with { Capacity = new(null, 511) }));
     }
 
     [Theory]
-    [InlineData("""{"message":{"content":"Done"},"prompt_eval_count":4096}""", true)]
-    [InlineData("""{"message":{"content":"Done"},"prompt_eval_count":60000}""", false)]
-    [InlineData("""{"message":{"content":"Done"},"prompt_eval_count":3}""", false)] // A cached prompt reports only its new tokens.
-    [InlineData("""{"message":{"content":"Done"}}""", false)]
-    public async Task A_local_model_that_cut_the_prompt_is_a_size_rejection(string reply, bool cut)
+    [InlineData(4096)]
+    [InlineData(60000)]
+    [InlineData(3)]
+    public async Task Evaluated_token_counts_do_not_prove_truncation(int count)
     {
+        string reply = JsonSerializer.Serialize(new { message = new { content = "Done" }, prompt_eval_count = count });
         using var client = new AIConnectionClient(new Stub((_, _) => Json(HttpStatusCode.OK, reply)));
-        var send = client.SendAsync(new Uri("http://localhost:11434/api/chat"), "model", "", new string('x', 200_000), AIProviders.Get("ollama-chat"), CancellationToken.None);
-        if (cut) Assert.True(AIWorkspaceService.IsSizeRejection(await Assert.ThrowsAsync<AIServiceException>(() => send)));
-        else Assert.Equal("Done", await send);
+        var answer = await client.SendAsync(new Uri("http://localhost:11434/api/chat"), "model", "", new string('x', 200_000),
+            AIProviders.Get("ollama-chat"), TestContext.Current.CancellationToken);
+        Assert.Equal("Done", answer);
+    }
+
+    [Fact]
+    public async Task A_local_model_rejecting_the_rendered_prompt_is_a_size_rejection()
+    {
+        using var client = new AIConnectionClient(new Stub((_, _) => Json(HttpStatusCode.BadRequest, """{"error":"input is too long"}""")));
+        var error = await Assert.ThrowsAsync<AIServiceException>(() => client.SendAsync(new Uri("http://localhost:11434/api/chat"),
+            "model", "", new string('x', 200_000), AIProviders.Get("ollama-chat"), TestContext.Current.CancellationToken));
+        Assert.True(AIWorkspaceService.IsSizeRejection(error));
     }
 
     [Fact]
@@ -60,6 +106,26 @@ public sealed class AIProviderLimitTests
         Assert.Contains("\"max_tokens\":4096", stub.Bodies[1]);
         Assert.Equal("Answer", await client.SendAsync(endpoint, model, "key", "Question", provider, CancellationToken.None));
         Assert.Equal(3, stub.Bodies.Count); // The cap is remembered, so later requests do not fail first.
+    }
+
+    [Fact]
+    public void Claude_cap_hints_are_bounded_and_keep_recently_used_models()
+    {
+        var cache = new ReplyLimitCache();
+        for (var i = 0; i < ReplyLimitCache.Capacity; i++)
+            cache.Remember($"https://synthetic-{i}.example/model", 4096);
+        Assert.True(cache.TryGetValue("https://synthetic-0.example/model", out var known));
+        Assert.Equal(4096, known);
+        cache.Remember("https://synthetic-new.example/model", 2048);
+        Assert.True(cache.TryGetValue("https://synthetic-0.example/model", out _));
+        Assert.False(cache.TryGetValue("https://synthetic-1.example/model", out _));
+        Parallel.For(0, 10_000, i =>
+        {
+            var key = $"https://synthetic-{i}.example/model";
+            cache.Remember(key, 1024 + i);
+            cache.TryGetValue(key, out _);
+        });
+        Assert.Equal(ReplyLimitCache.Capacity, cache.Count);
     }
 
     [Theory]
@@ -105,7 +171,7 @@ public sealed class AIProviderLimitTests
         Assert.True(File.Exists(shell));
         // Writes more than a pipe buffer before reading any input, then reads it all.
         var script = Path.Combine(Path.GetTempPath(), "tern-pipe-" + Guid.NewGuid().ToString("N") + ".cmd");
-        await File.WriteAllTextAsync(script, "@echo off\r\nfor /L %%i in (1,1,2500) do echo early output line that fills the pipe buffer quickly\r\nmore > nul\r\necho finished\r\n");
+        await File.WriteAllTextAsync(script, "@echo off\r\nfor /L %%i in (1,1,2500) do echo early output line that fills the pipe buffer quickly\r\nmore > nul\r\necho finished\r\n", cancellationToken: TestContext.Current.CancellationToken);
         try
         {
             var start = new ProcessStartInfo(shell) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
