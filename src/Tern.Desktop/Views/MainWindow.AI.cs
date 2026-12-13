@@ -101,7 +101,7 @@ public partial class MainWindow
         if (!RequireNetwork()) return;
         await new AIConnectionsWindow(_shell.Paths.SettingsDirectory,
             openCopilot: parent => new CopilotConnectionWindow(_shell.Paths.SettingsDirectory).ShowDialog(parent),
-            writingShortcut: WritingShortcut()).ShowDialog(owner);
+            writingShortcut: WritingShortcut(), activeConnectionId: _aiWorkspace.SelectedId).ShowDialog(owner);
         ReloadAIConnections();
     }
 

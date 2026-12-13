@@ -1532,7 +1532,7 @@ public partial class MainWindow
         await new SettingsWindow(_shell.Settings, _shell.Registry, RunCommandAsync, AskGuideAIAsync,
             manageTemplates: owner => new ReportTemplatesWindow(_shell, Tern.App.Knowledge.ReportTemplateKind.Email).ShowDialog(owner),
             configureAI: ShowAIConnectionsAsync, aiProfiles: () => _aiWorkspace.Profiles, initialCategory: initialCategory,
-            answerAI: AnswerGuideQuestionAsync, workspaceConnections: () => _aiWorkspace.Connections, renameConnection: (id, name) => _aiWorkspace.Rename(id, name),
+            answerAI: AnswerGuideQuestionAsync, workspaceConnections: () => _aiWorkspace.Connections, renameConnection: _aiWorkspace.Rename, deleteConnection: _aiWorkspace.Delete,
             commitTransactionAsync: async (apply, rollback) =>
             {
                 if (!await _shell.CommitSettingsAsync(apply, rollback)) throw new IOException("Settings could not be persisted. Earlier settings remain active.");

@@ -113,7 +113,7 @@ public sealed class AIWorkspaceService
         }).Concat(integrations.Select(p =>
         {
             using var settings = AIConfig.ForRequest(_integrationLimits[p.Id]);
-            return new WorkspaceConnection(p.Id, p.Name, p.Kind, p.Model, p.Destination, AIConnectionRules.NormalizeSendCharacters(p.SendCharacters));
+            return new WorkspaceConnection(p.Id, p.Name, p.Kind, ConnectionKinds.IsCopilot(p.Kind) ? p.ModelSummary : p.Model, p.Destination, AIConnectionRules.NormalizeSendCharacters(p.SendCharacters));
         })).ToArray();
         foreach (var (id, previous) in _checks)
         {
@@ -132,7 +132,11 @@ public sealed class AIWorkspaceService
             if (same) continue;
             _checks.TryRemove(new KeyValuePair<string, RequestCheck>(id, previous));
         }
-        if (SelectedId is not null && !Connections.Any(p => p.Id == SelectedId)) { SelectedId = null; _selectionCleared = true; }
+        if (SelectedId is not null && !Connections.Any(p => p.Id == SelectedId))
+        {
+            Select(null);
+            return;
+        }
         ApplySelectedSettings();
         Reloaded?.Invoke(this, EventArgs.Empty);
     }
@@ -182,13 +186,30 @@ public sealed class AIWorkspaceService
             if (Profiles.FirstOrDefault(p => p.Id == id) is { } api)
                 new AIConnectionManager(_profiles, _credentials).Save(api with { Name = name }, null, Profiles, allowCredentialReuse: true);
             else if (_integrations.Load().FirstOrDefault(p => p.Id == id) is { } integration)
-                _integrations.Save(integration with { Name = name }, _integrations.ReadSecret(integration));
+                _integrations.Save(integration with { Name = name }, _integrations.ReadSecret(integration), integration);
             else return AIConfig.Message("err.renameGone");
             Reload();
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception or PlatformNotSupportedException)
         { return AIConfig.Message("err.renameFailed") + Tern.App.Shell.UserProblem.Plain(ex); }
+    }
+
+    public string? Delete(string id)
+    {
+        using var settings = RequestSettings(id);
+        try
+        {
+            var profiles = _profiles.Load();
+            if (profiles.Any(p => p.Id == id))
+                new AIConnectionManager(_profiles, _credentials).Remove(id, profiles);
+            else if (_integrations.Load().Any(p => p.Id == id))
+                _integrations.Remove(id);
+            Reload();
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception or PlatformNotSupportedException)
+        { return AIConfig.Message("err.deleteFailed") + Tern.App.Shell.UserProblem.Plain(ex); }
     }
 
     public void SelectHelp(string? id)
@@ -254,10 +275,10 @@ public sealed class AIWorkspaceService
             if (!integration.CanWrite) throw new InvalidOperationException(AIConfig.Message("err.mcpNotWriter"));
             var saved = _integrations.Load().FirstOrDefault(p => p.Id == profileId && ConnectionKinds.IsCopilot(p.Kind))
                 ?? throw new InvalidOperationException(AIConfig.Message("err.copilotRemoved"));
-            if (saved.Model != integration.Model || saved.Destination != integration.Destination) throw new InvalidOperationException(AIConfig.Message("err.connectionChanged"));
+            if (saved.ModelSummary != integration.Model || saved.Destination != integration.Destination) throw new InvalidOperationException(AIConfig.Message("err.connectionChanged"));
             using var savedSettings = AIConfig.ForRequest(IntegrationProfile.ReadLimits(saved.LimitsJson));
             if (SizeProblem(saved.Name, saved.SendCharacters, message) is { } savedProblem) throw new InvalidOperationException(savedProblem);
-            var answer = await CreateCopilot().SendAsync(saved.Destination, saved.Model, _integrations.ReadSecret(saved), message, cancellationToken).ConfigureAwait(false);
+            var answer = await CreateCopilot().SendAsync(saved.Destination, saved.ModelFor(message.Purpose), _integrations.ReadSecret(saved), saved.Bind(message), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(answer)) throw new InvalidOperationException(AIConfig.Message("err.copilotEmpty"));
             return answer;
@@ -329,7 +350,7 @@ public sealed class AIWorkspaceService
             {
                 if (ConnectionKinds.IsMcp(integration.Kind)) return AIConfig.Message("err.mcpIsTools");
                 if (!allowSplit && SizeProblem(integration.Name, integration.SendCharacters, message) is { } copilotTooLarge) return copilotTooLarge;
-                CopilotTextClient.ValidateInputs(integration.Destination, integration.Model, _integrations.ReadSecret(integration), message);
+                CopilotTextClient.ValidateInputs(integration.Destination, integration.ModelFor(message.Purpose), _integrations.ReadSecret(integration), integration.Bind(message));
                 return null;
             }
             var profile = _profiles.Load().FirstOrDefault(p => p.Id == profileId);
@@ -431,7 +452,7 @@ public sealed class AIWorkspaceService
         {
             using var integrationSettings = AIConfig.ForRequest(IntegrationProfile.ReadLimits(integration.LimitsJson));
             if (!ConnectionKinds.IsCopilot(integration.Kind)) throw new InvalidOperationException(AIConfig.Message("err.useMcpWindow"));
-            if (reviewed.Kind != integration.Kind || reviewed.Model != integration.Model || reviewed.Destination != integration.Destination)
+            if (reviewed.Kind != integration.Kind || reviewed.Model != integration.ModelSummary || reviewed.Destination != integration.Destination)
                 throw new InvalidOperationException(AIConfig.Message("err.connectionChanged"));
             if (SizeProblem(integration.Name, integration.SendCharacters, message) is { } integrationProblem)
                 throw new InvalidOperationException(integrationProblem);
@@ -453,7 +474,7 @@ public sealed class AIWorkspaceService
                     throw new InvalidOperationException(latestProblem);
                 if (latest != integration || _integrations.ReadSecret(integration) != credential)
                     throw new InvalidOperationException(AIConfig.Message("err.copilotChanged"));
-                var answer = await copilotClient.SendAsync(integration.Destination, integration.Model, credential, message, token);
+                var answer = await copilotClient.SendAsync(integration.Destination, integration.ModelFor(message.Purpose), credential, integration.Bind(message), token);
                 token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(answer)) throw new InvalidOperationException(AIConfig.Message("err.copilotEmpty"));
                 check.Finish("check.modelGenerated");

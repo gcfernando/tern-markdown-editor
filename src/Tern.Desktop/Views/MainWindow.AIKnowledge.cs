@@ -143,6 +143,18 @@ public partial class MainWindow
             question.MaxLength = KnowledgeLimits.QuestionLength;
             Reset();
         };
+        void ConnectionsChanged(object? sender, EventArgs args)
+        {
+            if (!Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+            {
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => ConnectionsChanged(sender, args));
+                return;
+            }
+            if (!token.IsCancellationRequested)
+                GuideParts.RefreshConnectionPicker(connection, _aiWorkspace.Connections.Where(c => c.CanWrite).ToArray());
+        }
+        _aiWorkspace.Reloaded += ConnectionsChanged;
+        window.Closed += (_, _) => _aiWorkspace.Reloaded -= ConnectionsChanged;
         roots.SelectionChanged += (_, _) => Reset();
         close.Click += (_, _) => window.Close();
         window.KeyDown += (_, e) => { if (e.Key == Avalonia.Input.Key.Escape) window.Close(); };

@@ -151,7 +151,7 @@ public sealed class AdvancedPersistenceTests
         Assert.True(await f.Shell.ClearHistoryAsync(workspace: f.Shell.Workspace));
         Assert.Empty(await f.Shell.HistoryStore.ReadAsync(path));
         Assert.NotEmpty(await f.Shell.HistoryStore.ReadAsync(outside));
-        Assert.True(await f.Shell.SetWorkspacePrivateAsync(f.Shell.Workspace!, true));
+        Assert.True(await f.Shell.SetWorkspacePrivateAsync(f.Shell.Workspace!, true), f.Shell.StatusMessage);
         Assert.True(f.Shell.Workspace!.IsPrivate);
         Assert.NotEmpty(f.Shell.Workspace.Search("original").Hits);
         Assert.True(Tern.Workspaces.WorkspaceDefinition.Load(f.Docs)!.Private);
@@ -173,6 +173,41 @@ public sealed class AdvancedPersistenceTests
         Assert.Empty(f.Shell.RecentlyDiscarded().Entries);
         Assert.Empty(Directory.GetFiles(f.Shell.Paths.IndexDirectory, "*", SearchOption.AllDirectories));
         Assert.NotEmpty(await f.Shell.HistoryStore.ReadAsync(outside));
+    }
+
+    [Fact]
+    public async Task Private_mode_waits_for_an_in_flight_index_refresh_before_reopening()
+    {
+        using var f = new ShellFixture();
+        await f.WriteAsync("private.md", "indexed locally");
+        Assert.True(await f.Shell.OpenWorkspaceAsync(f.Docs));
+        var workspace = f.Shell.Workspace!;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var detached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Shell.OpenWorkspaces.CollectionChanged += (_, _) =>
+        {
+            if (!f.Shell.OpenWorkspaces.Contains(workspace)) detached.TrySetResult();
+        };
+        workspace.ChangeProcessingHook = _ => { started.TrySetResult(); return release.Task; };
+        workspace.RequestRescan();
+        Task<bool> switching;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            switching = f.Shell.SetWorkspacePrivateAsync(workspace, true);
+            await detached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(workspace.TeardownCompleted.IsCompleted);
+            Assert.False(switching.IsCompleted);
+            Assert.False(Tern.Workspaces.WorkspaceDefinition.Load(f.Docs)?.Private == true);
+        }
+        finally { release.TrySetResult(); }
+
+        Assert.True(await switching.WaitAsync(TimeSpan.FromSeconds(10)), f.Shell.StatusMessage);
+        Assert.True(workspace.TeardownCompleted.IsCompletedSuccessfully);
+        Assert.True(f.Shell.Workspace!.IsPrivate);
+        Assert.NotEmpty(f.Shell.Workspace.Search("locally").Hits);
+        Assert.Empty(Directory.GetFiles(f.Shell.Paths.IndexDirectory, "*", SearchOption.AllDirectories));
     }
 
     [Fact]

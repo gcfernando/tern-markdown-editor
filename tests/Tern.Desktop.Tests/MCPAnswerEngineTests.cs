@@ -8,6 +8,16 @@ public sealed class MCPAnswerEngineTests
         new(name, "does " + name, schema) { ReadOnly = readOnly };
 
     [Fact]
+    public void Auto_distinguishes_methods_with_identical_descriptions_by_their_inputs()
+    {
+        var stock = Tool("method_a", """{"type":"object","properties":{"warehouse":{"type":"string"}}}""") with { Description = "Look up a record" };
+        var book = Tool("method_b", """{"type":"object","properties":{"isbn":{"type":"string"}}}""") with { Description = stock.Description };
+        var request = MCPAnswerEngine.BuildChoiceRequest("Look up the ISBN", [stock, book]);
+        using var body = System.Text.Json.JsonDocument.Parse(request.CurrentInput);
+        Assert.Equal(book.Name, body.RootElement.GetProperty("tools")[0].GetProperty("name").GetString());
+    }
+
+    [Fact]
     public void Automatic_planning_uses_the_question_and_prior_results_without_dropping_other_methods()
     {
         var inventory = new MCPTool("method_a", "List warehouse inventory and stock quantities", """{"type":"object"}""") { ReadOnly = true };

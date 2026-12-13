@@ -31,6 +31,8 @@ public sealed record AIRequest
     /// <summary>The reasoning effort chosen on the AI connection. Blank leaves the effort to the selected provider.</summary>
     public string? ReasoningEffort { get; init; }
     public bool? ReasoningToggle { get; init; }
+    public IReadOnlyList<string>? ReasoningTogglePath { get; init; }
+    public string? ReasoningToggleValue { get; init; }
     public string? ConnectionId { get; init; }
     public AIModelCapacity? Capacity { get; init; }
     private string UserInputHeader { get; }

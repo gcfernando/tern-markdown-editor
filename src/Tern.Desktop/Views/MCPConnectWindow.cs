@@ -73,6 +73,7 @@ internal sealed class MCPConnectWindow : Window
     private CancellationTokenSource? _run;
     private bool _closed;
     private bool _leaving;
+    private bool _refreshingConnections;
 
     public MCPConnectWindow(MCPConnectHost host)
     {
@@ -109,7 +110,7 @@ internal sealed class MCPConnectWindow : Window
         Content = GuideParts.Frame(GuideParts.Vertical(GuideParts.Title("Connect with MCP"), _steps), _scroll, _actions);
 
         _question.TextChanged += (_, _) => Refresh();
-        _server.SelectionChanged += (_, _) => { Refresh(); _methodDiscovery = LoadMethodsAsync(); };
+        _server.SelectionChanged += (_, _) => { if (!_refreshingConnections) { Refresh(); _methodDiscovery = LoadMethodsAsync(); } };
         _method.SelectionChanged += (_, _) => { ShowMethodNote(); if (_page == 2) ReviewChanged(); };
         AutomationProperties.SetName(_method, "Method to run");
         _method.ItemTemplate = new FuncDataTemplate<MethodChoice>((m, _) => m is null ? new TextBlock() : GuideParts.Vertical(
@@ -122,9 +123,34 @@ internal sealed class MCPConnectWindow : Window
         _back.Click += (_, _) => { StopRun(); Show(_page - 1); };
         _startOver.Click += (_, _) => { StopRun(); _consent.IsChecked = false; Show(0); };
         _cancel.Click += async (_, _) => await CancelAsync();
-        Closed += (_, _) => { _closed = true; StopRun(); try { _load?.Cancel(); } catch (ObjectDisposedException) { } };
+        host.Ai.Reloaded += ConnectionsChanged;
+        Closed += (_, _) => { host.Ai.Reloaded -= ConnectionsChanged; _closed = true; StopRun(); try { _load?.Cancel(); } catch (ObjectDisposedException) { } };
         Show(0);
         _methodDiscovery = LoadMethodsAsync();
+    }
+
+    private void ConnectionsChanged(object? sender, EventArgs args)
+    {
+        if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(() => ConnectionsChanged(sender, args)); return; }
+        if (_closed) return;
+        var servers = _host.Ai.Connections.Where(c => ConnectionKinds.IsMcp(c.Kind)).ToArray();
+        var writers = _host.Ai.Connections.Where(c => c.CanWrite).ToArray();
+        var previousServer = Server;
+        var previousWriter = Writer;
+        _refreshingConnections = true;
+        try
+        {
+            GuideParts.RefreshConnectionPicker(_server, servers);
+            GuideParts.RefreshConnectionPicker(_ai, writers);
+        }
+        finally { _refreshingConnections = false; }
+
+        if (previousServer == Server && previousWriter == Writer) return;
+        bool serverChanged = previousServer?.Id != Server?.Id || previousServer?.Destination != Server?.Destination;
+        StopRun();
+        _consent.IsChecked = false;
+        if (serverChanged) _methodDiscovery = LoadMethodsAsync();
+        Show(Server is null ? 0 : Writer is null ? Math.Min(_page, 1) : Math.Min(_page, 2));
     }
 
     private MCPTool? ChosenTool => (_method.SelectedItem as MethodChoice)?.Tool;

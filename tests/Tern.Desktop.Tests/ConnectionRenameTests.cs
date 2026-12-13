@@ -1,4 +1,6 @@
 using Avalonia.Headless.XUnit;
+using Avalonia;
+using Avalonia.Headless;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.VisualTree;
@@ -10,6 +12,44 @@ namespace Tern.Desktop.Tests;
 
 public sealed class ConnectionRenameTests
 {
+    [AvaloniaFact]
+    public void Settings_card_deletes_only_after_confirmation()
+    {
+        using var fixture = new DesktopFixture();
+        var rows = new List<WorkspaceConnection> { new("test-id", "Research", ConnectionKinds.Mcp, "", "https://example.test/mcp") };
+        var settings = new SettingsWindow(fixture.Shell.Settings, initialCategory: "AI connections",
+            workspaceConnections: () => rows, deleteConnection: id => { rows.RemoveAll(row => row.Id == id); return null; });
+        settings.Show(fixture.Window);
+        try
+        {
+            void Click(Window root, string caption)
+            {
+                root.UpdateLayout();
+                var button = root.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, caption));
+                var point = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), root)!.Value;
+                root.MouseMove(point);
+                root.MouseDown(point, MouseButton.Left);
+                root.MouseUp(point, MouseButton.Left);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+            settings.UpdateLayout();
+            Click(settings, "Delete");
+            var prompt = Assert.IsType<PromptWindow>(Assert.Single(settings.OwnedWindows));
+            Assert.Single(rows);
+            Assert.Contains("Research", Assert.Single(prompt.GetVisualDescendants().OfType<SelectableTextBlock>()).Text);
+            var confirm = prompt.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Yes, delete"));
+            Assert.Contains("danger", confirm.Classes);
+            Assert.False(confirm.IsDefault);
+            Click(prompt, "Cancel");
+            Assert.Single(rows);
+            Click(settings, "Delete");
+            Click(Assert.Single(settings.OwnedWindows), "Yes, delete");
+            Assert.Empty(rows);
+            Assert.DoesNotContain(settings.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Delete"));
+        }
+        finally { settings.Close(); }
+    }
+
     [AvaloniaFact]
     public void Rename_validates_saves_and_updates_the_toolbar_list_and_settings_at_once()
     {

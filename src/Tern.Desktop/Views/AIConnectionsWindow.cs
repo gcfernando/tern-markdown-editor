@@ -82,13 +82,16 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		HorizontalAlignment = HorizontalAlignment.Stretch
 	};
 
-    private readonly AutoCompleteBox _fastPick = ModelPicker("Search or choose the Fast model");
-    private readonly AutoCompleteBox _smartPick = ModelPicker("Search or choose the Smart model");
+    private readonly AutoCompleteBox _fastPick = AIModelSelectionPanel.CreatePicker("Search or choose the Fast model");
+    private readonly AutoCompleteBox _smartPick = AIModelSelectionPanel.CreatePicker("Search or choose the Smart model");
     private readonly TextBlock _modelNotes = GuideParts.Caption("");
+    private readonly TextBlock _modelUseNotes = GuideParts.Body("");
     private readonly Button _recommend = new() { Content = "Use recommended pair" };
     private readonly Button _inspectModels = new() { Content = "Read selected model details" };
     private readonly Dictionary<string, AIModelCapabilities> _modelDetails = new(StringComparer.Ordinal);
     private string[] _eligibleCatalogModels = [];
+    private string? _catalogRecommendedFast;
+    private string? _catalogRecommendedSmart;
 
 	private readonly List<string> _modelIds = new List<string>();
 
@@ -156,12 +159,22 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 	};
 
 	private readonly TextBlock _effortNote = GuideParts.Caption("");
+    private readonly TextBox _customEffort = new() { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "Enter the provider's exact reasoning value" };
+    private static readonly object CustomReasoningChoice = new();
+    private bool _customReasoningMode;
+    private readonly Button _validateReasoning = new() { Content = "Validate reasoning" };
+    private readonly Button _reasoningHelp;
+    private readonly Grid _modelActions;
+    private bool _reasoningPassed;
+    private string? _reasoningResult;
+    private string? CustomProblem() => AIModelSelectionPanel.CustomProblem(_customEffort.Text ?? "",
+        [_fastModel.Text, _model.Text], ReasoningChoicesFor);
 
 	private string _effortValue = "";
     private string _reasoningResetNotice = "";
     private string _fastEffortValue = "";
     private readonly Dictionary<(string Model, string Effort), AIModelCapabilities> _validatedModels = new();
-    private IReadOnlyDictionary<string, IReadOnlyList<string>> _reasoningChoices = new Dictionary<string, IReadOnlyList<string>>();
+    private Dictionary<string, IReadOnlyList<string>> _reasoningChoices = new Dictionary<string, IReadOnlyList<string>>();
     private IReadOnlyDictionary<string, string?> _requiredReasoningDefaults = new Dictionary<string, string?>();
 
 	private Border _howCard;
@@ -177,6 +190,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 
     private int SelectedParts => _parts.SelectedItem is int selected ? selected : AIConcurrency.DefaultParts;
 
+    private bool _inheritsTimeout = true;
+    private bool _displayingTimeout;
     private void RefreshParts(AIProtocolPreset? preset, int? selected)
     {
         using var settings = AIConfig.ForRequest(preset?.Limits);
@@ -186,9 +201,19 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         _parts.ItemsSource = Enumerable.Range(minimum, maximum - minimum + 1);
         _parts.SelectedItem = AIConcurrency.Normalize(selected);
         _model.MaxLength = _fastModel.MaxLength = AIConfig.Limit("modelLength");
+        _fastPick.MaxLength = _smartPick.MaxLength = _model.MaxLength;
+        _customEffort.MaxLength = _model.MaxLength;
         _key.MaxLength = AIConfig.Limit("credentialLength");
         _name.MaxLength = AIConfig.Limit("profile.nameLength");
         _timeout.MaxLength = AIConfig.Limit("timeout.max").ToString(CultureInfo.InvariantCulture).Length;
+        var timeout = AIConfig.Limit("requestSeconds").ToString(CultureInfo.InvariantCulture);
+        _timeout.PlaceholderText = timeout;
+        if (_inheritsTimeout)
+        {
+            _displayingTimeout = true;
+            try { _timeout.Text = timeout; }
+            finally { _displayingTimeout = false; }
+        }
         _timeoutHelp.Text = $"Leave blank to use the configured timeout of {AIConfig.Limit("requestSeconds"):N0} seconds. Allowed range: {AIConfig.Limit("timeout.min"):N0} to {AIConfig.Limit("timeout.max"):N0} seconds.";
     }
 
@@ -463,6 +488,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 
 	private string Protocol => _protocol.SelectedIndex is var index && index >= 0 && index < _protocolIds.Length ? _protocolIds[index] : Service.Protocol;
 
+	private string AutomaticDiscovery => _endpoint.Text == DefaultEndpoint ? Service.ModelsEndpoint ?? "" : "";
+
 	private string DefaultEndpoint => AIServices.DefaultEndpoint(Service.Id, Protocol);
 
 	private string CandidateKey
@@ -512,9 +539,16 @@ public sealed class AIConnectionsWindow : Window, IDisposable
             + (feature.Stream ? ", requests streaming when available" : "")));
 	}
 
-	public AIConnectionsWindow(string? settingsDirectory = null, IAICredentialStore? credentialStore = null, Func<Window, Task>? openCopilot = null, AIConnectionClient? connectionClient = null, Func<string, Task<bool>>? confirmDiscard = null, Func<string, Task<bool>>? confirmDelete = null, string? writingShortcut = null, Func<string, Task<bool>>? confirmAnother = null)
+	public AIConnectionsWindow(string? settingsDirectory = null, IAICredentialStore? credentialStore = null, Func<Window, Task>? openCopilot = null, AIConnectionClient? connectionClient = null, Func<string, Task<bool>>? confirmDiscard = null, Func<string, Task<bool>>? confirmDelete = null, string? writingShortcut = null, Func<string, Task<bool>>? confirmAnother = null, string? activeConnectionId = null)
 	{
 		DialogParts.SetupWizard(this, "AI connections", DialogGuidance.Connections, DialogSizeFamily.AIConnections);
+        _reasoningHelp = AIModelSelectionPanel.ErrorHelp(this, () => _page switch
+        {
+            2 when CustomProblem() is not null && _customReasoningMode => "How do I correct a custom reasoning value for my selected models in Tern?",
+            2 => "How do I troubleshoot model selection and reasoning validation in a Tern AI connection?",
+            1 => "How do I fix connection, key or model discovery errors on the Connect step in Tern?",
+            _ => "How do I troubleshoot validating or saving an AI connection in Tern?"
+        });
 		_confirmDiscard = confirmDiscard;
 		_confirmDelete = confirmDelete;
 		_confirmAnother = confirmAnother;
@@ -636,18 +670,14 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		_manageScroll.Content = _manageList;
 		_manageCard = GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Saved connections"), _empty, _manageScroll));
 		_startPanel = GuideParts.Vertical(GuideParts.Title("What would you like to do?"), GuideParts.Card(_modeNew), GuideParts.Card(_modeManage), _manageCard);
-		_serviceNames = ((_service.ItemsSource is IEnumerable<string> source) ? source.ToArray() : Array.Empty<string>());
+		_serviceNames = ((_service.ItemsSource is IEnumerable<string> source) ? source.Order(StringComparer.CurrentCultureIgnoreCase).ToArray() : Array.Empty<string>());
 		_serviceList.ItemsSource = _serviceNames;
 		AccessibleName(_serviceList, "AI services");
 		_serviceList.SelectionChanged += (object? _, SelectionChangedEventArgs _) =>
 		{
 			if (!_syncingServices && _serviceList.SelectedItem is string value)
 			{
-				int num2 = Array.IndexOf(_serviceNames, value);
-				if (num2 >= 0 && num2 != _service.SelectedIndex)
-				{
-					_service.SelectedIndex = num2;
-				}
+				_service.SelectedItem = value;
 			}
 		};
 		_serviceSearch.PlaceholderText = "Search services";
@@ -671,13 +701,15 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		_settings.TextWrapping = TextWrapping.Wrap;
 		_settings.MinHeight = 120;
 		_workspaceSection = Label("", _workspace, Error("workspace"));
-		_advanced.Content = GuideParts.Vertical(_custom, Label("API endpoint (full URL)", _endpoint, Error("endpoint")), button, Label("Connection protocol", _protocol, Error("protocol")), GuideParts.Caption("A custom URL must accept this protocol and authentication. Changing the address does not convert APIs. Redirects are never followed."), Label("Model discovery URL (optional, full URL)", _discovery, Error("discovery")), GuideParts.Caption("Leave blank for documented provider defaults. Custom endpoints need their own documented model-list URL on the same origin; Tern does not guess paths."), _workspaceSection, Label(AIConfig.Message("ui.settingsLabel"), _settings, Error("settings")), GuideParts.Caption(AIConfig.Message("ui.settingsHelp")), Label("Request timeout (seconds)", _timeout, Error("timeout")), _timeoutHelp, new Expander
+		_advanced.Content = GuideParts.Vertical(_custom, Label("API endpoint (full URL)", _endpoint, Error("endpoint")), button, Label("Connection protocol", _protocol, Error("protocol")), GuideParts.Caption("A custom URL must accept this protocol and authentication. Changing the address does not convert APIs. Redirects are never followed."), Label("Model discovery URL (optional, full URL)", _discovery, Error("discovery")), GuideParts.Caption("Tern fills the model-list address from the selected service. Custom endpoints need their own documented model-list URL on the same origin; Tern does not guess paths."), _workspaceSection, Label(AIConfig.Message("ui.settingsLabel"), _settings, Error("settings")), GuideParts.Caption(AIConfig.Message("ui.settingsHelp")), Label("Request timeout (seconds)", _timeout, Error("timeout")), _timeoutHelp, new Expander
 		{
+			HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
 			Header = "How Tern asks for each feature (view only)",
 			Content = GuideParts.Vertical(GuideParts.Caption("Each feature has application-defined instructions. Reasoning and request limits depend on its selected model and connection."), GuideParts.Body(FeatureSettingsText()))
 		}, _reuseCredential);
 		_advanced.Classes.Add("ai-advanced");
-		_howCard = GuideParts.Card(GuideParts.Vertical(GuideParts.Body("The feature list shows which role each operation uses. If you leave a role blank, availability depends on the capabilities verified for the remaining model."), GuideParts.Caption("Long writing requests are split in document order. Summaries may require additional requests to combine the results. You can cancel while the parts are running.")));
+		_howCard = GuideParts.Card(GuideParts.Vertical(_modelUseNotes, GuideParts.Body("The feature list shows which role each operation uses. If you leave a role blank, availability depends on the capabilities verified for the remaining model."), GuideParts.Caption("Long writing requests are split in document order. Summaries may require additional requests to combine the results. You can cancel while the parts are running.")));
 		_howCard.IsVisible = false;
 		_howItWorks.Click += (object? _, RoutedEventArgs _) =>
 		{
@@ -695,22 +727,14 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		grid.Children.Add(_sendLimit.View);
 		grid.Children.Add(stackPanel2);
 		Grid.SetColumn(stackPanel2, 1);
-		Grid grid2 = new Grid
-		{
-			ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-			Children =
-			{
-				(Control)GuideParts.Title("Choose models"),
-				(Control)_howItWorks
-			}
-		};
-		Grid.SetColumn(_howItWorks, 1);
+
 		_connect.Classes.Add("accent");
 		_connectStatus.TextWrapping = TextWrapping.Wrap;
 		_pages[1] = GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Connect"), GuideParts.Caption("This step links Tern to your AI service. 1) Give the connection a name you will recognise. 2) Paste your API key. 3) Choose Validate key: Tern checks the key and loads your models automatically. Next turns on when the name and key are both valid."), Label("Connection name", _name, Error("name")), Label("API key", control, Error("credential")), GuideParts.ButtonRow(_connect), _connectStatus, _credentialStatus, GuideParts.Caption("Saved credentials stay in Windows Credential Manager. Leave a stored key blank to keep it."), GuideParts.ButtonRow(_replaceKey, _removeKey), _advanced));
         AccessibleName(_modelNotes, "Feature availability");
         AccessibleName(_limitNote, "Effective model input budgets");
-		_pages[2] = GuideParts.Card(GuideParts.Vertical(grid2, _howCard, _modelsStatus, _fastModel, _model, Label("Fast model", _fastPick), Label("Smart model", _smartPick, Error("model")), GuideParts.ButtonRow(_recommend, _inspectModels), _modelNotes, Label("Reasoning", _effort), _effortNote));
+		_pages[2] = AIModelSelectionPanel.Create(_fastPick, _smartPick, _effort, _customEffort, _validateReasoning, _recommend, _howItWorks,
+            _howCard, _modelsStatus, _effortNote, _modelNotes, out _modelActions, Error("model"), _inspectModels, _fastModel, _model);
 		_pages[3] = GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Large input"), GuideParts.Caption("These limits belong to this connection and apply to every feature. Part size and total size are different things."), grid, _limitError, _limitNote, _totalLine));
 		_pages[4] = GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Review and save"), _summary, GuideParts.Caption("Validate sends a synthetic generation request for each distinct model and reasoning setting. When one role is configured, the request also checks structured answers. Provider usage charges may apply. Your documents are not sent."), new Expander
 		{
@@ -748,13 +772,20 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			{
 				if (!_loading && !(e.Property != TextBox.TextProperty))
 				{
-					if (field == _endpoint && _custom.IsChecked == true)
+					if (field == _timeout)
+                    {
+                        if (_displayingTimeout) return;
+                        _inheritsTimeout = string.IsNullOrWhiteSpace(_timeout.Text);
+                    }
+                    if (field == _endpoint && (string.IsNullOrWhiteSpace(_discovery.Text) || _discovery.Text == Service.ModelsEndpoint))
+                        _discovery.Text = AutomaticDiscovery;
+                    if (field == _endpoint && _custom.IsChecked == true)
 					{
 						_customCache = _endpoint.Text ?? "";
 					}
 					_reuseCredential.IsChecked = false;
                     bool roleEdited = field == _model || field == _fastModel;
-                    SettingsChanged(keepModels: roleEdited, keepModelValidation: roleEdited);
+                    SettingsChanged(keepModels: roleEdited || field == _timeout, keepModelValidation: roleEdited);
 					RefreshReview();
 				}
 			};
@@ -851,7 +882,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         };
 		_recommend.Click += (object? _, RoutedEventArgs _) =>
 		{
-			ApplyRecommendation();
+            ApplyRecommendation(resetReasoning: true);
 		};
 		AccessibleName(_recommend, "Use recommended Fast and Smart models");
         _inspectModels.Click += async (_, _) => await InspectSelectedModelsAsync();
@@ -866,16 +897,25 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			}
 		};
 		AccessibleName(_connect, "Validate key");
-        void EffortChanged(ComboBox selector, ref string value)
+        AccessibleName(_customEffort, "Provider reasoning value");
+        AccessibleName(_validateReasoning, "Validate reasoning");
+        _validateReasoning.Click += async (_, _) => await ValidateAsync(reasoningOnly: true);
+        _effort.SelectionChanged += (_, _) =>
         {
-            if (_loading || _refreshingEffort || selector.SelectedItem is not ComboBoxItem { Tag: string chosen }) return;
-            value = chosen;
-            _fastEffortValue = chosen;
+            if (_loading || _refreshingEffort || _effort.SelectedItem is not ComboBoxItem item) return;
+            _customReasoningMode = ReferenceEquals(item.Tag, CustomReasoningChoice);
+            _effortValue = _fastEffortValue = _customReasoningMode ? (_customEffort.Text ?? "") : (string)item.Tag!;
             _reasoningResetNotice = "";
             SettingsChanged(keepModels: true);
             RefreshReview();
-        }
-        _effort.SelectionChanged += (_, _) => EffortChanged(_effort, ref _effortValue);
+        };
+        _customEffort.PropertyChanged += (_, change) =>
+        {
+            if (change.Property != TextBox.TextProperty || _loading || _refreshingEffort || !_customReasoningMode) return;
+            _effortValue = _fastEffortValue = (_customEffort.Text ?? "");
+            SettingsChanged(keepModels: true);
+            RefreshReview();
+        };
 		_model.PropertyChanged += (object? _, AvaloniaPropertyChangedEventArgs e) =>
 		{
 			if (e.Property == TextBox.TextProperty)
@@ -1014,7 +1054,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 				{
 					await OpenIntegrationAsync();
 				}
-				else if ((_page != 1 || ShowConnectErrors(requireConnected: true)) && (_page != 2 || ShowLocalErrors()))
+				else if ((_page != 1 || ShowConnectErrors(requireConnected: true)) && (_page != 2 || ShowLocalErrors() && (!_customReasoningMode || _reasoningPassed)))
 				{
 					if (_page == 3)
 					{
@@ -1083,7 +1123,12 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			Status("Saved connections could not be loaded and have been preserved. You can use an unsaved connection; saving is disabled.");
 		}
 		RefreshProfiles();
-		ApplyService(0);
+        var initialService = 0;
+        if (_profiles.FirstOrDefault(profile => profile.Id == activeConnectionId) is { } activeApi)
+            initialService = Math.Max(0, AIServices.All.ToList().FindIndex(service => service.Id == AIServices.ServiceFor(activeApi)));
+        else if (_integrations.FirstOrDefault(profile => profile.Id == activeConnectionId) is { } activeIntegration)
+            initialService = AIServices.All.Count + (ConnectionKinds.IsMcp(activeIntegration.Kind) ? 1 : 0);
+        ApplyService(initialService);
 		SetPage(0);
 		RefreshReview();
 		void RefreshReview()
@@ -1096,7 +1141,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 	private AIConnectionInputs Inputs()
 	{
 		int result;
-		return new AIConnectionInputs(Service.Id, Protocol, _endpoint.Text ?? "", AIConnectionRules.EffectiveModel(_model.Text, _fastModel.Text), EffectiveKey, _discovery.Text ?? "", _workspace.Text ?? "", string.IsNullOrWhiteSpace(_timeout.Text) ? ((int?)null) : new int?(int.TryParse(_timeout.Text, out result) ? result : 0), (_fastModel.Text ?? "").Trim(),
+		return new AIConnectionInputs(Service.Id, Protocol, _endpoint.Text ?? "", AIConnectionRules.EffectiveModel(_model.Text, _fastModel.Text), EffectiveKey, _discovery.Text ?? "", _workspace.Text ?? "", _inheritsTimeout || string.IsNullOrWhiteSpace(_timeout.Text) ? ((int?)null) : new int?(int.TryParse(_timeout.Text, out result) ? result : 0), (_fastModel.Text ?? "").Trim(),
 			string.IsNullOrWhiteSpace(_settings.Text) ? null : ParsedSettings(out _)) { ReasoningEffort = _effortValue };
 	}
 
@@ -1124,6 +1169,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 				dictionary["send"] = problem;
 			}
 		}
+        if (_customReasoningMode && CustomProblem() is { } problemText) dictionary["model"] = problemText;
 		if (OriginChanged && _reuseCredential.IsChecked != true)
 		{
 			dictionary["credential"] = "The destination origin or authentication protocol changed. Explicitly allow this credential for the new destination and protocol, enter a replacement there, or remove the stored credential.";
@@ -1153,6 +1199,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		if (!_loading)
 		{
 			_dirty = true;
+            _reasoningPassed = false;
+            _reasoningResult = null;
 			_generation++;
             if (!keepModelValidation) _validatedModels.Clear();
 			_check = null;
@@ -1183,6 +1231,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 	{
 		int page2 = _page;
 		_page = Math.Clamp(page, 0, 4);
+        if (_scroll.Content is Panel pageStack) AIModelSelectionPanel.PlaceErrorHelp(_reasoningHelp, _modelActions, pageStack, _page == 2);
 		_scroll.Offset = default;
 		_scroll.VerticalScrollBarVisibility = ((_page != 0 || _stage != 0) ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
 		for (int i = 0; i < _pages.Length; i++)
@@ -1229,7 +1278,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		{
 			Avalonia.Threading.Dispatcher.UIThread.Post(FitManageList);
 		}
-        _recommend.IsVisible = _modelIds.Count > 0;
+        _recommend.IsVisible = true;
         _recommend.IsEnabled = !_busy;
         _fastPick.IsVisible = _smartPick.IsVisible = true;
         _fastModel.IsVisible = _model.IsVisible = false;
@@ -1257,7 +1306,9 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			_next.IsEnabled = false;
 		}
         bool missingModels = _page == 2 && !IsIntegration && string.IsNullOrWhiteSpace(_fastModel.Text) && string.IsNullOrWhiteSpace(_model.Text);
-        if (missingModels) _next.IsEnabled = false;
+        if (missingModels || _page == 2 && _customReasoningMode && !_reasoningPassed) _next.IsEnabled = false;
+        _validateReasoning.IsEnabled = _customReasoningMode;
+        RefreshErrorHelp();
         ToolTip.SetTip(_next, missingModels ? "Choose a Fast model, a Smart model, or both."
             : _page == 1 && !IsIntegration ? text ?? (_connected ? null : "Validate your key first. Next turns on once the key is valid.") : null);
 		ToolTip.SetShowOnDisabled(_next, value: true);
@@ -1340,9 +1391,10 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         var capabilities = _validatedModels.TryGetValue((model, effort), out var validated) ? validated with { Capacity = _capacities.GetValueOrDefault(model) ?? validated.Capacity } :
             new AIModelCapabilities(model, _textGeneration.GetValueOrDefault(model), null, _capacities.GetValueOrDefault(model));
         if (_modelDetails.TryGetValue(model, out var details))
-            capabilities = capabilities with { TextGeneration = capabilities.TextGeneration ?? details.TextGeneration, ReasoningToggles = details.ReasoningToggles };
-        return _reasoningChoices.TryGetValue(model, out var choices)
-            ? capabilities with { ReasoningOptions = choices.ToArray(), RequiresReasoning = _requiredReasoningDefaults.ContainsKey(model), RequiredReasoningDefault = _requiredReasoningDefaults.GetValueOrDefault(model) } : capabilities;
+            capabilities = capabilities with { TextGeneration = capabilities.TextGeneration ?? details.TextGeneration,
+                ReasoningToggles = details.ReasoningToggles, ReasoningLabels = details.ReasoningLabels };
+        var reportedChoices = ReasoningChoicesFor(model);
+        return capabilities with { ReasoningOptions = !_reasoningChoices.ContainsKey(model) || _customReasoningMode && !reportedChoices.Contains(effort, StringComparer.Ordinal) ? null : reportedChoices.ToArray(), RequiresReasoning = _requiredReasoningDefaults.ContainsKey(model), RequiredReasoningDefault = _requiredReasoningDefaults.GetValueOrDefault(model) };
     }
 
     private IEnumerable<(AIFeatureProfile feature, AIModelRoute route)> FeatureRoutes()
@@ -1354,9 +1406,9 @@ public sealed class AIConnectionsWindow : Window, IDisposable
             fast, smart, fastCapabilities, smartCapabilities, _fastEffortValue, _effortValue)));
     }
 
-    private string TierUseText()
+    private string TierUseText(bool onlyProblems = false)
     {
-        var groups = FeatureRoutes().GroupBy(item =>
+        var groups = FeatureRoutes().Where(item => !onlyProblems || item.route.Problem is not null || item.route.Alternative).GroupBy(item =>
             item.route.Problem ?? (item.route.Alternative
                 ? item.feature.Tier == AIModelTier.Fast ? "Using Smart, which may change latency and cost" : "Using Fast, which may change answer quality"
                 : item.feature.Tier == AIModelTier.Fast ? "Fast model" : "Smart model"));
@@ -1395,11 +1447,19 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         string Reasoning(string? model, string effort)
         {
             if (string.IsNullOrWhiteSpace(model)) return "Not configured";
-            if (effort.Length > 0) return effort;
+            if (effort.Length > 0) return CapabilitiesFor(model, effort)?.ReasoningLabels?.GetValueOrDefault(effort)
+                ?? AIConnectionRules.ReasoningLabel(effort);
             if (!_requiredReasoningDefaults.TryGetValue(model.Trim(), out var automatic)) return "Provider default";
-            return automatic is null ? "Choose required reasoning" : $"Provider default ({automatic})";
+            return automatic is null ? "Choose required reasoning" : $"Provider default ({CapabilitiesFor(model, effort)?.ReasoningLabels?.GetValueOrDefault(automatic) ?? AIConnectionRules.ReasoningLabel(automatic)})";
         }
-        string text = $"Connection: {_name.Text}\nService: {Service.Name}\nProtocol: {displayProtocol.Name}\nDestination: {_endpoint.Text}\nFast model: {Configured(_fastModel.Text)}\nSmart model: {Configured(_model.Text)}\nFast reasoning: {Reasoning(_fastModel.Text, _fastEffortValue)}\nSmart reasoning: {Reasoning(_model.Text, _effortValue)}\nCharacters to send at one time: {_sendLimit.Input.Text}\nParts sent at the same time: {SelectedParts}\n{AIConnectionRules.TotalSizeNote}\n{_limitNote.Text}\n{TierUseText()}\nCredential: {((EffectiveKey.Length > 0) ? "provided; hidden" : "not provided")}";
+        var fast = AIConnectionRules.EffectiveModel(_fastModel.Text, _model.Text);
+        var smart = AIConnectionRules.EffectiveModel(_model.Text, _fastModel.Text);
+        var fastReasoning = Reasoning(fast, _fastEffortValue);
+        var smartReasoning = Reasoning(smart, _effortValue);
+        var reasoning = fastReasoning == smartReasoning ? $"Reasoning: {fastReasoning}" :
+            $"Fast reasoning: {fastReasoning}\nSmart reasoning: {smartReasoning}";
+        var timeout = string.IsNullOrWhiteSpace(_timeout.Text) ? _timeout.PlaceholderText : _timeout.Text.Trim();
+        string text = $"Connection: {_name.Text}\nService: {Service.Name}\nProtocol: {displayProtocol.Name}\nDestination: {_endpoint.Text}\nModel discovery: {(string.IsNullOrWhiteSpace(_discovery.Text) ? "No model list configured" : _discovery.Text)}\nRequest timeout: {timeout} seconds\nFast model: {Configured(fast)}\nSmart model: {Configured(smart)}\n{reasoning}\nCharacters to send at one time: {_sendLimit.Input.Text}\nParts sent at the same time: {SelectedParts}\n{AIConnectionRules.TotalSizeNote}\n{_limitNote.Text}\n{TierUseText()}\nCredential: {((EffectiveKey.Length > 0) ? "provided; hidden" : "not provided")}";
 		string text2;
 		if (Uri.TryCreate(_endpoint.Text, UriKind.Absolute, out Uri result))
 		{
@@ -1435,7 +1495,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		_syncingServices = true;
 		try
 		{
-			_serviceList.SelectedItem = ((_serviceIndex >= 0 && _serviceIndex < _serviceNames.Length) ? _serviceNames[_serviceIndex] : null);
+			_serviceList.SelectedItem = _service.SelectedItem;
 		}
 		finally
 		{
@@ -1599,8 +1659,20 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			try
 			{
 				var latest = _store.Load();
+                var previous = _profiles.FirstOrDefault(p => p.Id == _profileId);
+                var edited = latest.FirstOrDefault(p => p.Id == _profileId);
+                if (previous is not null && edited is not null && previous.Name != edited.Name && _name.Text == previous.Name)
+                    _name.Text = edited.Name;
 				_profiles.Clear(); _profiles.AddRange(latest);
 				_loading = true; RefreshProfiles(); _loading = false;
+                if (_profileId is not null && edited is null ||
+                    _selectedIntegration is not null && !_integrations.Any(p => p.Id == _selectedIntegration.Id))
+                {
+                    ApplyService(_serviceIndex);
+                    _stage = 0;
+                    SetPage(0);
+                    Status(AIConfig.Message("err.savedConnectionChanged"));
+                }
                 UpdateControls();
 			}
 			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException) { _loading = false; }
@@ -1620,7 +1692,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			else
 			{
 				var profile = _integrations[row - _profiles.Count];
-				_integrationStore.Save(profile with { Name = name }, _integrationStore.ReadSecret(profile));
+				_integrationStore.Save(profile with { Name = name }, _integrationStore.ReadSecret(profile), profile);
 			}
 			_loading = true; RefreshProfiles(); _loading = false;
 			Status("Connection renamed to " + name + ".");
@@ -1632,10 +1704,11 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 
 	private void PickChanged(AutoCompleteBox pick, TextBox box)
 	{
-		if (!_syncingPicks && !_loading)
+		if (!_syncingPicks && !_loading && !AIModelSelectionPanel.OpeningCatalog(pick))
 		{
-			string text = pick.Text ?? "";
-			box.Text = text;
+            _syncingPicks = true;
+            try { box.Text = pick.Text ?? ""; }
+            finally { _syncingPicks = false; }
 		}
 	}
 
@@ -1643,11 +1716,21 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 
 	private IReadOnlyDictionary<string, AIModelCapacity> _capacities = new Dictionary<string, AIModelCapacity>();
 
-	private void SetModels(IEnumerable<string> models, IReadOnlyDictionary<string, bool?>? textGeneration = null, IReadOnlyDictionary<string, IReadOnlyList<string>>? reasoning = null, IReadOnlyDictionary<string, AIModelCapacity>? capacities = null, IReadOnlyDictionary<string, string?>? requiredDefaults = null)
+	private void SetModels(IEnumerable<string> models, IReadOnlyDictionary<string, bool?>? textGeneration = null, IReadOnlyDictionary<string, IReadOnlyList<string>>? reasoning = null, IReadOnlyDictionary<string, AIModelCapacity>? capacities = null, IReadOnlyDictionary<string, string?>? requiredDefaults = null,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? labels = null,
+        IReadOnlyDictionary<string, AIReasoningToggles>? toggles = null, string? recommendedFast = null, string? recommendedSmart = null, IReadOnlySet<string>? described = null)
 	{
+        _reasoningPassed = false;
+        _reasoningResult = null;
+        _catalogRecommendedFast = recommendedFast;
+        _catalogRecommendedSmart = recommendedSmart;
         _modelDetails.Clear();
+        foreach (var id in (labels?.Keys ?? []).Concat(toggles?.Keys ?? []).Distinct(StringComparer.Ordinal))
+            _modelDetails[id] = new(id, textGeneration?.GetValueOrDefault(id), null)
+            { ReasoningLabels = labels?.GetValueOrDefault(id), ReasoningToggles = toggles?.GetValueOrDefault(id) };
 		_capacities = capacities ?? new Dictionary<string, AIModelCapacity>();
-        _reasoningChoices = reasoning ?? new Dictionary<string, IReadOnlyList<string>>();
+        _reasoningChoices = reasoning?.Where(item => item.Value.Count > 0 || described?.Contains(item.Key) == true)
+            .ToDictionary(StringComparer.Ordinal) ?? new Dictionary<string, IReadOnlyList<string>>();
         _requiredReasoningDefaults = requiredDefaults ?? new Dictionary<string, string?>();
         RefreshEffort();
         _textGeneration = textGeneration ?? new Dictionary<string, bool?>();
@@ -1687,28 +1770,14 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         if (!_inspectModels.IsEnabled || _busy || WaitingForProvider || OriginChanged && _reuseCredential.IsChecked != true) return;
         var input = Inputs();
         int generation = _generation;
-        var models = new[] { _fastModel.Text?.Trim(), _model.Text?.Trim() }.Where(model => !string.IsNullOrEmpty(model)).Distinct(StringComparer.Ordinal).ToArray();
         using var pending = new CancellationTokenSource();
         _request = pending;
         _busy = true;
         UpdateControls();
         try
         {
-            var results = new List<AIModelCapabilities>();
-            foreach (var model in models)
-                results.Add(await _client.ReadOllamaModelAsync(input with { Model = model!, FastModel = "", ConnectionId = _profileId }, pending.Token));
+            var results = await ReadSelectedModelDetailsAsync(input, generation, pending.Token);
             if (_disposed || generation != _generation || pending.IsCancellationRequested) return;
-            var choices = new Dictionary<string, IReadOnlyList<string>>(_reasoningChoices, StringComparer.Ordinal);
-            var support = new Dictionary<string, bool?>(_textGeneration, StringComparer.Ordinal);
-            foreach (var result in results)
-            {
-                _modelDetails[result.Model] = result;
-                choices[result.Model] = result.ReasoningOptions ?? [];
-                if (result.TextGeneration is { } canGenerate) support[result.Model] = canGenerate;
-            }
-            _reasoningChoices = choices;
-            _textGeneration = support;
-            _eligibleCatalogModels = _modelIds.Where(id => support.GetValueOrDefault(id) != false).ToArray();
             _request = null;
             SettingsChanged(keepModels: true);
             ModelsChanged();
@@ -1716,7 +1785,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
                 $"{result.Model}: {result.ReasoningOptions?.Count ?? 0} configurable reasoning choices reported."));
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or JsonException)
         {
             if (!_disposed && generation == _generation) { RememberWait(ex); Status(UserProblem.Plain(ex)); }
         }
@@ -1728,29 +1797,104 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         }
     }
 
-    private void ApplyRecommendation()
+    private async Task<IReadOnlyList<AIModelCapabilities>> ReadSelectedModelDetailsAsync(
+        AIConnectionInputs input, int generation, CancellationToken cancellationToken)
     {
-        if (_modelIds.Count == 0) return;
-        var compatible = _eligibleCatalogModels.Where(model =>
-            CanRecommend(model, _fastEffortValue, AIModelTier.Fast) && CanRecommend(model, _effortValue, AIModelTier.Smart)).ToArray();
-        var (fast, smart) = AIConnectionRules.RecommendModels(compatible, _textGeneration, _capacities,
-            _endpoint.Text == DefaultEndpoint ? Service.Id : null);
-        if (fast.Length == 0)
+        var models = new[] { _fastModel.Text?.Trim(), _model.Text?.Trim() }
+            .Where(model => !string.IsNullOrEmpty(model)).Distinct(StringComparer.Ordinal).ToArray();
+        var results = new List<AIModelCapabilities>();
+        foreach (var model in models)
+            results.Add(await _client.ReadOllamaModelAsync(input with { Model = model!, FastModel = "", ConnectionId = _profileId }, cancellationToken));
+        if (_disposed || generation != _generation || cancellationToken.IsCancellationRequested) return [];
+        var choices = new Dictionary<string, IReadOnlyList<string>>(_reasoningChoices, StringComparer.Ordinal);
+        var support = new Dictionary<string, bool?>(_textGeneration, StringComparer.Ordinal);
+        foreach (var result in results)
+        {
+            _modelDetails[result.Model] = result;
+            choices[result.Model] = result.ReasoningOptions ?? [];
+            if (result.TextGeneration is { } canGenerate) support[result.Model] = canGenerate;
+        }
+        _reasoningChoices = choices;
+        _textGeneration = support;
+        _eligibleCatalogModels = _modelIds.Where(id => support.GetValueOrDefault(id) != false).ToArray();
+        RefreshEffort();
+        return results;
+    }
+
+    private void ApplyRecommendation(bool resetReasoning = false)
+    {
+        if (resetReasoning)
+        {
+            _customReasoningMode = false;
+            _effortValue = _fastEffortValue = "";
+            _customEffort.Text = "";
+            _reasoningResetNotice = "";
+            RefreshEffort();
+        }
+        if (_modelIds.Count == 0)
+        {
+            _modelsStatus.Text = "No model catalog is loaded. Go Back and check the connection, or enter model IDs from the provider.";
+            Status(_modelsStatus.Text);
+            return;
+        }
+        var saved = _profiles.Where(profile => AIServices.ServiceFor(profile) == Service.Id &&
+            profile.Provider == Protocol && string.Equals(profile.Endpoint, _endpoint.Text, StringComparison.Ordinal) &&
+            string.Equals(profile.WorkspaceId ?? "", _workspace.Text?.Trim() ?? "", StringComparison.Ordinal)).ToArray();
+        bool usedSavedRole = false;
+        bool usedProviderRole = false;
+        string Recommend(AIModelTier tier, string effort)
+        {
+            var candidates = _eligibleCatalogModels.Where(model => CanRecommend(model, effort, tier)).ToArray();
+            var documented = tier == AIModelTier.Fast ? _catalogRecommendedFast : _catalogRecommendedSmart;
+            if (documented is not null && candidates.Contains(documented, StringComparer.Ordinal))
+            {
+                usedProviderRole = true;
+                return documented;
+            }
+            var savedModels = saved.Select(profile => tier == AIModelTier.Fast ? profile.FastCapabilities : profile.SmartCapabilities)
+                .Where(capability => capability?.TextGeneration == true && candidates.Contains(capability.Model, StringComparer.Ordinal))
+                .Select(capability => capability!.Model).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            if (savedModels is [var prior])
+            {
+                usedSavedRole = true;
+                return prior;
+            }
+            var pair = AIConnectionRules.RecommendModels(candidates, _textGeneration, _capacities);
+            return tier == AIModelTier.Fast ? pair.Fast : pair.Smart;
+        }
+        var fast = Recommend(AIModelTier.Fast, _fastEffortValue);
+        var smart = Recommend(AIModelTier.Smart, _effortValue);
+        if (fast.Length == 0 || smart.Length == 0)
         {
             _modelsStatus.Text = _modelIds.All(id => _textGeneration.TryGetValue(id, out var supported) && supported == false)
                 ? "None of the listed models advertises compatible text generation. Check the generation endpoint or choose another connection."
                 : "Choose models to review their reasoning choices and feature availability.";
+            Status(_modelsStatus.Text);
             return;
         }
         if (!FitsValidation(fast, _fastEffortValue, AIModelTier.Fast) || !FitsValidation(smart, _effortValue, AIModelTier.Smart))
         {
             _modelsStatus.Text = "The model's advertised budget cannot fit the validation request with these settings. Review the model limits or choose another connection.";
+            Status(_modelsStatus.Text);
             return;
         }
-        _fastModel.Text = fast;
-        _model.Text = smart;
-        _modelsStatus.Text = "Recommended models selected. Validate the connection before saving.";
-        Status($"Recommended pair applied. Fast uses {fast}. Smart uses {smart}. Change either one if you prefer.");
+        bool unchanged = _fastModel.Text == fast && _model.Text == smart;
+        var loading = _loading;
+        _loading = true;
+        try { _fastModel.Text = fast; _model.Text = smart; }
+        finally { _loading = loading; }
+        if (!loading)
+        {
+            SettingsChanged(keepModels: true, keepModelValidation: true);
+            ModelsChanged();
+        }
+        RefreshEffort();
+        _modelsStatus.Text = usedProviderRole
+            ? "Selected models available to this account using the provider's current model recommendations. Validate the pair before saving."
+            : usedSavedRole
+            ? "Selected from this account’s catalog using a previously verified model for the same service and destination. Review the pair before validating."
+            : "Models selected from the catalog. Reported text support and input limits guide the selection. Catalog order resolves missing information. Validate the connection before saving.";
+        Status((unchanged ? "The recommended pair is already selected. " : "Recommended pair applied. ") + $"Fast uses {fast}. Smart uses {smart}. Reasoning uses Provider default.");
     }
 
     private bool CanRecommend(string model, string effort, AIModelTier tier)
@@ -1772,6 +1916,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         {
             Model = model, Capacity = known.Capacity, ConnectionId = _profileId, ReasoningEffort = known.ResolveReasoning(effort),
             ReasoningToggle = known.ReasoningToggles?.For(effort),
+            ReasoningTogglePath = known.ReasoningToggles?.RequestPath,
+            ReasoningToggleValue = known.ReasoningToggles?.StringFor(effort),
             CheckStructuredReply = AIFeatureProfiles.All.Any(feature => feature.Tier == tier && feature.Json)
         };
         using var settings = AIConfig.ForRequest(input.Preset.Limits);
@@ -1817,7 +1963,9 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 				}
 			}
 		}
-		list.Add(TierUseText());
+		_modelUseNotes.Text = TierUseText();
+        var availabilityProblems = TierUseText(onlyProblems: true);
+        if (availabilityProblems.Length > 0) list.Add(availabilityProblems);
         _modelNotes.Text = string.Join("\n", list);
 		_modelNotes.IsVisible = list.Count > 0;
 		if (_errors.TryGetValue("model", out TextBlock value))
@@ -1899,18 +2047,13 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		_removeStoredKey = false;
 		_storedKeyProtocol = (_enteredKeyProtocol = "");
 		_effortValue = "";
-		TextBox key = _key;
-		TextBox model = _model;
-		TextBox fastModel = _fastModel;
-		TextBox discovery = _discovery;
-		TextBox workspace = _workspace;
-		string text = (_timeout.Text = "");
-		string text3 = (workspace.Text = text);
-		string text5 = (discovery.Text = text3);
-		string text7 = (fastModel.Text = text5);
-		string text9 = (model.Text = text7);
-		key.Text = text9;
+		_key.Text = _model.Text = _fastModel.Text = _workspace.Text = _discovery.Text = _timeout.Text = "";
+        _inheritsTimeout = true;
         _fastEffortValue = "";
+        _customReasoningMode = false;
+        _reasoningPassed = false;
+        _reasoningResult = null;
+        _customEffort.Text = "";
         _reasoningResetNotice = "";
         _limitEdited = false;
 		RefreshParts(null, null);
@@ -1923,19 +2066,22 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			_showErrors = false;
 			ClearErrors();
 			ResetChecks();
+            SyncServiceList();
 			SetPage(0);
 			_prerequisites.Text = ((index == AIServices.All.Count) ? "Install the native GitHub Copilot CLI and use an account with Copilot access. Create a fine-grained token owned by your personal account with the Copilot Requests account permission. Enter the token, choose Validate key, then validate and save. Setup guide opens GitHub's official authentication instructions." : "Ask the server owner for a Streamable HTTP endpoint supporting MCP 2025-11-25 and any required bearer token. Enter the server address, connect and discover tools, then save. Use Edit → Connect with MCP to review individual tool calls. Tern does not support stdio or OAuth sign-in. Setup guide opens the matching official transport specification.");
 			Status("Configure " + ((index == AIServices.All.Count) ? "GitHub Copilot" : "an MCP server") + ". API-only fields are disabled for this service.");
 		}
 		else
 		{
-			_name.Text = Service.Name;
 			SetProtocols(Service.Id, Service.Protocol);
             FillSettingsFromTemplate();
             var defaults = AIConfig.Current.Protocol(Protocol);
             RefreshParts(defaults, null);
+            _name.Text = AIConnectionRules.AvailableName(Service.Name,
+                _profiles.Select(profile => profile.Name).Concat(_integrations.Select(profile => profile.Name)), _name.MaxLength);
             using (AIConfig.ForRequest(defaults.Limits)) _sendLimit.Set(AIConnectionRules.DefaultSendCharacters);
 			_endpoint.Text = DefaultEndpoint;
+            _discovery.Text = AutomaticDiscovery;
 			_custom.IsChecked = Service.Custom;
 			_endpoint.IsReadOnly = _custom.IsChecked != true;
 			_advanced.IsExpanded = Service.Custom;
@@ -1964,6 +2110,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			_loading = true;
 			_selectedIntegration = null;
 			_profileId = profile.Id;
+            _inheritsTimeout = profile.TimeoutSeconds is null;
 			_savedIndex = index;
 			_saved.SelectedIndex = index;
 			_serviceIndex = AIServices.All.ToList().FindIndex((AIServiceDefinition s) => s.Id == AIServices.ServiceFor(profile));
@@ -1982,9 +2129,9 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			_limitEdited = true;
 			_sendLimit.Set(profile.SendCharacters!.Value);
 			RefreshParts(profile.Protocol, profile.PartsAtOnce);
-			_discovery.Text = profile.DiscoveryEndpoint ?? "";
+			_discovery.Text = profile.DiscoveryEndpoint ?? AutomaticDiscovery;
 			_workspace.Text = profile.WorkspaceId ?? "";
-			_timeout.Text = profile.TimeoutSeconds?.ToString(CultureInfo.InvariantCulture) ?? "";
+			_timeout.Text = profile.TimeoutSeconds?.ToString(CultureInfo.InvariantCulture) ?? _timeout.PlaceholderText;
 			_settings.Text = JsonSerializer.Serialize(profile.Protocol, SettingsJson);
 			_storedKey = storedKey;
 			_storedKeyEndpoint = profile.Endpoint;
@@ -2007,17 +2154,21 @@ public sealed class AIConnectionsWindow : Window, IDisposable
                     (role.Item3.RequiresReasoning || role.Item3.RequiredReasoningDefault is not null))
                 .GroupBy(role => role.Item1!, StringComparer.Ordinal).ToDictionary(group => group.Key,
                     group => group.Select(role => role.Item3!.RequiredReasoningDefault).Distinct(StringComparer.Ordinal).ToArray() is [var value] ? value : null, StringComparer.Ordinal);
-            _reasoningChoices = savedRoles.Where(role => role.Item1 is { Length: > 0 } && role.Item3?.Model == role.Item1)
+            _reasoningChoices = savedRoles.Where(role => role.Item1 is { Length: > 0 } && role.Item3?.Model == role.Item1 && role.Item3.ReasoningOptions is not null)
                 .GroupBy(role => role.Item1!, StringComparer.Ordinal).ToDictionary(group => group.Key,
-                    group => (IReadOnlyList<string>)group.SelectMany(role => role.Item3!.ReasoningOptions ??
-                        (role.Item2.Length > 0 ? new[] { role.Item2 } : Array.Empty<string>()))
+                    group => (IReadOnlyList<string>)group.SelectMany(role => role.Item3!.ReasoningOptions ?? [])
                         .Distinct(StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
             foreach (var (model, effort, capabilities) in savedRoles)
                 if (model is not null && capabilities?.Model == model)
                 {
                     _validatedModels[(model, effort)] = capabilities;
-                    if (capabilities.ReasoningToggles is not null) _modelDetails[model] = capabilities;
+                    if (capabilities.ReasoningToggles is not null || capabilities.ReasoningLabels is not null) _modelDetails[model] = capabilities;
                 }
+            _customReasoningMode = _effortValue.Length > 0 && _effortValue == _fastEffortValue &&
+                !savedRoles.Any(role => role.Item1 is { Length: > 0 } id && ReasoningChoicesFor(id).Contains(_effortValue, StringComparer.Ordinal));
+            _reasoningPassed = false;
+            _reasoningResult = null;
+            _customEffort.Text = _customReasoningMode ? _effortValue : "";
             RefreshEffort();
 
 			_connected = true;
@@ -2048,7 +2199,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			var settings = string.IsNullOrWhiteSpace(_settings.Text)
 				? AIConfig.CloneProtocol(AIConfig.Current.Protocol(Protocol))
 				: ParsedSettings(out _);
-			AIConnectionProfile profile = new AIConnectionProfile(_profileId ?? Guid.NewGuid().ToString("N"), _name.Text.Trim(), Protocol, _endpoint.Text, (_model.Text ?? "").Trim(), Service.Id, _custom.IsChecked == true, string.IsNullOrWhiteSpace(_discovery.Text) ? null : _discovery.Text, string.IsNullOrWhiteSpace(_workspace.Text) ? null : _workspace.Text, Inputs().TimeoutSeconds, _sendLimit.Value)
+			AIConnectionProfile profile = new AIConnectionProfile(_profileId ?? Guid.NewGuid().ToString("N"), _name.Text.Trim(), Protocol, _endpoint.Text, (_model.Text ?? "").Trim(), Service.Id, _custom.IsChecked == true, string.IsNullOrWhiteSpace(_discovery.Text) || _discovery.Text == AutomaticDiscovery ? null : _discovery.Text, string.IsNullOrWhiteSpace(_workspace.Text) ? null : _workspace.Text, Inputs().TimeoutSeconds, _sendLimit.Value)
 			{
 				Settings = settings,
 				FastModel = (_fastModel.Text ?? "").Trim(),
@@ -2056,7 +2207,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 				FastCapabilities = CapabilitiesFor(_fastModel.Text, _fastEffortValue),
                 SmartCapabilities = CapabilitiesFor(_model.Text, _effortValue),
                 FastReasoningEffort = _fastEffortValue,
-                ReasoningEffort = ((_effort.IsEnabled && _effortValue.Length > 0) ? _effortValue : null)
+                ReasoningEffort = _effortValue.Length > 0 ? _effortValue : null
 			};
 			string key;
 			if (string.IsNullOrEmpty(_key.Text))
@@ -2155,6 +2306,9 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		return (_confirmDiscard == null) ? (await PromptWindow.AskAsync(this, "Unsaved AI connection", "Keep editing, or discard the unsaved connection changes? Saved connections and credentials are kept.", DiscardChoices, 1, 1, 0) == 0) : (await _confirmDiscard("Discard unsaved connection changes?"));
 	}
 
+    private IReadOnlyList<string> ReasoningChoicesFor(string model) =>
+        _reasoningChoices.GetValueOrDefault(model) ?? [];
+
     private void RefreshEffort()
     {
         _refreshingEffort = true;
@@ -2162,36 +2316,38 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         {
             var models = new[] { _model.Text?.Trim(), _fastModel.Text?.Trim() }
                 .Where(model => !string.IsNullOrEmpty(model)).Distinct(StringComparer.Ordinal).ToArray();
-            var supported = models.Select(model => _reasoningChoices.GetValueOrDefault(model!) ?? []).ToArray();
+            var supported = models.Where(model => _reasoningChoices.ContainsKey(model!)).Select(model => ReasoningChoicesFor(model!)).ToArray();
             var common = supported.Length == 0 ? [] : supported.Skip(1)
                 .Aggregate(supported[0].AsEnumerable(), (choices, next) => choices.Intersect(next, StringComparer.Ordinal)).ToArray();
-            bool SupportsOwnPreference(string? model, string preference) => preference.Length == 0 ||
-                !string.IsNullOrWhiteSpace(model) && (_reasoningChoices.GetValueOrDefault(model.Trim()) ?? []).Contains(preference, StringComparer.Ordinal);
-            bool existingPerModel = _effortValue != _fastEffortValue &&
-                SupportsOwnPreference(_model.Text, _effortValue) && SupportsOwnPreference(_fastModel.Text, _fastEffortValue);
-            if (!_loading && !existingPerModel && ((_effortValue.Length > 0 && !common.Contains(_effortValue, StringComparer.Ordinal)) ||
-                (_fastEffortValue.Length > 0 && !common.Contains(_fastEffortValue, StringComparer.Ordinal))))
+            if (!_loading && !_customReasoningMode && (_effortValue != _fastEffortValue ||
+                (_effortValue.Length > 0 && !common.Contains(_effortValue, StringComparer.Ordinal))))
             {
                 _effortValue = _fastEffortValue = "";
                 _reasoningResetNotice = "Your previous reasoning level is unavailable for the selected models. Reasoning has been reset to Provider default. ";
             }
             var items = new List<ComboBoxItem> { new() { Content = "Provider default", Tag = "" } };
-            if (existingPerModel)
+            items.AddRange(common.Select(level =>
             {
-                string Describe(string preference) => preference.Length == 0 ? "Provider default" : preference;
-                items.Add(new ComboBoxItem { Content = $"Existing per-model values (Fast {Describe(_fastEffortValue)}, Smart {Describe(_effortValue)})" });
-            }
-            items.AddRange(common.Select(level => new ComboBoxItem { Content = level, Tag = level }));
+                var captions = models.Select(model => CapabilitiesFor(model, level)?.ReasoningLabels?.GetValueOrDefault(level))
+                    .Distinct(StringComparer.Ordinal).ToArray();
+                return new ComboBoxItem
+                {
+                    Content = captions is [{ Length: > 0 } caption] ? caption : AIConnectionRules.ReasoningLabel(level), Tag = level
+                };
+            }));
+            var custom = new ComboBoxItem { Content = "Custom", Tag = CustomReasoningChoice };
+            items.Add(custom);
             _effort.ItemsSource = items;
-            var selected = existingPerModel ? 1 : items.FindIndex(item => Equals(item.Tag, _effortValue) && _effortValue == _fastEffortValue);
-            _effort.SelectedIndex = Math.Max(0, selected);
-            _effort.IsEnabled = (common.Length > 0 || existingPerModel) && !_busy && !IsIntegration;
-            _effortNote.Text = _reasoningResetNotice + (existingPerModel
-                ? "Your saved reasoning level for each model is selected. Choose Provider default or a shared level to apply one preference to both models."
+            _effort.SelectedItem = _customReasoningMode ? custom : items.FirstOrDefault(item => Equals(item.Tag, _effortValue)) ?? items[0];
+            _effort.IsEnabled = !_busy && !IsIntegration;
+            _customEffort.IsVisible = _customReasoningMode;
+            _customEffort.IsEnabled = !_busy && !IsIntegration;
+            if (_customReasoningMode && _customEffort.Text != _effortValue) _customEffort.Text = _effortValue;
+            _effortNote.Text = _reasoningResetNotice + (_customReasoningMode
+                ? CustomProblem() ?? _reasoningResult ?? "Choose Validate reasoning to test this value with your selected models. Provider usage may apply."
                 : common.Length > 0
-                ? "Your preferred reasoning level applies to the selected models. Provider default uses each model's default."
-                : models.Length == 0 ? "Choose a model to see its reasoning levels."
-                : "The selected models have no shared configurable reasoning level. Each model uses its provider default.");
+                    ? "Provider default uses each model's default. Choose a reported setting or enter a custom provider value."
+                    : "Provider default uses each model's default. This connection has not reported shared choices. Choose Custom to enter a value from the provider's documentation.");
             ToolTip.SetTip(_effort, _effortNote.Text);
         }
         finally { _refreshingEffort = false; }
@@ -2243,15 +2399,40 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		try
 		{
 			using var settings = AIConfig.ForRequest(aIConnectionInputs.Preset.Limits);
-			AIConnectionCheck aIConnectionCheck = await _client.CheckAsync(aIConnectionInputs, _request.Token);
+			AIConnectionCheck aIConnectionCheck = await _client.CheckWizardModelsAsync(aIConnectionInputs, _request.Token);
 			if (!_disposed && generation == _generation)
 			{
                 _validatedModels.Clear();
-				SetModels(aIConnectionCheck.Models, aIConnectionCheck.TextGeneration, aIConnectionCheck.ReasoningChoices, aIConnectionCheck.Capacities, aIConnectionCheck.RequiredReasoningDefaults);
+				SetModels(aIConnectionCheck.Models, aIConnectionCheck.TextGeneration, aIConnectionCheck.ReasoningChoices, aIConnectionCheck.Capacities, aIConnectionCheck.RequiredReasoningDefaults, aIConnectionCheck.ReasoningLabels, aIConnectionCheck.ReasoningToggles, aIConnectionCheck.RecommendedFastModel, aIConnectionCheck.RecommendedSmartModel, aIConnectionCheck.ModelsWithCapabilityMetadata);
 				_connected = true;
 				_modelsStatus.Text = ((aIConnectionCheck.Models.Count > 0) ? $"{aIConnectionCheck.Models.Count} models found in your account. Choose models for text generation." : "This service did not list any models. Enter the model IDs yourself.");
-				_connectStatus.Text = ((aIConnectionCheck.Models.Count > 0) ? $"Key is valid. {aIConnectionCheck.Models.Count} models loaded automatically. Choose Next." : "Key is valid. This service did not list models, so you will type the model IDs on the next step.");
-				ApplyRecommendation();
+                _connectStatus.Text = aIConnectionCheck.Models.Count > 0
+                    ? $"Connection checked. {aIConnectionCheck.Models.Count} models loaded automatically. Choose Next."
+                    : AIConnectionRules.ModelListEndpoint(aIConnectionInputs) is null
+                        ? "No model list is configured. Choose Next and enter the model ID. Validate connection on the review screen to check access."
+                        : "The service returned an empty model list. Choose Next to enter a model ID and validate access.";
+                if (string.IsNullOrWhiteSpace(_fastModel.Text) && string.IsNullOrWhiteSpace(_model.Text))
+                {
+                    _loading = true;
+                    try { ApplyRecommendation(); }
+                    finally { _loading = false; }
+                    ModelsChanged();
+                }
+                if (OllamaModelDetails.Endpoint(aIConnectionInputs.Preset, aIConnectionInputs.Endpoint) is not null)
+                {
+                    try
+                    {
+                        await ReadSelectedModelDetailsAsync(aIConnectionInputs, generation, _request.Token);
+                        if (_disposed || generation != _generation || _request.IsCancellationRequested) return;
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or JsonException)
+                    {
+                        if (_disposed || generation != _generation) return;
+                        RememberWait(ex);
+                        _modelsStatus.Text = "Model details could not be read. Use Read selected model details to retry. " + UserProblem.Plain(ex);
+                        _connectStatus.Text += " " + _modelsStatus.Text;
+                    }
+                }
 				Status(_connectStatus.Text);
 			}
 		}
@@ -2282,12 +2463,25 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		}
 	}
 
-	private async Task ValidateAsync()
+	private async Task ValidateAsync(bool reasoningOnly = false)
 	{
-		if (_busy || WaitingForProvider || !ShowLocalErrors())
-		{
-			return;
-		}
+        if (_busy || reasoningOnly && (!_customReasoningMode || _page != 2)) return;
+        if (reasoningOnly)
+        {
+            _reasoningPassed = false;
+            var problem = CustomProblem() ?? LocalErrors().Values.FirstOrDefault();
+            if (problem is null && WaitingForProvider && ProviderWaits.TryGetValue(WaitScope(), out var until))
+                problem = $"The provider paused requests. Choose Validate reasoning after {until.ToLocalTime():T}.";
+            if (problem is not null)
+            {
+                _reasoningResult = problem;
+                Status(problem);
+                UpdateControls();
+                _customEffort.Focus();
+                return;
+            }
+        }
+        if (WaitingForProvider || !ShowLocalErrors()) return;
 		AIConnectionInputs input = Inputs();
 		using var settings = AIConfig.ForRequest(input.Preset.Limits);
 		int generation = _generation;
@@ -2312,17 +2506,20 @@ public sealed class AIConnectionsWindow : Window, IDisposable
             foreach (var group in selections.Where(role => !string.IsNullOrEmpty(role.Model)).GroupBy(role => (role.Model, role.Effort)))
 			{
 				var model = group.Key.Model!;
+                var capability = CapabilitiesFor(model, group.Key.Effort);
                 var tiers = string.Join(" and ", group.Select(role => role.Tier));
                 try
 				{
 					AIConnectionCheck aIConnectionCheck = await _client.ValidateAsync(input with
 					{
 						Model = model,
-                        ReasoningEffort = CapabilitiesFor(model, group.Key.Effort)?.ResolveReasoning(group.Key.Effort),
-                        ReasoningToggle = CapabilitiesFor(model, group.Key.Effort)?.ReasoningToggles?.For(group.Key.Effort),
-                        Capacity = CapabilitiesFor(model, group.Key.Effort)?.Capacity,
+                        ReasoningEffort = capability?.ResolveReasoning(group.Key.Effort),
+                        ReasoningToggle = capability?.ReasoningToggles?.For(group.Key.Effort),
+                        ReasoningTogglePath = capability?.ReasoningToggles?.RequestPath,
+                        ReasoningToggleValue = capability?.ReasoningToggles?.StringFor(group.Key.Effort),
+                        Capacity = capability?.Capacity,
                         ConnectionId = _profileId,
-                        CheckStructuredReply = FeatureRoutes().Any(item => item.feature.Json &&
+                        CheckStructuredReply = !reasoningOnly && FeatureRoutes().Any(item => item.feature.Json &&
                             item.route.Model == model && group.Any(role => role.Tier == item.route.Tier)),
 						FastModel = ""
 					}, _request.Token);
@@ -2339,6 +2536,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
                     if (!_disposed && generation == _generation && ex is AIServiceException { ModelInvalid: true, AuthenticationInvalid: false, RetryAt: null })
                         _validatedModels[(model, group.Key.Effort)] = new(model, false, null);
 					string reason = UserProblem.Plain(ex);
+                    if (reasoningOnly && ex is AIServiceException { StatusCode: 400 or 422, SizeRejected: false, AuthenticationInvalid: false, ModelInvalid: false })
+                        reason += " Try Provider default on Choose models. If that works, check the exact custom value in the model documentation before retrying.";
 					failures.Add(AIConnectionRules.TierFailure(tiers, model, reason));
 					lines.Add(failures[failures.Count - 1]);
 					if ((ex is AIServiceException ex2 && (ex2.ModelInvalid || ex2.AuthenticationInvalid)) ? true : false)
@@ -2356,7 +2555,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			{
 				_check = null;
 				_checks.Text = "Local settings: valid\nCheck failed. Model and generation are not verified.\n" + string.Join("\n", lines);
-				Status(string.Join(" ", failures));
+				if (reasoningOnly) _reasoningResult = string.Join(" ", failures);
+                Status(string.Join(" ", failures));
 				if (lastFailure is AIServiceException ex3)
 				{
 					_technical.Text = ex3.Details;
@@ -2364,13 +2564,19 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 					RememberWait(ex3);
 				}
 			}
-			else
-			{
-				_check = result;
+			else if (reasoningOnly)
+            {
+                _reasoningPassed = true;
+                _reasoningResult = "Reasoning validated for the selected models.";
+                Status(_reasoningResult);
+            }
+            else
+            {
+                _check = result;
                 ModelsChanged();
                 _summary.Text = Summary();
 				_checks.Text = ((lines.Count > 1) ? ("Local settings: valid\n" + string.Join("\n", lines) + "\n" + result.Describe()) : result.Describe());
-				if (result.Models.Count > 0) SetModels(result.Models, result.TextGeneration, result.ReasoningChoices, result.Capacities, result.RequiredReasoningDefaults);
+				if (result.Models.Count > 0) SetModels(result.Models, result.TextGeneration, result.ReasoningChoices, result.Capacities, result.RequiredReasoningDefaults, result.ReasoningLabels, result.ReasoningToggles, result.RecommendedFastModel, result.RecommendedSmartModel, result.ModelsWithCapabilityMetadata);
 				Status(_blocked ?? ("Validation succeeded. " + ((lines.Count > 1) ? "Both models returned" : "The model returned") + " a text response. Choose Save connection to finish."));
 			}
 		}
@@ -2378,7 +2584,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		{
 			if (generation == _generation && !_disposed)
 			{
-				_checks.Text = "Validation canceled. Model and generation are not verified.";
+				if (reasoningOnly) _reasoningResult = "Check canceled. Choose Validate reasoning to try again.";
+                _checks.Text = "Validation canceled. Model and generation are not verified.";
 				Status("Validation canceled. The service may already have received the test request.");
 			}
 		}
@@ -2386,7 +2593,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		{
 			if (generation == _generation && !_disposed)
 			{
-				ReportFailure(ex5);
+				if (reasoningOnly) _reasoningResult = UserProblem.Plain(ex5);
+                ReportFailure(ex5);
 			}
 		}
 		finally
@@ -2505,9 +2713,14 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		}
 	}
 
-	private void Status(string text)
+	private void RefreshErrorHelp() => _reasoningHelp.IsVisible =
+        MessageTones.Classify(_status.Text ?? "") is MessageTone.Error or MessageTone.Warning ||
+        _page == 2 && _customReasoningMode && (CustomProblem() is not null || !_reasoningPassed && _reasoningResult is not null);
+
+    private void Status(string text)
 	{
 		_status.Text = text;
+        RefreshErrorHelp();
 		ToolTip.SetTip(_status, text);
 	}
 
@@ -2532,14 +2745,6 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		return GuideParts.Vertical(textBlock, control);
 	}
 
-    private static AutoCompleteBox ModelPicker(string placeholder) => new()
-    {
-        PlaceholderText = placeholder,
-        MinimumPrefixLength = 0,
-        FilterMode = AutoCompleteFilterMode.Contains,
-        IsTextCompletionEnabled = false,
-        HorizontalAlignment = HorizontalAlignment.Stretch
-    };
 
 	private static TextBox Field(string name, int maximum)
 	{

@@ -1,6 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Threading;
 using Tern.Desktop.Services;
 using AIConfig = Tern.App.AI.AIConfig;
 
@@ -10,6 +11,8 @@ namespace Tern.Desktop.Views;
 internal sealed class IntegrationProfileEditor
 {
     private readonly IntegrationProfileStore _store;
+    private readonly AIProfileStore _apiStore;
+    private string? _suggestedName;
     private readonly string _kind;
     private readonly TextBox _destination, _model, _secret;
     private readonly TextBox _name = new() { MaxLength = AIConfig.Limit("integration.nameLength"), PlaceholderText = "Connection name" };
@@ -19,13 +22,35 @@ internal sealed class IntegrationProfileEditor
     private readonly TextBox _limits = new() { AcceptsReturn = true, MinHeight = 64 };
     internal event Action? LimitsChanged;
     internal event Action? LimitsApplied;
+    internal event Action<IntegrationProfile?>? ProfileLoaded;
+    internal Func<IntegrationProfile, IntegrationProfile>? ConfigureProfile { get; set; }
     internal IDisposable RequestSettings() => AIConfig.ForRequest(IntegrationProfile.ReadLimits(_limits.Text));
     internal string? LimitsJson => string.IsNullOrWhiteSpace(_limits.Text) ? null : _limits.Text.Trim();
+    internal void SetOperationalLimit(string key, int value)
+    {
+        var limits = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, int>>(LimitsJson ?? "{}") ?? [];
+        limits[key] = value;
+        _limits.Text = System.Text.Json.JsonSerializer.Serialize(limits);
+    }
+    private IntegrationProfile? _loadedProfile;
     private string? _id;
     internal string? SelectedId => _id;
     private string? _secretDestination;
     private bool _loading;
     public Control Content { get; }
+    internal void SuggestName(string basis)
+    {
+        if (_id is not null || !string.IsNullOrWhiteSpace(_name.Text) && _name.Text != _suggestedName) return;
+        if (string.IsNullOrWhiteSpace(basis) || basis.Any(char.IsControl)) return;
+        try
+        {
+            var names = _store.Load().Select(profile => profile.Name).Concat(_apiStore.Load().Select(profile => profile.Name));
+            _suggestedName = AIConnectionRules.AvailableName(basis, names, _name.MaxLength);
+            _name.Text = _suggestedName;
+        }
+        catch (Exception ex) when (Expected(ex)) { _status.Text = Tern.App.Shell.UserProblem.Plain(ex); }
+    }
+
     public bool Select(string id)
     {
         var profile = _saved.Items.OfType<IntegrationProfile>().FirstOrDefault(p => p.Id == id);
@@ -38,7 +63,8 @@ internal sealed class IntegrationProfileEditor
         try
         {
             var profile = new IntegrationProfile(_id ?? Guid.NewGuid().ToString("N"), _kind, (_name.Text ?? "").Trim(), _destination.Text ?? "", _model.Text ?? "", _sendLimit?.Value) { LimitsJson = LimitsJson };
-            _store.Save(profile, _secret.Text ?? ""); _id = profile.Id;
+            profile = ConfigureProfile?.Invoke(profile) ?? profile;
+            _store.Save(profile, _secret.Text ?? "", _loadedProfile); _id = profile.Id;
             Reload(); _saved.SelectedItem = _saved.Items.OfType<IntegrationProfile>().First(p => p.Id == _id);
             _status.Text = "Connection saved on this device. Tokens are protected in Windows Credential Manager.";
             return true;
@@ -49,14 +75,26 @@ internal sealed class IntegrationProfileEditor
         string? directory = null, IAICredentialStore? vault = null, SendLimitField? sendLimit = null)
     {
         _kind = kind; _destination = destination; _model = model; _secret = secret; _status = status; _sendLimit = sendLimit;
-        _store = new IntegrationProfileStore(directory ?? Tern.App.Shell.AppPaths.Default().SettingsDirectory, vault ?? new WindowsAICredentialStore());
+        var settingsDirectory = directory ?? Tern.App.Shell.AppPaths.Default().SettingsDirectory;
+        _store = new IntegrationProfileStore(settingsDirectory, vault ?? new WindowsAICredentialStore());
+        _apiStore = new AIProfileStore(settingsDirectory);
+        var initialDestination = destination.Text;
+        var initialModel = model.Text;
+        var defaultName = AIConfig.Message(ConnectionKinds.IsMcp(kind) ? "ui.providerMcp" : "ui.providerCopilot");
         AutomationProperties.SetName(_saved, "Saved " + kind + " connections");
         AutomationProperties.SetName(_name, "Integration connection name");
         _name.PlaceholderText = AIConfig.Message("ui.namePlaceholderPrefix") + AIConfig.Message(ConnectionKinds.IsMcp(kind) ? "ui.mcpNameExample" : "ui.copilotNameExample");
         var create = new Button { Content = "New connection" };
         var remove = new Button { Content = "Delete saved connection", IsEnabled = false };
         AutomationProperties.SetName(create, "Create integration connection"); AutomationProperties.SetName(remove, "Delete integration connection");
-        create.Click += (_, _) => { _id = null; _limits.Text = ""; remove.IsEnabled = false; _saved.SelectedIndex = -1; _name.Text = ""; _secret.Text = ""; _secretDestination = null; _sendLimit?.Set(AIConnectionRules.DefaultSendCharacters); _status.Text = "New connection. Enter its settings, validate, then save."; };
+        create.Click += (_, _) =>
+        {
+            _id = null; _loadedProfile = null; _limits.Text = ""; remove.IsEnabled = false; _saved.SelectedIndex = -1;
+            _secretDestination = null; _secret.Text = ""; _destination.Text = initialDestination; _model.Text = initialModel;
+            _name.Text = ""; SuggestName(defaultName); _sendLimit?.Set(AIConnectionRules.DefaultSendCharacters);
+            ProfileLoaded?.Invoke(null);
+            _status.Text = "New connection. Enter its settings, validate, then save.";
+        };
         remove.Click += async (_, _) =>
         {
             if (_id is null) return;
@@ -72,12 +110,13 @@ internal sealed class IntegrationProfileEditor
             try
             {
                 var token = _store.ReadSecret(profile);
-                _id = profile.Id; _limits.Text = profile.LimitsJson ?? ""; remove.IsEnabled = true; _name.Text = profile.Name; _destination.Text = profile.Destination; _model.Text = profile.Model;
+                _loadedProfile = profile; _id = profile.Id; _limits.Text = profile.LimitsJson ?? ""; remove.IsEnabled = true; _name.Text = profile.Name; _destination.Text = profile.Destination; _model.Text = profile.Model;
                 if (profile.SendCharacters is { } limit) _sendLimit?.Set(limit);
                 _secret.Text = token; _secretDestination = profile.Destination; _status.Text = "Saved settings loaded. Validate before saving changes.";
             }
             catch (Exception ex) when (Expected(ex)) { _secret.Text = ""; _status.Text = "Could not load saved token. " + Tern.App.Shell.UserProblem.Plain(ex); }
             finally { _loading = false; }
+            ProfileLoaded?.Invoke(profile);
         };
         destination.TextChanged += (_, _) =>
         {
@@ -106,7 +145,40 @@ internal sealed class IntegrationProfileEditor
         Content = GuideParts.Vertical(GuideParts.Caption("Saved connections — select one to modify or validate"), _saved,
             GuideParts.ButtonRow(create, remove),
             GuideParts.Caption("Connection name"), _name, limitsPanel);
+        void Changed(object? sender, AIConnectionsChangedEventArgs args)
+        {
+            if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(_store.FilePath)), Path.GetFullPath(args.Directory), StringComparison.OrdinalIgnoreCase)) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (TopLevel.GetTopLevel(Content) is null) return;
+                try
+                {
+                    var available = _store.Load().Where(p => p.Kind == _kind).ToArray();
+                    var selected = available.FirstOrDefault(p => p.Id == _id);
+                    _loading = true;
+                    _saved.ItemsSource = available;
+                    _saved.SelectedItem = selected;
+                    if (_loadedProfile is null) return;
+                    if (selected is null)
+                    {
+                        create.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                        _destination.Text = _model.Text = "";
+                        _status.Text = AIConfig.Message("err.savedConnectionChanged");
+                    }
+                    else if (_loadedProfile with { Name = selected.Name } == selected)
+                    {
+                        if (_name.Text == _loadedProfile.Name) _name.Text = selected.Name;
+                        _loadedProfile = selected;
+                    }
+                }
+                catch (Exception ex) when (Expected(ex)) { _status.Text = Tern.App.Shell.UserProblem.Plain(ex); }
+                finally { _loading = false; }
+            });
+        }
+        Content.AttachedToVisualTree += (_, _) => IntegrationProfileStore.ConnectionsChanged += Changed;
+        Content.DetachedFromVisualTree += (_, _) => IntegrationProfileStore.ConnectionsChanged -= Changed;
         Reload();
+        SuggestName(defaultName);
     }
     private void Reload()
     {

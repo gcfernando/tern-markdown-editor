@@ -654,7 +654,7 @@ public static partial class FeatureCatalog
         CommandIds.ConnectWithMcp => new(
             ["Open a writable note, then save an MCP server and an AI connection under Edit → Settings → AI connections.",
              open,
-             "Step 1: choose the MCP server and type your question. Choose a method, or keep Let Tern choose the best method. Tern matches the question to the advertised methods and checks their required inputs. Your AI chooses the next method and adapts after each reply. Then choose Next.",
+             "Step 1: choose the MCP server and type your question. Choose a method, or keep Let Tern choose the best method. Tern compares your question with method names, descriptions and parameter names, then checks the required inputs. Your AI chooses the next method and adapts after each reply. Then choose Next.",
              "Step 2: choose where the answer goes and which AI connection writes it, then choose Next.",
              "Step 3: read what will be sent and tick the box to agree, then choose Next.",
              "Step 4: wait for the answer, read it and its source, then choose Close to add it to the note.",
@@ -674,11 +674,12 @@ public static partial class FeatureCatalog
         CommandIds.AIConnections => new(
             ["Have the service details and any required credential ready. Opening this screen sends nothing.",
              open,
-             "Choose a service in the AI service menu.",
-             "Choose Next and enter the requested connection details.",
-             "For an API connection, enter the key, choose Validate key, then Next.",
+             "Choose a service from the alphabetical list. Type part of its name to filter the list.",
+             "Choose Next. Tern suggests an available connection name and fills the selected service’s configured settings. Enter the credential if required. For MCP, enter your server address. Validation can fill the name from the server if you keep the suggested name.",
+             "Advanced shows the service’s configured model discovery URL and request timeout. The standard timeout is 300 seconds (five minutes). For a custom endpoint, enter its documented same-origin model-list URL if available.",
+             "Expand How Tern asks for each feature to see which role each feature uses. Choose Validate key or Check connection, then Next. Review the Fast and Smart models. Tern can reuse a previously verified role for the same destination when the current account lists that model. Otherwise the proposal uses reported text support and input limits, or catalog order. Reasoning starts at Provider default. The single dropdown uses the shared choices and labels reported by the selected models. With standard OpenAI endpoints, discovery also checks the public model guide for recommendations and reasoning levels that match your account models. For Grok, the options come from the model capabilities returned by xAI. Search either model field by name or enter its exact ID. Use recommended pair restores the proposed models. When the service omits reasoning choices, choose Custom, enter the exact value and choose Validate reasoning on Choose models. Validate reasoning stays available while Custom is selected. If Tern suggests a spelling, enter it exactly and validate again. On Choose models, select Help with this error directly below the validation message on the left to open a troubleshooting question in Ask & learn. Next becomes available after the check passes. Provider default and listed levels can continue immediately. For native Ollama, Check connection reads details for the selected or proposed pair. Read selected model details refreshes the current selections.",
              "Review the destination and choose Validate connection to send the fixed test message.",
-             "Choose Save connection, or Save changes for an existing connection."],
+             "Choose Save connection, or Save changes for an existing connection. In Settings, double-click a connection name or press F2 to rename it. Use Delete at the right of its card, check the name and choose Yes, delete to remove it and its stored credential. Cancel keeps the connection. Connection pickers throughout Tern update after renaming or deletion."],
             "The saved connection appears in Tern's AI menu. Saving alone does not prove that the service works.",
             "Check the endpoint, model, credentials and error message if validation fails. Copilot and MCP have their own connection guides."),
         CommandIds.Settings => new(

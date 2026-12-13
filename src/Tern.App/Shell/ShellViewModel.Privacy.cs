@@ -80,6 +80,8 @@ public sealed partial class ShellViewModel
         if (!await CloseWorkspaceAsync(workspace).ConfigureAwait(true)) return false;
         try
         {
+            // Closing detaches the tree before background index work releases its database handles.
+            await workspace.TeardownCompleted.ConfigureAwait(true);
             WorkspaceDefinition.SetPrivate(rootPath, isPrivate, workspace.Name);
             if (isPrivate) RememberPrivateRoot(rootPath);
             else _privateRoots = _privateRoots.Where(root => !WorkspacePaths.Comparer.Equals(root, rootPath)).ToArray();

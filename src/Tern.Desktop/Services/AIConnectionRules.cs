@@ -66,6 +66,8 @@ public sealed record AIConnectionInputs(string ServiceId, string Protocol, strin
 {
     public string? ReasoningEffort { get; init; }
     public bool? ReasoningToggle { get; init; }
+    public IReadOnlyList<string>? ReasoningTogglePath { get; init; }
+    public string? ReasoningToggleValue { get; init; }
     public bool CheckStructuredReply { get; init; }
     public AIModelCapacity? Capacity { get; init; }
     public string? ConnectionId { get; init; }
@@ -82,23 +84,43 @@ public sealed record AIConnectionInputs(string ServiceId, string Protocol, strin
 
 public static class AIConnectionRules
 {
+    internal static string AvailableName(string suggestion, IEnumerable<string> existingNames, int maxLength)
+    {
+        var names = existingNames.Select(name => name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var stem = suggestion.Trim();
+        if (stem.Length > maxLength) stem = stem[..maxLength];
+        if (!names.Contains(stem)) return stem;
+        for (int number = 2; number <= names.Count + 2; number++)
+        {
+            var digits = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var room = maxLength - digits.Length - 1;
+            var candidate = room > 0 ? stem[..Math.Min(stem.Length, room)].TrimEnd() + " " + digits : digits;
+            if (candidate.Length <= maxLength && !names.Contains(candidate)) return candidate;
+        }
+        return "";
+    }
+
+    public static string ReasoningLabel(string value)
+    {
+        if (value.Length == 0) return value;
+        var words = value.Replace('_', ' ').Replace('-', ' ');
+        return char.ToUpperInvariant(words[0]) + words[1..];
+    }
+
     public static int DefaultSendCharacters => AIConfig.Limit("sendCharacters.default");
     public static int MinimumSendCharacters => AIConfig.Limit("sendCharacters.min");
     public static int MaximumSendCharacters => AIConfig.Limit("sendCharacters.max");
 
-    /// <summary>Use available provider defaults first. For other catalogues prefer confirmed text models,
+    /// <summary>Prefer confirmed text models,
     /// then the largest advertised input ceiling for the Smart role. Catalogue order breaks ties.</summary>
     public static (string Fast, string Smart) RecommendModels(IReadOnlyList<string> models,
-        IReadOnlyDictionary<string, bool?> textGeneration, IReadOnlyDictionary<string, AIModelCapacity>? capacities = null, string? serviceId = null)
+        IReadOnlyDictionary<string, bool?> textGeneration, IReadOnlyDictionary<string, AIModelCapacity>? capacities = null)
     {
         var eligible = models.Where(id => textGeneration.GetValueOrDefault(id) != false).ToArray();
         if (eligible.Length == 0) return ("", "");
         var confirmed = eligible.Where(id => textGeneration.GetValueOrDefault(id) == true).ToArray();
         if (confirmed.Length > 0) eligible = confirmed;
-        var defaults = AIConfig.Current.Providers.FirstOrDefault(p => p.Id == serviceId)?.ModelDefaults;
-        string? Preferred(AIModelTier tier) => defaults?.FirstOrDefault(m => m.Tier == tier && eligible.Contains(m.Id, StringComparer.Ordinal))?.Id;
-        return (Preferred(AIModelTier.Fast) ?? eligible[0], Preferred(AIModelTier.Smart) ??
-            eligible.MaxBy(id => capacities?.GetValueOrDefault(id)?.InputCeiling(0) ?? 0)!);
+        return (eligible[0], eligible.MaxBy(id => capacities?.GetValueOrDefault(id)?.InputCeiling(0) ?? 0)!);
     }
     /// <summary>A tier's own model, or the other tier's model when its own field is blank.</summary>
     public static string EffectiveModel(string? own, string? other) =>
@@ -234,9 +256,14 @@ public sealed record AIConnectionCheck(DateTimeOffset CheckedAt, string Connecti
     public IReadOnlyDictionary<string, int> ContextTokens { get; init; } = new Dictionary<string, int>();
     public IReadOnlyDictionary<string, bool?> TextGeneration { get; init; } = new Dictionary<string, bool?>();
     public IReadOnlyDictionary<string, IReadOnlyList<string>> ReasoningChoices { get; init; } = new Dictionary<string, IReadOnlyList<string>>();
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> ReasoningLabels { get; init; } = new Dictionary<string, IReadOnlyDictionary<string, string>>();
+    public IReadOnlyDictionary<string, AIReasoningToggles> ReasoningToggles { get; init; } = new Dictionary<string, AIReasoningToggles>();
     public IReadOnlyDictionary<string, string?> RequiredReasoningDefaults { get; init; } = new Dictionary<string, string?>();
     public IReadOnlyDictionary<string, AIModelCapacity> Capacities { get; init; } = new Dictionary<string, AIModelCapacity>();
     public AIModelCapabilities? ValidatedModel { get; init; }
+    internal IReadOnlySet<string> ModelsWithCapabilityMetadata { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    public string? RecommendedFastModel { get; init; }
+    public string? RecommendedSmartModel { get; init; }
 
     public string Describe() => AIConfig.Message("check.describe", ("connectivity", Connectivity), ("authentication", Authentication), ("model", Model), ("generation", Generation), ("checked", CheckedAt.ToString(AIConfig.Message("ui.dateTimeFormat"), System.Globalization.CultureInfo.CurrentCulture)));
 }

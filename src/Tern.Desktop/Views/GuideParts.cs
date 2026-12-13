@@ -4,12 +4,21 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Layout;
 using Tern.Desktop.Themes;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
 /// <summary>Shared dialog hierarchy and cards; colors follow the active Windows-aware theme.</summary>
 internal static class GuideParts
 {
+    internal static void RefreshConnectionPicker(ComboBox picker, WorkspaceConnection[] available)
+    {
+        if (picker.ItemsSource is WorkspaceConnection[] current && current.SequenceEqual(available)) return;
+        var id = (picker.SelectedItem as WorkspaceConnection)?.Id;
+        picker.ItemsSource = available;
+        picker.SelectedItem = available.FirstOrDefault(c => c.Id == id);
+    }
+
     public static IObservable<object?> Font(string name) =>
         AppResourceFeed.Observe("Tern.FontSize." + name);
 

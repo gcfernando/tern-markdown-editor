@@ -7,6 +7,21 @@ namespace Tern.Desktop.Tests;
 public sealed class AIProfileAtomicityTests
 {
     [Fact]
+    public void An_older_editor_cannot_restore_a_deleted_connection_or_overwrite_a_rename()
+    {
+        var first = Profile("First");
+        var second = Profile("Second");
+        var metadata = new FakeProfiles([first, second]);
+        var manager = new AIConnectionManager(metadata, new FakeVault());
+        var before = metadata.Load();
+        manager.Remove(first.Id, before);
+        manager.Save(second with { Name = "Renamed" }, "", before);
+        Assert.Equal("Renamed", Assert.Single(metadata.Load()).Name);
+        Assert.Throws<InvalidOperationException>(() => manager.Save(first, "", before));
+        Assert.Throws<InvalidOperationException>(() => manager.Save(second, "", before));
+    }
+
+    [Fact]
     public void Metadata_failure_does_not_replace_the_existing_credential()
     {
         var original = Profile("Original");

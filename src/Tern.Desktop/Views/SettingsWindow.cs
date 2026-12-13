@@ -62,7 +62,7 @@ public sealed class SettingsWindow : Window
         Func<Window, Task>? configureAI = null, Func<IReadOnlyList<AIConnectionProfile>>? aiProfiles = null, string? initialCategory = null,
         Func<string, CancellationToken, Task<string>>? answerAI = null, Func<IReadOnlyList<WorkspaceConnection>>? workspaceConnections = null,
         Action? commit = null, Func<Task>? commitAsync = null, Func<Action, Action, Task>? commitTransactionAsync = null,
-        Func<string, string, string?>? renameConnection = null, Func<Window, Task>? manageTemplates = null)
+        Func<string, string, string?>? renameConnection = null, Func<Window, Task>? manageTemplates = null, Func<string, string?>? deleteConnection = null)
     {
         var liveSettings = settings;
         settings = WorkingSettings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
@@ -163,10 +163,32 @@ public sealed class SettingsWindow : Window
             foreach (var profile in profiles)
             {
                 var id = profile.Id;
-                var rename = new InlineRename(profile.Name, "Connection name " + profile.Name, name => renameConnection?.Invoke(id, name) ?? "Renaming is not available here.", emphasized: true);
-                var card = GuideParts.Card(GuideParts.Vertical(rename, GuideParts.Caption(profile.ProviderLabel + " · " + profile.Summary)));
+                var rename = new InlineRename(profile.Name, "Connection name " + profile.Name, name => renameConnection is null ? "Renaming is not available here." : renameConnection(id, name), emphasized: true);
+                var header = new DockPanel();
+                if (deleteConnection is not null)
+                {
+                    var delete = new Button { Content = "Delete" };
+                    AutomationProperties.SetName(delete, "Delete connection " + profile.Name);
+                    DockPanel.SetDock(delete, Dock.Right);
+                    header.Children.Add(delete);
+                    delete.Click += async (_, _) =>
+                    {
+                        if (await PromptWindow.AskAsync(this, "Delete connection?", $"Delete {profile.Name} and its stored credential?",
+                            ["Yes, delete", "Cancel"], 1, 1, 0) != 0) return;
+                        var error = deleteConnection(id);
+                        RefreshAI();
+                        if (error is not null) await PromptWindow.AskAsync(this, "Delete connection", error, ["Close"]);
+                    };
+                }
+                header.Children.Add(rename);
+                var card = GuideParts.Card(GuideParts.Vertical(header, GuideParts.Caption(profile.ProviderLabel + " · " + profile.Summary)));
                 card.Focusable = true;
-                card.AddHandler(PointerPressedEvent, (_, _) => { SelectAi(id); if (!rename.IsEditing) card.Focus(); }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
+                card.AddHandler(PointerPressedEvent, (_, e) =>
+                {
+                    SelectAi(id);
+                    // Keep the focus established by a child button so its press can complete.
+                    if (!e.Handled && !rename.IsEditing) card.Focus();
+                }, Avalonia.Interactivity.RoutingStrategies.Bubble, handledEventsToo: true);
                 aiRows[id] = (card, rename);
                 aiList.Children.Add(card);
             }

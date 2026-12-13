@@ -433,7 +433,7 @@ public sealed class ConnectionSendLimitTests
     [InlineData(0, "other-model")]
     [InlineData(1, "some-model")]
     [InlineData(2, "local-model")]
-    public void Undiscovered_models_offer_only_the_provider_default(int service, string model)
+    public void Undiscovered_models_start_at_provider_default_and_allow_a_custom_override(int service, string model)
     {
         using var folder = new TempFolder();
         using var window = Open(folder);
@@ -441,9 +441,10 @@ public sealed class ConnectionSendLimitTests
         ToModels(window);
         Named<TextBox>(window, "Smart model").Text = model; Pump(window);
         var effort = Named<ComboBox>(window, "Reasoning effort");
-        Assert.False(effort.IsEnabled);
+        Assert.True(effort.IsEnabled);
         Assert.False(string.IsNullOrWhiteSpace(ToolTip.GetTip(effort)?.ToString()));
-        Assert.Single(effort.Items);
+        Assert.Equal("Provider default", Assert.IsType<ComboBoxItem>(effort.SelectedItem).Content);
+        Assert.Contains(effort.Items.Cast<ComboBoxItem>(), item => Equals(item.Content, "Custom"));
         window.Close();
     }
 
@@ -682,7 +683,7 @@ public sealed class ConnectionSendLimitTests
     }
 
     [AvaloniaFact]
-    public async Task Native_model_details_preserve_boolean_and_named_reasoning_through_validation_and_reload()
+    public async Task Native_discovery_loads_recommended_model_reasoning_once_and_manual_refresh_preserves_it_through_save()
     {
         using var folder = new TempFolder();
         string fast = Guid.NewGuid().ToString("N"), smart = Guid.NewGuid().ToString("N");
@@ -719,12 +720,22 @@ public sealed class ConnectionSendLimitTests
         Click(Named<Button>(window, "Validate key"));
         await Until(window, () => Named<Button>(window, "Next step").IsEnabled);
         Next(window);
+        Assert.Equal(new[] { fast }, inspected);
+        var initialReasoning = Named<ComboBox>(window, "Reasoning effort");
+        Assert.True(initialReasoning.IsEnabled);
+        Assert.Equal("", Assert.IsType<ComboBoxItem>(initialReasoning.SelectedItem).Tag);
+        Assert.Contains(initialReasoning.Items.OfType<ComboBoxItem>(), item => Equals(item.Tag, "On (boolean)"));
+        Click(Named<Button>(window, "Previous step")); Pump(window);
+        Named<TextBox>(window, "Connection name").Text = "Local renamed";
+        Next(window);
+        Assert.Equal(new[] { fast }, inspected);
         Named<TextBox>(window, "Fast model").Text = fast;
         Named<TextBox>(window, "Smart model").Text = smart; Pump(window);
-        Assert.Empty(inspected);
+        Assert.Equal(new[] { fast }, inspected);
         var inspect = Named<Button>(window, "Read selected model details");
         Assert.True(inspect.IsEnabled); Click(inspect);
-        await Until(window, () => inspect.IsEnabled && inspected.Count == 2);
+        await Until(window, () => inspect.IsEnabled && inspected.Count == 3);
+        Assert.Equal(new[] { fast, fast, smart }, inspected);
         Assert.Empty(generated);
         var reasoning = Named<ComboBox>(window, "Reasoning effort");
         Assert.True(reasoning.IsEnabled);
@@ -781,7 +792,7 @@ public sealed class ConnectionSendLimitTests
         reasoning.SelectedItem = reasoning.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, "high"));
         fast.Text = plainModel;
         Pump(window);
-        Assert.False(reasoning.IsEnabled);
+        Assert.True(reasoning.IsEnabled);
         Assert.Equal("", Assert.IsType<ComboBoxItem>(reasoning.SelectedItem).Tag);
         Assert.Contains("reset to Provider default", ToolTip.GetTip(reasoning)?.ToString(), StringComparison.Ordinal);
         Next(window); Next(window);
@@ -796,10 +807,8 @@ public sealed class ConnectionSendLimitTests
         window.Close();
     }
 
-    [AvaloniaTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Existing_distinct_model_reasoning_preferences_survive_loading_validation_and_saving(bool chooseDefault)
+    [AvaloniaFact]
+    public async Task Existing_distinct_model_reasoning_preferences_reset_to_default_when_edited_and_saved()
     {
         using var folder = new TempFolder();
         string fast = Guid.NewGuid().ToString("N"), smart = Guid.NewGuid().ToString("N");
@@ -825,18 +834,17 @@ public sealed class ConnectionSendLimitTests
         Next(window); Next(window);
         var reasoning = Named<ComboBox>(window, "Reasoning effort");
         Assert.True(reasoning.IsEnabled);
-        Assert.StartsWith("Existing per-model values", Assert.IsType<ComboBoxItem>(reasoning.SelectedItem).Content!.ToString(), StringComparison.Ordinal);
-        if (chooseDefault)
-            reasoning.SelectedItem = reasoning.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, ""));
+        Assert.Equal("Provider default", Assert.IsType<ComboBoxItem>(reasoning.SelectedItem).Content);
+        Assert.Contains("reset to Provider default", ToolTip.GetTip(reasoning)?.ToString(), StringComparison.Ordinal);
         Next(window); Next(window);
         Click(Named<Button>(window, "Validate AI connection"));
         await Until(window, () => Named<Button>(window, "Save connection").IsEnabled);
-        Assert.Equal(new[] { (fast, chooseDefault ? null : "low"), (smart, chooseDefault ? null : "high") }, sent);
+        Assert.Equal(new[] { (fast, (string?)null), (smart, (string?)null) }, sent);
         Click(Named<Button>(window, "Save connection"));
         Pump(window);
         var saved = Assert.Single(new AIProfileStore(folder.Path).Load());
-        Assert.Equal(chooseDefault ? "" : "low", saved.FastReasoningEffort ?? "");
-        Assert.Equal(chooseDefault ? "" : "high", saved.ReasoningEffort ?? "");
+        Assert.Equal("", saved.FastReasoningEffort ?? "");
+        Assert.Equal("", saved.ReasoningEffort ?? "");
         window.Close();
     }
 
@@ -854,7 +862,7 @@ public sealed class ConnectionSendLimitTests
         object Entry(string model, string effort) => new
         {
             id = model,
-            request_schema = new { required = new[] { "reasoning_effort" }, properties = new { reasoning_effort = new { @default = hasDefault ? (manual ? alternative : effort) : null, @enum = new[] { effort, alternative } } } }
+            request_schema = new { required = new[] { "reasoning_effort" }, properties = new { reasoning_effort = new { @default = hasDefault ? (manual ? alternative : effort) : null, @enum = new[] { effort, alternative }, enumNames = new[] { "Individual setting", "Shared setting" } } } }
         };
         using var client = new AIConnectionClient(new SyntheticTransport(async (request, token) =>
         {
@@ -876,6 +884,7 @@ public sealed class ConnectionSendLimitTests
         Named<TextBox>(window, "Smart model").Text = smart; Pump(window);
         var reasoning = Named<ComboBox>(window, "Reasoning effort");
         Assert.True(reasoning.IsEnabled);
+        Assert.Equal("Shared setting", reasoning.Items.OfType<ComboBoxItem>().Single(item => Equals(item.Tag, alternative)).Content);
         Assert.DoesNotContain(window.GetLogicalDescendants().OfType<ComboBox>(), control => AutomationProperties.GetName(control) == "Fast model reasoning effort");
         if (!hasDefault)
         {
@@ -915,7 +924,7 @@ public sealed class ConnectionSendLimitTests
         Pump(reopened);
         Next(reopened);
         Next(reopened);
-        Assert.Contains(Named<ComboBox>(reopened, "Reasoning effort").Items.OfType<ComboBoxItem>(), item => Equals(item.Tag, alternative));
+        Assert.Contains(Named<ComboBox>(reopened, "Reasoning effort").Items.OfType<ComboBoxItem>(), item => Equals(item.Tag, alternative) && Equals(item.Content, "Shared setting"));
         Assert.Equal(2, sent.Count);
         reopened.Close();
     }

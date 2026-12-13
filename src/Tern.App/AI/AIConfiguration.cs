@@ -75,9 +75,6 @@ public sealed class AIProtocolPreset
     public override int GetHashCode() => JsonSerializer.Serialize(this, AIConfig.Options).GetHashCode(StringComparison.Ordinal);
 }
 
-/// <summary>Documented fallback capabilities for an exact model ID at the configured provider endpoint.</summary>
-public sealed record AIModelPreset(string Id, [property: JsonConverter(typeof(JsonStringEnumConverter<AIModelTier>))] AIModelTier Tier, int ContextTokens, int MaximumOutputTokens, IReadOnlyList<string> Reasoning);
-
 /// <summary>One service Tern offers in the connection list, and the rules its saved connections follow.</summary>
 public sealed class AIProviderPreset
 {
@@ -86,6 +83,7 @@ public sealed class AIProviderPreset
     public string Protocol { get; set; } = "";
     public string Endpoint { get; set; } = "";
     public string? ModelsEndpoint { get; set; }
+    public string? PublicModelGuide { get; set; }
     public bool RequiresCredential { get; set; }
     public string Prerequisites { get; set; } = "";
     public string Documentation { get; set; } = "";
@@ -101,7 +99,6 @@ public sealed class AIProviderPreset
     /// <summary>When set, a model name without this suffix also matches a listed name carrying it.</summary>
     public string? ModelTagSuffix { get; set; }
     public bool InstalledModelsOnly { get; set; }
-    public List<AIModelPreset> ModelDefaults { get; set; } = [];
 }
 
 public sealed class AIFeatureSetting
@@ -517,11 +514,7 @@ public static class AIConfig
             if (!config.Protocols.ContainsKey(provider.Protocol)) throw new AIConfigurationException($"Service '{provider.Id}' uses unknown protocol '{provider.Protocol}'.");
             if (provider.AllowedProtocols?.Any(p => !config.Protocols.ContainsKey(p)) == true) throw new AIConfigurationException($"Service '{provider.Id}' allows an unknown protocol.");
             if (provider.LegacyMatch is not (null or "endpoint" or "protocol" or "fallback")) throw new AIConfigurationException($"Service '{provider.Id}' has an unknown legacyMatch.");
-            if (provider.ModelDefaults is null || provider.ModelDefaults.Any(m => m is null || string.IsNullOrWhiteSpace(m.Id)
-                || !Enum.IsDefined(m.Tier) || m.ContextTokens <= 0 || m.MaximumOutputTokens <= 0 || m.Reasoning is null
-                || m.Reasoning.Any(level => string.IsNullOrWhiteSpace(level) || level != level.Trim() || level.Any(char.IsControl))))
-                throw new AIConfigurationException($"Service '{provider.Id}' has invalid model defaults.");
-            foreach (var url in provider.ProtocolEndpoints.Values.Append(provider.Endpoint).Append(provider.ModelsEndpoint ?? "").Append(provider.Documentation))
+            foreach (var url in provider.ProtocolEndpoints.Values.Append(provider.Endpoint).Append(provider.ModelsEndpoint ?? "").Append(provider.Documentation).Append(provider.PublicModelGuide ?? ""))
                 if (url.Length > 0 && !IsUrl(url)) throw new AIConfigurationException($"Service '{provider.Id}' has an address that is not a full HTTPS (or local HTTP) URL: {url}");
             if (!provider.Custom && provider.Endpoint.Length == 0) throw new AIConfigurationException($"Service '{provider.Id}' needs an endpoint.");
         }

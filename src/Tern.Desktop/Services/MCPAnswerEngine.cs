@@ -90,11 +90,12 @@ public static class MCPAnswerEngine
         if (readOnlyTools.Count > MaxTools)
             throw new MCPAnswerException(AIConfig.Message("err.mcpCatalogBudget"));
         var terms = Tern.App.Explore.ExploreEngine.ExtractTerms(question, max: int.MaxValue);
-        var matches = readOnlyTools.Select(tool => new
+        var matches = readOnlyTools.Select(tool => (Tool: tool, Schema: CompactSchema(tool.InputSchema))).Select(item => new
         {
-            Tool = tool,
-            Terms = Tern.App.Explore.ExploreEngine.ExtractTerms(tool.Name.Replace('_', ' ').Replace('-', ' ').Replace('.', ' ') + " " +
-                Cut(tool.Description, AIConfig.Limit("mcp.descriptionCut")),
+            item.Tool, item.Schema,
+            Terms = Tern.App.Explore.ExploreEngine.ExtractTerms(item.Tool.Name.Replace('_', ' ').Replace('-', ' ').Replace('.', ' ') + " " +
+                Cut(item.Tool.Description, AIConfig.Limit("mcp.descriptionCut")) + " " +
+                string.Join(' ', (item.Schema as JsonObject)?["properties"] is JsonObject parameters ? parameters.Select(p => p.Key.Replace('_', ' ').Replace('-', ' ')) : []),
                 max: int.MaxValue).ToHashSet(StringComparer.OrdinalIgnoreCase),
         }).ToArray();
         // Inverse document frequency favors the part of the question that distinguishes these methods.
@@ -108,7 +109,7 @@ public static class MCPAnswerEngine
         {
             var tool = match.Tool;
             var entry = new { name = tool.Name, description = Cut(tool.Description, AIConfig.Limit("mcp.descriptionCut")),
-                inputSchema = CompactSchema(tool.InputSchema), matchingQuestionTerms = terms.Where(match.Terms.Contains).ToArray() };
+                inputSchema = match.Schema, matchingQuestionTerms = terms.Where(match.Terms.Contains).ToArray() };
             var size = JsonSerializer.Serialize(entry, Compact).Length;
             if (size > ToolListBudget - used)
                 throw new MCPAnswerException(AIConfig.Message(readOnlyTools.Count == 1 ? "err.mcpSingleSchemaBudget" : "err.mcpCatalogBudget"));

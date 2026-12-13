@@ -15,6 +15,8 @@ public interface IAIProviderAdapter
     /// <summary>Null means this catalog entry does not establish text generation support.</summary>
     bool? SupportsTextGeneration(JsonElement catalogEntry, Uri generationEndpoint) => null;
     IReadOnlyList<string> ReasoningChoices(JsonElement catalogEntry) => [];
+    IReadOnlyDictionary<string, string> ReasoningLabels(JsonElement catalogEntry) => new Dictionary<string, string>();
+    AIReasoningToggles? ReasoningToggleControls(JsonElement catalogEntry) => null;
     (bool Required, string? Default) ReasoningRequirement(JsonElement catalogEntry, IReadOnlyList<string> choices) => default;
     AIModelCapacity ReadCapacity(JsonElement catalogEntry) => AIModelCatalogReader.ReadCapacity(catalogEntry);
     int? RequestedOutputTokens(AIRequest request) => RequestedOutputTokens(request.Purpose);
@@ -77,7 +79,25 @@ public static class AIProviders
     {
         if (holder.ValueKind != JsonValueKind.Object || !holder.TryGetProperty(preset.W("messageField"), out var message) || message.ValueKind != JsonValueKind.Object
             || !message.TryGetProperty(preset.W("contentField"), out var content)) return null;
-        return content.ValueKind switch { JsonValueKind.String => content.GetString() ?? "", JsonValueKind.Null => "", _ => null };
+        return ReadChatContent(preset, content);
+    }
+
+    /// <summary>Reads final text chunks from chat responses and stream deltas, preserving their order.</summary>
+    internal static string? ReadChatContent(AIProtocolPreset preset, JsonElement content)
+    {
+        if (content.ValueKind == JsonValueKind.String) return content.GetString() ?? "";
+        if (content.ValueKind == JsonValueKind.Null) return "";
+        if (content.ValueKind != JsonValueKind.Array) return null;
+        var text = new System.Text.StringBuilder();
+        foreach (var chunk in content.EnumerateArray())
+        {
+            if (chunk.ValueKind != JsonValueKind.Object || !chunk.TryGetProperty(preset.W("typeField"), out var type)) return null;
+            if (type.ValueKind != JsonValueKind.String) return null;
+            if (type.ValueEquals("thinking")) continue;
+            if (!type.ValueEquals("text") || !chunk.TryGetProperty(preset.W("textField"), out var value) || value.ValueKind != JsonValueKind.String) return null;
+            text.Append(value.GetString());
+        }
+        return text.ToString();
     }
 
     private sealed class ChatCompletionsAdapter(AIProtocolPreset preset) : IAIProviderAdapter
@@ -90,8 +110,7 @@ public static class AIProviders
                 || !required.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && value.ValueEquals(field))) return default;
             if (choices.Count == 0) return (true, null);
             if (choices.Count == 1) return (true, choices[0]);
-            var parameter = schema.GetProperty("properties").GetProperty(field);
-            return (true, parameter.TryGetProperty("default", out var value) && value.ValueKind == JsonValueKind.String
+            return (true, ReasoningParameter(entry) is { } parameter && parameter.TryGetProperty("default", out var value) && value.ValueKind == JsonValueKind.String
                 && choices.Contains(value.GetString(), StringComparer.Ordinal) ? value.GetString() : null);
         }
         public int? RequestedOutputTokens(AIPurpose purpose)
@@ -101,22 +120,104 @@ public static class AIProviders
         }
         public IReadOnlyList<string> ReasoningChoices(JsonElement entry)
         {
-            if (!entry.TryGetProperty("request_schema", out var schema) || schema.ValueKind != JsonValueKind.Object
-                || !schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object
-                || !properties.TryGetProperty(preset.W("reasoningEffortSetting"), out var parameter) || parameter.ValueKind != JsonValueKind.Object) return [];
-            var hasEnum = parameter.TryGetProperty("enum", out var values);
-            if (parameter.TryGetProperty("const", out var constant))
+            if (entry.TryGetProperty("reasoning", out var reasoning) && reasoning.ValueKind == JsonValueKind.Object
+                && reasoning.TryGetProperty("supported_efforts", out var supported) && supported.ValueKind == JsonValueKind.Array)
             {
-                if (constant.ValueKind != JsonValueKind.String || constant.GetString() is not { Length: > 0 } candidate || !AIWireOptions.IsValidEffort(candidate)) return [];
-                var choice = constant.GetString()!;
-                if (hasEnum && (values.ValueKind != JsonValueKind.Array ||
-                    !values.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && value.ValueEquals(choice)))) return [];
+                bool mandatory = reasoning.TryGetProperty("mandatory", out var required) && required.ValueKind == JsonValueKind.True;
+                return supported.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
+                    .Select(value => value.GetString()!).Where(value => value.Length > 0 && AIWireOptions.IsValidEffort(value) && (!mandatory || value != "none"))
+                    .Distinct(StringComparer.Ordinal).ToArray();
+            }
+            var result = new List<string>();
+            if (entry.TryGetProperty("capabilities", out var capabilities) && capabilities.ValueKind == JsonValueKind.Object
+                && capabilities.TryGetProperty(preset.W("reasoningEffortSetting"), out var levels) && levels.ValueKind == JsonValueKind.Array)
+                result.AddRange(levels.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
+                    .Select(value => value.GetString()!).Where(value => value.Length > 0 && AIWireOptions.IsValidEffort(value)));
+            if (ReasoningParameter(entry) is { } parameter) result.AddRange(ReadEnum(parameter, false));
+            if (ReasoningToggleControls(entry) is { } toggles)
+                result.AddRange(new[] { toggles.Enabled, toggles.Disabled }.OfType<string>().Concat(toggles.StringValues));
+            return result.Distinct(StringComparer.Ordinal).ToArray();
+        }
+
+        public IReadOnlyDictionary<string, string> ReasoningLabels(JsonElement entry)
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (ReasoningParameter(entry) is { } parameter) ReadLabels(parameter, result);
+            if (ToggleParameter(entry) is { } toggle) ReadLabels(toggle.Schema, result);
+            return result;
+        }
+
+        public AIReasoningToggles? ReasoningToggleControls(JsonElement entry)
+        {
+            if (ToggleParameter(entry) is not { } parameter) return null;
+            var choices = ReadEnum(parameter.Schema, true);
+            if (parameter.Boolean)
+            {
+                if (choices.Count == 0 && parameter.Schema.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("boolean")
+                    && !parameter.Schema.TryGetProperty("enum", out _) && !parameter.Schema.TryGetProperty("const", out _)
+                    && !parameter.Schema.TryGetProperty("oneOf", out _)) choices = [bool.TrueString.ToLowerInvariant(), bool.FalseString.ToLowerInvariant()];
+                return choices.Count == 0 ? null : new(choices.FirstOrDefault(value => value == "true"), choices.FirstOrDefault(value => value == "false")) { RequestPath = parameter.Path };
+            }
+            return choices.Count == 0 ? null : new(null, null) { RequestPath = parameter.Path, StringValues = choices.ToArray() };
+        }
+
+        private JsonElement? ReasoningParameter(JsonElement entry) => PropertySchema(entry, [preset.W("reasoningEffortSetting")]);
+
+        private static (JsonElement Schema, string[] Path, bool Boolean)? ToggleParameter(JsonElement entry)
+        {
+            if (PropertySchema(entry, ["reasoning", "enabled"]) is { } enabled) return (enabled, ["reasoning", "enabled"], true);
+            if (PropertySchema(entry, ["thinking", "type"]) is { } type) return (type, ["thinking", "type"], false);
+            return null;
+        }
+
+        private static JsonElement? PropertySchema(JsonElement entry, IReadOnlyList<string> path)
+        {
+            if (!entry.TryGetProperty("request_schema", out var schema) || schema.ValueKind != JsonValueKind.Object) return null;
+            foreach (var field in path)
+                if (!schema.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object
+                    || !properties.TryGetProperty(field, out schema) || schema.ValueKind != JsonValueKind.Object) return null;
+            return schema;
+        }
+
+        private static IReadOnlyList<string> ReadEnum(JsonElement schema, bool allowBoolean)
+        {
+            static string? Value(JsonElement value, bool boolean) => value.ValueKind == JsonValueKind.String ? value.GetString()
+                : boolean && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetRawText() : null;
+            bool hasEnum = schema.TryGetProperty("enum", out var values);
+            if (schema.TryGetProperty("const", out var constant))
+            {
+                var choice = Value(constant, allowBoolean);
+                if (string.IsNullOrEmpty(choice) || !AIWireOptions.IsValidEffort(choice)
+                    || hasEnum && (values.ValueKind != JsonValueKind.Array || !values.EnumerateArray().Any(value => Value(value, allowBoolean) == choice))) return [];
                 return [choice];
             }
-            if (!hasEnum || values.ValueKind != JsonValueKind.Array
-                || !values.EnumerateArray().All(value => value.ValueKind == JsonValueKind.String)) return [];
-            return values.EnumerateArray().Select(value => value.GetString()!).Where(value => value.Length > 0 && AIWireOptions.IsValidEffort(value))
-                .Distinct(StringComparer.Ordinal).ToArray();
+            if (hasEnum)
+                return values.ValueKind != JsonValueKind.Array ? [] : values.EnumerateArray().Select(value => Value(value, allowBoolean))
+                    .OfType<string>().Where(value => value.Length > 0 && AIWireOptions.IsValidEffort(value)).Distinct(StringComparer.Ordinal).ToArray();
+            return schema.TryGetProperty("oneOf", out var variants) && variants.ValueKind == JsonValueKind.Array
+                ? variants.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.Object).SelectMany(value => ReadEnum(value, allowBoolean)).Distinct(StringComparer.Ordinal).ToArray() : [];
+        }
+
+        private static void ReadLabels(JsonElement schema, Dictionary<string, string> labels)
+        {
+            if (schema.TryGetProperty("const", out var constant) && schema.TryGetProperty("title", out var title))
+                Add(constant.ValueKind == JsonValueKind.String ? constant.GetString() : constant.GetRawText(), title);
+            if (schema.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array
+                && (schema.TryGetProperty("enumNames", out var names) || schema.TryGetProperty("x-enumNames", out names)) && names.ValueKind == JsonValueKind.Array)
+            {
+                var options = values.EnumerateArray().ToArray();
+                var titles = names.EnumerateArray().ToArray();
+                for (int index = 0; index < Math.Min(options.Length, titles.Length); index++)
+                    Add(options[index].ValueKind == JsonValueKind.String ? options[index].GetString() : options[index].GetRawText(), titles[index]);
+            }
+            if (schema.TryGetProperty("oneOf", out var variants) && variants.ValueKind == JsonValueKind.Array)
+                foreach (var variant in variants.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.Object)) ReadLabels(variant, labels);
+
+            void Add(string? value, JsonElement label)
+            {
+                if (!string.IsNullOrEmpty(value) && label.ValueKind == JsonValueKind.String && label.GetString()?.Trim() is { Length: > 0 } text
+                    && !text.Any(char.IsControl)) labels[value] = text;
+            }
         }
         public bool? SupportsTextGeneration(JsonElement entry, Uri generationEndpoint)
         {
@@ -172,7 +273,12 @@ public static class AIProviders
             var profile = options.Profile;
             // Every optional setting is offered to any service; one that rejects a setting is learned and not asked again.
             if (stream && options.Allows(Field("streamOptionsSetting"))) body[Field("streamOptionsSetting")] = new JsonObject { [Field("includeUsageField")] = true };
-            if (options.EffortFor() is { } effort && options.Allows(Field("reasoningEffortSetting"))) body[Field("reasoningEffortSetting")] = effort;
+            if (options.EffortFor() is { } effort)
+            {
+                if (request.ReasoningTogglePath is { Count: > 0 } path && (request.ReasoningToggle.HasValue || request.ReasoningToggleValue is not null))
+                    SetReasoningToggle(body, path, request.ReasoningToggleValue is { } word ? JsonValue.Create(word)! : JsonValue.Create(request.ReasoningToggle!.Value)!);
+                else if (options.Allows(Field("reasoningEffortSetting"))) body[Field("reasoningEffortSetting")] = effort;
+            }
             if (RequestedOutputTokens(request.Purpose) is { } replyCap && options.Allows(Field("maxCompletionTokensSetting")))
                 body[Field("maxCompletionTokensSetting")] = request.Capacity?.LimitOutput(replyCap) ?? replyCap;
             if (profile.Json && options.Allows(Field("responseFormatSetting")))
@@ -180,6 +286,22 @@ public static class AIProviders
                     ? new JsonObject { [Field("typeField")] = Field("jsonSchemaType"), [Field("jsonSchemaField")] = new JsonObject { [Field("nameField")] = schema.Name, [Field("strictField")] = true, [Field("schemaField")] = AIWireOptions.SchemaNode(schema) } }
                     : new JsonObject { [Field("typeField")] = Field("jsonObjectType") };
             return body.ToJsonString();
+        }
+        private static void SetReasoningToggle(JsonObject body, IReadOnlyList<string> path, JsonNode value)
+        {
+            if (path.Any(field => string.IsNullOrWhiteSpace(field) || field.Any(char.IsControl)))
+                throw new InvalidOperationException(AIConfig.Message("err.reasoningRequestPath"));
+            var parent = body;
+            for (int index = 0; index < path.Count - 1; index++)
+            {
+                if (parent[path[index]] is JsonObject existing) { parent = existing; continue; }
+                if (parent.ContainsKey(path[index])) throw new InvalidOperationException(AIConfig.Message("err.reasoningRequestConflict"));
+                var child = new JsonObject();
+                parent[path[index]] = child;
+                parent = child;
+            }
+            if (parent.ContainsKey(path[^1])) throw new InvalidOperationException(AIConfig.Message("err.reasoningRequestConflict"));
+            parent[path[^1]] = value;
         }
         public string ReadResponse(JsonElement response)
         {
@@ -370,7 +492,10 @@ public sealed record AIConnectionProfile(string Id, string Name, string Provider
         var selected = route.Tier == AIModelTier.Fast ? FastCapabilities : SmartCapabilities;
         if (selected?.Model != route.Model) selected = null;
         var effort = EffortFor(route);
-        return request with { Capacity = selected?.Capacity, ConnectionId = Id, ReasoningEffort = effort, ReasoningToggle = selected?.ReasoningToggles?.For(effort) };
+        var toggle = selected?.ReasoningToggles?.For(effort);
+        return request with { Capacity = selected?.Capacity, ConnectionId = Id, ReasoningEffort = effort,
+            ReasoningToggle = toggle, ReasoningTogglePath = selected?.ReasoningToggles?.RequestPath,
+            ReasoningToggleValue = selected?.ReasoningToggles?.StringFor(effort) };
     }
 
     internal AIModelRoute RouteFor(AIPurpose purpose) =>
@@ -508,7 +633,24 @@ public sealed class AIConnectionManager(IAIProfileStore profilesStore, IAICreden
 {
     public static event EventHandler<AIConnectionsChangedEventArgs>? ConnectionsChanged;
 
+    private object Gate => profilesStore is AIProfileStore store ? ProfileStorageLocks.For(store.FilePath) : profilesStore;
+
     public IReadOnlyList<AIConnectionProfile> Save(AIConnectionProfile profile, string? key, IReadOnlyList<AIConnectionProfile> current, bool allowCredentialReuse = false)
+    {
+        IReadOnlyList<AIConnectionProfile> updated;
+        lock (Gate)
+        {
+            var latest = profilesStore.Load();
+            var expected = current.FirstOrDefault(p => p.Id == profile.Id);
+            var saved = latest.FirstOrDefault(p => p.Id == profile.Id);
+            if (expected?.Name != saved?.Name) throw new InvalidOperationException(AIConfig.Message("err.savedConnectionChanged"));
+            updated = SaveCore(profile, key, latest, allowCredentialReuse);
+        }
+        NotifyChanged();
+        return updated;
+    }
+
+    private AIConnectionProfile[] SaveCore(AIConnectionProfile profile, string? key, IReadOnlyList<AIConnectionProfile> current, bool allowCredentialReuse)
     {
         AIProfileStore.Validate(profile);
         if (current.Any(p => p.Id != profile.Id && p.Name.Trim().Equals(profile.Name.Trim(), StringComparison.OrdinalIgnoreCase)))
@@ -521,13 +663,18 @@ public sealed class AIConnectionManager(IAIProfileStore profilesStore, IAICreden
             throw new InvalidOperationException(AIConfig.Message("err.approveCredential"));
         var updated = current.Where(p => p.Id != profile.Id).Append(profile).ToArray();
         Update(profile.Id, key ?? credentials.Read(profile.Id) ?? "", current, updated);
-        NotifyChanged();
         return updated;
     }
     public IReadOnlyList<AIConnectionProfile> Remove(string id, IReadOnlyList<AIConnectionProfile> current)
     {
-        var updated = current.Where(p => p.Id != id).ToArray();
-        Update(id, string.Empty, current, updated);
+        IReadOnlyList<AIConnectionProfile> updated;
+        lock (Gate)
+        {
+            var latest = profilesStore.Load();
+            if (!latest.Any(p => p.Id == id)) return latest;
+            updated = latest.Where(p => p.Id != id).ToArray();
+            Update(id, string.Empty, latest, updated);
+        }
         NotifyChanged();
         return updated;
     }

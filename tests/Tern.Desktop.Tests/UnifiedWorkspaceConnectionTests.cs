@@ -191,6 +191,60 @@ public sealed class UnifiedWorkspaceConnectionTests
         store.Remove(profile.Id); Dispatcher.UIThread.RunJobs(); Assert.Null(f.Window.AIWorkspace.SelectedConnection);
     }
 
+    [AvaloniaFact]
+    public void Open_integration_editor_follows_a_rename_and_clears_a_deleted_credential()
+    {
+        using var folder = new Folder();
+        var vault = new Vault();
+        var store = new IntegrationProfileStore(folder.Path, vault);
+        var original = Profile(folder, ConnectionKinds.Mcp);
+        store.Save(original, "synthetic");
+        var destination = new TextBox();
+        var secret = new TextBox();
+        var editor = new IntegrationProfileEditor(original.Kind, destination, new TextBox(), secret, new TextBlock(), folder.Path, vault);
+        var window = new Window { Content = editor.Content };
+        window.Show();
+        try
+        {
+            Assert.True(editor.Select(original.Id));
+            store.Save(original with { Name = "Renamed" }, "synthetic");
+            Dispatcher.UIThread.RunJobs();
+            var name = window.GetVisualDescendants().OfType<TextBox>().Single(box => Avalonia.Automation.AutomationProperties.GetName(box) == "Integration connection name");
+            Assert.Equal("Renamed", name.Text);
+            store.Remove(original.Id);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Null(editor.SelectedId);
+            Assert.Empty(secret.Text!);
+            Assert.Empty(destination.Text!);
+        }
+        finally { window.Close(); }
+    }
+
+    [Theory]
+    [InlineData("api")]
+    [InlineData("mcp")]
+    [InlineData("copilot")]
+    public void Delete_removes_only_the_selected_profile_and_credential_across_restart(string kind)
+    {
+        using var folder = new Folder();
+        var vault = new Vault();
+        var service = AIServices.Get("openai");
+        var keep = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Keep", service.Protocol, service.Endpoint, "model", service.Id);
+        var id = Guid.NewGuid().ToString("N");
+        new AIProfileStore(folder.Path).Save(kind == "api" ? [keep, keep with { Id = id, Name = "Remove" }] : [keep]);
+        if (kind != "api") new IntegrationProfileStore(folder.Path, vault).Save(Profile(folder, kind) with { Id = id }, "");
+        vault.Save(id, "removed"); vault.Save(keep.Id, "kept");
+        var workspace = new AIWorkspaceService(folder.Path, vault);
+        workspace.Reload(); workspace.Select(id);
+        Assert.Null(workspace.Delete(id));
+        var reopened = new AIWorkspaceService(folder.Path, vault);
+        reopened.Reload();
+        Assert.Null(reopened.SelectedId);
+        Assert.Equal(keep.Id, Assert.Single(reopened.Connections).Id);
+        Assert.Null(vault.Read(id));
+        Assert.Equal("kept", vault.Read(keep.Id));
+    }
+
     private static IntegrationProfile Profile(Folder folder, string kind) => new(Guid.NewGuid().ToString("N"), kind, kind,
         kind == "mcp" ? "https://tools.example/mcp" : System.IO.Path.Combine(folder.Path, "copilot.exe"));
     private sealed class Vault : IAICredentialStore

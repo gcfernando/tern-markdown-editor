@@ -150,8 +150,7 @@ internal static class AIStreamingResponse
                     RequireObject(delta);
                     if (delta.TryGetProperty(p.W("contentField"), out var content))
                     {
-                        if (content.ValueKind == JsonValueKind.String) Append(content.GetString() ?? "");
-                        else if (content.ValueKind != JsonValueKind.Null) throw new InvalidOperationException(Unreadable);
+                        Append(AIProviders.ReadChatContent(p, content) ?? throw new InvalidOperationException(Unreadable));
                     }
                     if (delta.TryGetProperty(p.W("toolCallsField"), out var tools) && tools.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
                         || delta.TryGetProperty(p.W("functionCallField"), out var function) && function.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)

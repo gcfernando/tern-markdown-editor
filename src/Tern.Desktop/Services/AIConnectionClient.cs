@@ -65,12 +65,16 @@ public sealed class AIConnectionClient : IDisposable
     private void EnsureNetworkAllowed()
     { if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException(AIConfig.Message("err.offlineAI")); }
     private readonly HttpClient? _injectedHttp;
+    private readonly HttpClient? _injectedGuideHttp;
     private bool _disposed;
     private static int MaximumResponseBytes => AIConfig.Limit("responseBytes");
 
     public AIConnectionClient() { }
-    internal AIConnectionClient(HttpMessageHandler handler) =>
+    internal AIConnectionClient(HttpMessageHandler handler, HttpMessageHandler? modelGuideHandler = null)
+    {
         _injectedHttp = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        if (modelGuideHandler is not null) _injectedGuideHttp = new HttpClient(modelGuideHandler);
+    }
 
     public static bool IsAllowedEndpoint(Uri endpoint) => endpoint.IsAbsoluteUri && string.IsNullOrEmpty(endpoint.UserInfo)
         && string.IsNullOrEmpty(endpoint.Query) && string.IsNullOrEmpty(endpoint.Fragment)
@@ -227,7 +231,8 @@ public sealed class AIConnectionClient : IDisposable
 
     internal static AIRequest ValidationRequest(AIConnectionInputs input) =>
         AIRequest.ConnectionTest(input.CheckStructuredReply ? StructuredValidationMessage : ValidationMessage) with
-        { ReasoningEffort = input.ReasoningEffort, ReasoningToggle = input.ReasoningToggle, Capacity = input.Capacity, ConnectionId = input.ConnectionId };
+        { ReasoningEffort = input.ReasoningEffort, ReasoningToggle = input.ReasoningToggle, ReasoningTogglePath = input.ReasoningTogglePath, ReasoningToggleValue = input.ReasoningToggleValue,
+            Capacity = input.Capacity, ConnectionId = input.ConnectionId };
 
     internal static bool FitsInputBudget(IAIProviderAdapter adapter, string model, AIWireOptions wire, bool streaming)
     {
@@ -293,6 +298,37 @@ public sealed class AIConnectionClient : IDisposable
         catch (HttpRequestException) { throw new InvalidOperationException(AIConfig.Message("err.cannotReach")); }
     }
 
+    internal async Task<AIConnectionCheck> CheckWizardModelsAsync(AIConnectionInputs input, CancellationToken cancellationToken)
+    {
+        var catalog = await CheckAsync(input, cancellationToken).ConfigureAwait(false);
+        var provider = AIConfig.Current.FindProvider(input.ServiceId);
+        if (catalog.Models.Count == 0 || provider?.PublicModelGuide is null ||
+            input.Protocol != provider.Protocol || input.Endpoint != provider.Endpoint ||
+            AIConnectionRules.ModelListEndpoint(input) != provider.ModelsEndpoint ||
+            !Uri.TryCreate(provider.PublicModelGuide, UriKind.Absolute, out var guide) || guide.Scheme != Uri.UriSchemeHttps ||
+            !IsAllowedEndpoint(guide) || (_injectedHttp is not null && _injectedGuideHttp is null)) return catalog;
+
+        using var settings = AIConfig.ForRequest(input.Preset.Limits);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(AIConfig.Limit("modelGuide.timeoutSeconds")));
+        // The public reference receives no API key, account model IDs, workspace headers or document content.
+        using var transport = _injectedGuideHttp is null ? OpenTransport(guide) : null;
+        try
+        {
+            EnsureNetworkAllowed();
+            using var response = await (_injectedGuideHttp ?? transport!).GetAsync(guide,
+                HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return catalog;
+            var payload = await ReadPayloadAsync(response, timeout.Token).ConfigureAwait(false);
+            var html = Encoding.UTF8.GetString(payload.Span);
+            return PublicModelGuide.Apply(catalog, html);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return catalog; }
+        catch (HttpRequestException) { return catalog; }
+        catch (IOException) { return catalog; }
+        catch (InvalidOperationException ex) when (ex.Message == ResponseTooLargeMessage) { return catalog; }
+    }
+
     public async Task<AIConnectionCheck> CheckAsync(AIConnectionInputs input, CancellationToken cancellationToken)
     {
         using var settings = AIConfig.ForRequest(input.Preset.Limits);
@@ -327,20 +363,16 @@ public sealed class AIConnectionClient : IDisposable
             var defaults = new Dictionary<string, string?>(StringComparer.Ordinal);
             var adapter = AIProviders.Create(input.Preset);
             var generationEndpoint = new Uri(input.Endpoint);
-            var modelDefaults = Uri.TryCreate(service.Endpoint, UriKind.Absolute, out var defaultEndpoint) && generationEndpoint == defaultEndpoint
-                && modelsEndpoint == service.ModelsEndpoint && input.Protocol == service.Protocol
-                ? AIConfig.Current.Providers.Single(p => p.Id == service.Id).ModelDefaults : [];
+            var labels = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
+            var toggles = new Dictionary<string, AIReasoningToggles>(StringComparer.Ordinal);
+            var described = new HashSet<string>(StringComparer.Ordinal);
             var models = rows.EnumerateArray().Select(item =>
             {
                 if (item.ValueKind != JsonValueKind.Object) return null;
                 var id = item.TryGetProperty(native ? input.Preset.W("modelNameField") : input.Preset.W("modelIdField"), out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
                 if (!string.IsNullOrWhiteSpace(id))
                 {
-                    var preset = modelDefaults.FirstOrDefault(model => model.Id == id);
                     var reported = adapter.ReadCapacity(item);
-                    if (preset is not null)
-                        reported = reported with { ContextTokens = reported.ContextTokens ?? preset.ContextTokens,
-                            MaximumOutputTokens = reported.MaximumOutputTokens ?? preset.MaximumOutputTokens };
                     if (capacities.TryGetValue(id, out var earlier))
                         reported = new AIModelCapacity(
                             SmallerKnownLimit(earlier.MaximumInputTokens, reported.MaximumInputTokens),
@@ -348,11 +380,28 @@ public sealed class AIConnectionClient : IDisposable
                             { MaximumOutputTokens = SmallerKnownLimit(earlier.MaximumOutputTokens, reported.MaximumOutputTokens) };
                     if (reported.ContextTokens is { } window) contexts[id] = window;
                     if (reported.MaximumInputTokens is not null || reported.ContextTokens is not null || reported.MaximumOutputTokens is not null) capacities[id] = reported;
-                    var observed = adapter.SupportsTextGeneration(item, generationEndpoint) ?? (preset is null ? (bool?)null : true);
+                    var observed = adapter.SupportsTextGeneration(item, generationEndpoint);
                     support[id] = support.TryGetValue(id, out var previous) && previous != observed ? null : observed;
+                    if (item.TryGetProperty("reasoning", out _) || item.TryGetProperty("request_schema", out _) || item.TryGetProperty("capabilities", out _)) described.Add(id);
                     var choices = adapter.ReasoningChoices(item);
-                    if (choices.Count == 0 && preset is not null && !item.TryGetProperty("request_schema", out _))
-                        choices = preset.Reasoning;
+                    var titles = adapter.ReasoningLabels(item);
+                    var toggle = adapter.ReasoningToggleControls(item);
+                    if (efforts.ContainsKey(id))
+                    {
+                        titles = titles.Where(pair => labels[id].GetValueOrDefault(pair.Key) == pair.Value)
+                            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+                        if (!Equals(toggle, toggles.GetValueOrDefault(id)))
+                        {
+                            // Conflicting wire types across duplicate entries cannot be sent reliably.
+                            var previousToggle = toggles.GetValueOrDefault(id);
+                            choices = choices.Where(value => toggle?.For(value) is null && toggle?.StringFor(value) is null &&
+                                previousToggle?.For(value) is null && previousToggle?.StringFor(value) is null).ToArray();
+                            toggle = null;
+                        }
+                    }
+                    labels[id] = titles;
+                    if (toggle is not null) toggles[id] = toggle;
+                    else toggles.Remove(id);
                     var requirement = adapter.ReasoningRequirement(item, choices);
                     if (requirement.Required)
                         defaults[id] = defaults.TryGetValue(id, out var existingDefault) && existingDefault != requirement.Default ? null : requirement.Default;
@@ -367,7 +416,7 @@ public sealed class AIConnectionClient : IDisposable
             return new AIConnectionCheck(DateTimeOffset.Now, AIConfig.Message("check.modelsResponded"),
                 input.Credential.Length == 0 ? AIConfig.Message("check.noCredentialSent") : AIConfig.Message("check.listingSucceeded"),
                 listed ? AIConfig.Message("check.modelListed") : localMissing ? AIConfig.Message("check.modelNotInstalled") : AIConfig.Message("check.modelNotInList"),
-                AIConfig.Message("check.listingNotGeneration"), models, localMissing) { ContextTokens = contexts, TextGeneration = support, ReasoningChoices = efforts, RequiredReasoningDefaults = defaults, Capacities = capacities };
+                AIConfig.Message("check.listingNotGeneration"), models, localMissing) { ModelsWithCapabilityMetadata = described, ContextTokens = contexts, TextGeneration = support, ReasoningChoices = efforts, ReasoningLabels = labels, ReasoningToggles = toggles, RequiredReasoningDefaults = defaults, Capacities = capacities };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         { throw new InvalidOperationException(AIConfig.Message("err.checkTimedOut")); }
@@ -393,6 +442,15 @@ public sealed class AIConnectionClient : IDisposable
 
     private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response, string apiKey, AIProtocolPreset preset, CancellationToken cancellationToken)
     {
+        var payload = await ReadPayloadAsync(response, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw ServiceError(response, Encoding.UTF8.GetString(payload.Span), apiKey, preset);
+        try { return JsonDocument.Parse(payload); }
+        catch (JsonException) { throw new InvalidOperationException(AIConfig.Message("err.unreadableReply")); }
+    }
+
+    private static async Task<ReadOnlyMemory<byte>> ReadPayloadAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         var byteLimit = MaximumResponseBytes;
         if (response.Content.Headers.ContentLength > byteLimit) throw new InvalidOperationException(ResponseTooLargeMessage);
         using var input = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -405,11 +463,7 @@ public sealed class AIConnectionClient : IDisposable
             if (bytes.Length + count > byteLimit) throw new InvalidOperationException(ResponseTooLargeMessage);
             bytes.Write(buffer, 0, count);
         }
-        var payload = bytes.GetBuffer().AsMemory(0, checked((int)bytes.Length));
-        if (!response.IsSuccessStatusCode)
-            throw ServiceError(response, Encoding.UTF8.GetString(payload.Span), apiKey, preset);
-        try { return JsonDocument.Parse(payload); }
-        catch (JsonException) { throw new InvalidOperationException(AIConfig.Message("err.unreadableReply")); }
+        return bytes.GetBuffer().AsMemory(0, checked((int)bytes.Length));
     }
 
     internal static AIServiceException ServiceError(HttpResponseMessage response, string body, string secret, AIProtocolPreset? preset = null)
@@ -422,5 +476,5 @@ public sealed class AIConnectionClient : IDisposable
         return AIServiceException.From((int)response.StatusCode, body, secret, requestId, retryAt, preset);
     }
 
-    public void Dispose() { _disposed = true; _injectedHttp?.Dispose(); }
+    public void Dispose() { _disposed = true; _injectedHttp?.Dispose(); _injectedGuideHttp?.Dispose(); }
 }

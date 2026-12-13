@@ -19,9 +19,12 @@ public sealed class CopilotTextClient
     { if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException(AIConfig.Message("err.copilotOffline")); }
     /// <summary>How long one request may run before the person is told it took too long.</summary>
     internal TimeSpan? ReplyLimit { get; set; }
+    private readonly Func<ProcessStartInfo, CancellationToken, Task<string>> _discover;
     public CopilotTextClient() : this((start, prompt, token) => RunProcessAsync(start, prompt, token)) { }
-    internal CopilotTextClient(Func<ProcessStartInfo, CancellationToken, Task<CopilotProcessResult>> run) => _run = (start, _, token) => run(start, token);
-    internal CopilotTextClient(Func<ProcessStartInfo, string, CancellationToken, Task<CopilotProcessResult>> run) => _run = run;
+    internal CopilotTextClient(Func<ProcessStartInfo, CancellationToken, Task<CopilotProcessResult>> run) : this((start, _, token) => run(start, token)) { }
+    internal CopilotTextClient(Func<ProcessStartInfo, string, CancellationToken, Task<CopilotProcessResult>> run,
+        Func<ProcessStartInfo, CancellationToken, Task<string>>? discover = null)
+    { _run = run; _discover = discover ?? CopilotModelCatalog.ReadProcessAsync; }
 
     internal static WriterTextPolicy TextPolicy { get; } = new CliTextPolicy();
 
@@ -53,6 +56,36 @@ public sealed class CopilotTextClient
     public static string DefaultExecutable => Path.Combine([Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         .. AIConfig.Current.Copilot.DefaultPath, AIConfig.Current.Copilot.ExecutableName]);
 
+    public async Task<AIConnectionCheck> DiscoverModelsAsync(string executable, string token, CancellationToken cancellationToken)
+    {
+        EnsureNetworkAllowed();
+        ValidateInputs(executable, "", token, AIRequest.ConnectionTest(AIConfig.Prompt("connectionTest.instructions")));
+        var parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), AIConfig.Current.Copilot.W("tempFolder")));
+        var root = Path.Combine(parent, Guid.NewGuid().ToString("N"));
+        var working = Path.Combine(root, AIConfig.Current.Copilot.W("workFolder"));
+        var configuration = Path.Combine(root, AIConfig.Current.Copilot.W("configFolder"));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(ReplyLimit ?? TimeSpan.FromSeconds(AIConfig.Limit("requestSeconds")));
+        try
+        {
+            Directory.CreateDirectory(working); Directory.CreateDirectory(configuration);
+            await File.WriteAllTextAsync(Path.Combine(configuration, AIConfig.Current.Copilot.W("settingsFile")),
+                AIConfig.Current.Copilot.W("settingsJson"), deadline.Token).ConfigureAwait(false);
+            var start = CreateStartInfo(executable, "", token, working, configuration);
+            start.ArgumentList.Add("--headless"); start.ArgumentList.Add("--stdio");
+            start.ArgumentList.Add("--no-auto-login");
+            start.ArgumentList.Add("--auth-token-env=" + AIConfig.Current.Copilot.W("tokenVariable"));
+            EnsureNetworkAllowed();
+            var json = await _discover(start, deadline.Token).ConfigureAwait(false);
+            return CopilotModelCatalog.Read(json);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        { throw new InvalidOperationException(AIConfig.Message("err.copilotTimeout")); }
+        catch (Exception ex) when (ex is Win32Exception or System.Text.Json.JsonException or EndOfStreamException)
+        { throw new InvalidOperationException(AIConfig.Message("err.copilotCatalog"), ex); }
+        finally { RemoveWorkingCopy(root, parent); }
+    }
+
     public Task<string> SendAsync(string executable, string model, string token, string reviewedPrompt, CancellationToken cancellationToken) =>
         SendAsync(executable, model, token, AIRequest.ConnectionTest(reviewedPrompt), cancellationToken);
 
@@ -77,6 +110,7 @@ public sealed class CopilotTextClient
                 await File.WriteAllTextAsync(Path.Combine(configuration, AIConfig.Current.Copilot.W("settingsFile")),
                     AIConfig.Current.Copilot.W("settingsJson"), deadline.Token).ConfigureAwait(false);
                 var start = CreateStartInfo(executable, model, token, working, configuration);
+                if (!string.IsNullOrEmpty(request.ReasoningEffort)) start.ArgumentList.Add("--reasoning-effort=" + request.ReasoningEffort);
                 EnsureNetworkAllowed();
                 return await _run(start, reviewedPrompt, deadline.Token).ConfigureAwait(false);
             }
@@ -204,6 +238,8 @@ public sealed class CopilotTextClient
     internal static void ValidateInputs(string executable, string model, string token, AIRequest request)
     {
         ValidateInputs(executable, model, token, request.Text);
+        if (!string.IsNullOrEmpty(request.ReasoningEffort) && !AIWireOptions.IsValidEffort(request.ReasoningEffort))
+            throw new ArgumentException(AIConfig.Message("err.copilotReasoningUnavailable"), nameof(request));
         ValidateUserText(request.CurrentInput);
     }
 
@@ -318,7 +354,7 @@ public sealed class CopilotTextClient
     private static bool IsTransient(string error) => AIConfig.Current.Copilot.TransientTerms
         .Any(value => error.Contains(value, StringComparison.OrdinalIgnoreCase));
 
-    private static void RemoveWorkingCopy(string path, string allowedParent)
+    internal static void RemoveWorkingCopy(string path, string allowedParent)
     {
         var full = Path.GetFullPath(path); var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(allowedParent)) + Path.DirectorySeparatorChar;
         if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(AIConfig.Message("err.copilotCleanup"));

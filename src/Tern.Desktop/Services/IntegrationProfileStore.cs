@@ -5,6 +5,25 @@ namespace Tern.Desktop.Services;
 
 public sealed record IntegrationProfile(string Id, string Kind, string Name, string Destination, string Model = "", int? SendCharacters = null)
 {
+    public string? FastModel { get; init; }
+    public string? ReasoningEffort { get; init; }
+    public AIModelCapabilities? FastCapabilities { get; init; }
+    public AIModelCapabilities? SmartCapabilities { get; init; }
+
+    public string ModelFor(Tern.App.AIPurpose purpose) => Tern.App.AI.AIFeatureProfiles.For(purpose).Tier == Tern.App.AI.AIModelTier.Fast
+        ? AIConnectionRules.EffectiveModel(FastModel, Model) : AIConnectionRules.EffectiveModel(Model, FastModel);
+
+    internal Tern.App.AIRequest Bind(Tern.App.AIRequest request)
+    {
+        var model = ModelFor(request.Purpose);
+        var capability = Tern.App.AI.AIFeatureProfiles.For(request.Purpose).Tier == Tern.App.AI.AIModelTier.Fast ? FastCapabilities : SmartCapabilities;
+        if (capability?.Model != model) capability = null;
+        if (!string.IsNullOrEmpty(ReasoningEffort) && capability?.ReasoningOptions is { } choices && !choices.Contains(ReasoningEffort, StringComparer.Ordinal))
+            throw new InvalidOperationException(AIConfig.Message("err.copilotReasoningUnavailable"));
+        return request with { Capacity = capability?.Capacity, ConnectionId = Id, ReasoningEffort = ReasoningEffort };
+    }
+
+    public string ModelSummary => AIConnectionRules.SummarizeModels(FastModel, Model);
     /// <summary>Characters Tern can send to Copilot at one time. MCP tool servers are not AI models and have no value.</summary>
     [System.Text.Json.Serialization.JsonConverter(typeof(SendCharactersJsonConverter))]
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -47,8 +66,9 @@ public sealed record IntegrationProfile(string Id, string Kind, string Name, str
     private (string Id, string Kind, string Name, string Destination, string Model, int? Limit, string? Options) Metadata =>
         (Id, Kind, Name, Destination, Model, SendCharacters, LimitsJson);
 
-    public bool Equals(IntegrationProfile? other) => ReferenceEquals(this, other) || other is not null && Metadata.Equals(other.Metadata);
-    public override int GetHashCode() => Metadata.GetHashCode();
+    public bool Equals(IntegrationProfile? other) => ReferenceEquals(this, other) || other is not null && Metadata.Equals(other.Metadata)
+        && FastModel == other.FastModel && ReasoningEffort == other.ReasoningEffort && FastCapabilities == other.FastCapabilities && SmartCapabilities == other.SmartCapabilities;
+    public override int GetHashCode() => HashCode.Combine(Metadata.GetHashCode(), FastModel, ReasoningEffort, FastCapabilities, SmartCapabilities);
 
     public override string ToString() => Name;
 }
@@ -97,7 +117,7 @@ public sealed class IntegrationProfileStore(string directory, IAICredentialStore
         Validate(profile);
         return vault.Read(profile.Id) ?? "";
     }
-    public void Save(IntegrationProfile profile, string secret)
+    public void Save(IntegrationProfile profile, string secret, IntegrationProfile? expected = null)
     {
         Validate(profile);
         if (secret is null || secret.Length > AIConfig.Limit("mcp.tokenLength") || secret.Any(c => c < 33 || c > 126)) throw new ArgumentException(AIConfig.Message("err.integrationToken", ("max", AIConnectionRules.FormatSendCharacters(AIConfig.Limit("mcp.tokenLength")))));
@@ -105,6 +125,7 @@ public sealed class IntegrationProfileStore(string directory, IAICredentialStore
         {
             var original = Load();
             var previous = original.FirstOrDefault(p => p.Id == profile.Id);
+            if (expected is not null && expected != previous) throw new InvalidOperationException(AIConfig.Message("err.savedConnectionChanged"));
             if (previous is not null && previous.Kind != profile.Kind) throw new InvalidOperationException(AIConfig.Message("err.integrationKindChange"));
             if (original.Any(p => p.Id != profile.Id && p.Kind == profile.Kind && p.Name.Equals(profile.Name, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException(AIConfig.Message("err.integrationNameExists"));
@@ -165,5 +186,8 @@ public sealed class IntegrationProfileStore(string directory, IAICredentialStore
             throw new InvalidOperationException(AIConfig.Message("err.mcpEndpoint"));
         if (profile.Kind == ConnectionKinds.Copilot && (!Path.IsPathFullyQualified(profile.Destination) || !profile.Destination.EndsWith(AIConfig.Current.Copilot.ExecutableName, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException(AIConfig.Message("err.copilotPath", ("name", AIConfig.Current.Copilot.ExecutableName)));
+        if (ConnectionKinds.IsCopilot(profile.Kind) && (profile.FastModel is { } fast && (fast.Length > AIConfig.Limit("copilot.modelLength") || fast.Any(c => c < 33 || c > 126))
+            || profile.ReasoningEffort is { Length: > 0 } effort && !AIWireOptions.IsValidEffort(effort)))
+            throw new InvalidOperationException(AIConfig.Message("err.integrationInvalid"));
     }
 }

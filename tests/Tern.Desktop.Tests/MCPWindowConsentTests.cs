@@ -15,8 +15,10 @@ namespace Tern.Desktop.Tests;
 
 public sealed class MCPWindowConsentTests
 {
-    [AvaloniaFact]
-    public async Task Save_needs_a_successful_validate_and_validate_shows_server_details_without_calling_tools()
+    [AvaloniaTheory]
+    [InlineData(null)]
+    [InlineData("My research server")]
+    public async Task Save_needs_a_successful_validate_and_validate_shows_server_details_without_calling_tools(string? chosenName)
     {
         using var fixture = new DesktopFixture();
         var folder = Path.Combine(Path.GetTempPath(), "tern-mcp-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(folder);
@@ -40,7 +42,9 @@ public sealed class MCPWindowConsentTests
             TextBox Field(string name) => window.GetVisualDescendants().OfType<TextBox>().Single(t => AutomationProperties.GetName(t) == name);
             Assert.DoesNotContain(Shown(), b => Equals(b.Content, "Validate") || Equals(b.Content, "Save") || Equals(b.Content, "Back"));
             Field("MCP username (optional)").Text = "ada"; Field("MCP password (optional)").Text = "pw";
-            Field("Integration connection name").Text = "Test";
+            Assert.True(string.IsNullOrEmpty(Field("MCP server endpoint").Text));
+            Field("MCP server endpoint").Text = "https://example.test/mcp";
+            if (chosenName is not null) Field("Integration connection name").Text = chosenName;
             Visible("Next").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Dispatcher.UIThread.RunJobs();
             var save = Visible("Save"); Assert.False(save.IsEnabled);
             Assert.Single(Shown(), b => Equals(b.Content, "Back"));
@@ -48,6 +52,7 @@ public sealed class MCPWindowConsentTests
             Visible("Validate").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for (var pass = 0; pass < 200 && !save.IsEnabled; pass++) { Dispatcher.UIThread.RunJobs(); await Task.Delay(10, TestContext.Current.CancellationToken); }
             Assert.True(save.IsEnabled);
+            Assert.Equal(chosenName ?? "Test server", Field("Integration connection name").Text);
             window.UpdateLayout();
             var text = string.Join("|", window.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).Select(t => t.Text));
             Assert.Contains("Test server", text); Assert.Contains("7.1", text); Assert.Contains("MCP " + MCPConnectionClient.SupportedProtocol, text);

@@ -5,12 +5,30 @@ namespace Tern.Desktop.Services;
 
 public sealed record AIReasoningToggles(string? Enabled, string? Disabled)
 {
+    public IReadOnlyList<string>? RequestPath { get; init; }
+    public string[] StringValues { get; init; } = [];
+    public string? StringFor(string? choice) => choice is not null && StringValues.Contains(choice, StringComparer.Ordinal) ? choice : null;
+
     public bool? For(string? choice) => choice is null ? null : choice == Enabled ? true : choice == Disabled ? false : null;
+
+    public bool Equals(AIReasoningToggles? other) => other is not null && Enabled == other.Enabled && Disabled == other.Disabled && StringValues.SequenceEqual(other.StringValues, StringComparer.Ordinal) &&
+        (RequestPath is null ? other.RequestPath is null : other.RequestPath is not null && RequestPath.SequenceEqual(other.RequestPath, StringComparer.Ordinal));
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Enabled); hash.Add(Disabled);
+        foreach (var value in StringValues) hash.Add(value);
+        if (RequestPath is not null)
+            foreach (var field in RequestPath) hash.Add(field, StringComparer.Ordinal);
+        return hash.ToHashCode();
+    }
 }
 
 public sealed record AIModelCapabilities(string Model, bool? TextGeneration, bool? StructuredOutput, AIModelCapacity? Capacity = null)
 {
     public IReadOnlyList<string>? ReasoningOptions { get; init; }
+    public IReadOnlyDictionary<string, string>? ReasoningLabels { get; init; }
     public string? RequiredReasoningDefault { get; init; }
     public bool RequiresReasoning { get; init; }
     public AIReasoningToggles? ReasoningToggles { get; init; }
@@ -26,6 +44,8 @@ public sealed record AIModelCapabilities(string Model, bool? TextGeneration, boo
     public bool Equals(AIModelCapabilities? other) => ReferenceEquals(this, other) ||
         other is not null && Model == other.Model && TextGeneration == other.TextGeneration &&
         StructuredOutput == other.StructuredOutput && Capacity == other.Capacity && RequiredReasoningDefault == other.RequiredReasoningDefault && RequiresReasoning == other.RequiresReasoning && ReasoningToggles == other.ReasoningToggles &&
+        (ReasoningLabels is null ? other.ReasoningLabels is null : other.ReasoningLabels is not null && ReasoningLabels.Count == other.ReasoningLabels.Count
+            && ReasoningLabels.All(pair => other.ReasoningLabels.TryGetValue(pair.Key, out var label) && label == pair.Value)) &&
         (ReasoningOptions is null ? other.ReasoningOptions is null :
             other.ReasoningOptions is not null && ReasoningOptions.SequenceEqual(other.ReasoningOptions, StringComparer.Ordinal));
 
@@ -36,6 +56,8 @@ public sealed record AIModelCapabilities(string Model, bool? TextGeneration, boo
         hash.Add(RequiredReasoningDefault, StringComparer.Ordinal);
         hash.Add(RequiresReasoning);
         hash.Add(ReasoningToggles);
+        if (ReasoningLabels is not null)
+            foreach (var pair in ReasoningLabels.OrderBy(pair => pair.Key, StringComparer.Ordinal)) { hash.Add(pair.Key, StringComparer.Ordinal); hash.Add(pair.Value, StringComparer.Ordinal); }
         if (ReasoningOptions is not null)
             foreach (var option in ReasoningOptions) hash.Add(option, StringComparer.Ordinal);
         return hash.ToHashCode();

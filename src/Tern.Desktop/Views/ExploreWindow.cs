@@ -179,7 +179,8 @@ internal sealed class ExploreWindow : Window
             foreach (var row in _list.ItemsSource?.Cast<ExploreRow>().Take(MaxOpen) ?? []) _list.SelectedItems?.Add(row);
         };
         _openSelected.Click += async (_, _) => await OpenManyAsync(_list.SelectedItems?.OfType<ExploreRow>().Take(MaxOpen).ToArray() ?? []);
-        Closed += (_, _) => { _closed = true; StopRun(); };
+        host.Ai.Reloaded += ConnectionsChanged;
+        Closed += (_, _) => { host.Ai.Reloaded -= ConnectionsChanged; _closed = true; StopRun(); };
         ScopeChanged();
         Show(0);
     }
@@ -468,6 +469,20 @@ internal sealed class ExploreWindow : Window
             Control? target = _page switch { 0 => _question.FocusTarget, 1 => _whole, _ => _next };
             Dispatcher.UIThread.Post(() => target.Focus(_page == 0 ? Avalonia.Input.NavigationMethod.Tab : Avalonia.Input.NavigationMethod.Unspecified), DispatcherPriority.Loaded);
         }
+    }
+
+    private void ConnectionsChanged(object? sender, EventArgs args)
+    {
+        if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(() => ConnectionsChanged(sender, args)); return; }
+        if (_closed) return;
+        var before = _connections.SelectedItem as WorkspaceConnection;
+        var available = _host.Ai.Connections.Where(c => c.CanWrite).ToArray();
+        GuideParts.RefreshConnectionPicker(_connections, available);
+        _connections.IsEnabled = available.Length > 0;
+        if (before == _connections.SelectedItem as WorkspaceConnection) return;
+        StopRun();
+        _consent.IsChecked = false;
+        Show(Math.Min(_page, 2));
     }
 
     private void UpdateQuestionLimit()

@@ -45,7 +45,7 @@ public sealed class AIWireOptions
     {
         var scope = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            request.ConnectionId, endpoint.AbsoluteUri, adapter.Id, model, request.ReasoningEffort, request.ReasoningToggle, workspaceId, account, adapter.Preset
+            request.ConnectionId, endpoint.AbsoluteUri, adapter.Id, model, request.ReasoningEffort, request.ReasoningToggle, request.ReasoningTogglePath, request.ReasoningToggleValue, workspaceId, account, adapter.Preset
         });
         return new()
         {

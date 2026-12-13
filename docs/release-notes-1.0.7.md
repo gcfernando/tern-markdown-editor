@@ -2,6 +2,11 @@
 
 ## Changed
 
+- AI model pickers and Reasoning choices use the selected connection's runtime catalog and capability metadata. The single Reasoning dropdown starts at Provider default. Shared overrides use the exact advertised values and available display labels. Search either model field by name or enter its exact ID. Use recommended pair restores the proposed models. When the service omits reasoning choices, use Custom value to enter a documented setting and validate it before saving.
+- Fast and Smart proposals use reported text-generation support and input limits, with catalog order used when those details are unavailable. The wizard explains the basis of the proposal. Users can change either model and validate it.
+- Native Ollama Check connection also reads details for the selected or proposed pair, once per distinct model. Read selected model details refreshes the current selections. Reopening saved settings reuses stored capabilities.
+- Offline Guides and Ask & learn describe dynamic model discovery, the single Reasoning selector and confirmed connection deletion.
+
 - Search the AI model catalog from the Models step. Compare a selected pair or, with both roles blank, explicitly compare all eligible models. The wizard shows the request count before comparison, reports unavailable models, and preserves selections until you apply a recommendation.
 - Model comparison uses short source identifiers and continues evaluating other models when one exceeds its input budget or reaches its output limit. The wizard reports the affected model and respects provider retry deadlines. Switching connections clears the previous comparison.
 - Knowledge answers cover the requested facts supported by the notes and identify missing information. When no relevant passage is extracted from a large MCP reply, the answer workflow stops before generation.
@@ -30,7 +35,7 @@
 - The Git history window has a draggable divider between the commit list and the details.
 - Settings > Folders to skip (defaults: .git, node_modules, __pycache__, bin, obj, .obsidian).
 - Large inputs are split automatically with progress and cancellation; per-connection limits are learned and requests run in bounded parallel.
-- AI connection setup is one five-step flow for every service, including GitHub Copilot: Choose service, Connect (key, then Connect and find models), Models (Fast and Smart, with discovered models), Large input (set automatically from the chosen model's published context size, adjustable) and Review and save. Save stays disabled until the model test passes. Fifteen services are listed plus Custom endpoint, GitHub Copilot and MCP server. Connections save themselves, so Settings has no Apply step for them.
+- AI connection setup uses one guided flow for every service, including GitHub Copilot. Choose service, Connect, Choose models, Large input and Review and save follow Start. Models and input-size guidance use discovered capabilities. Save stays disabled until the model test passes. Fourteen named provider presets are listed plus Custom AI Connection, GitHub Copilot and MCP server. Connections save themselves independently of Settings Apply.
 - Settings buttons: Default (reset all categories) and Reset category on the left, Apply (save and close) and Cancel on the right; resets stay pending until Apply and closing with pending changes asks first.
 - Check box labels are vertically centred with their boxes, and the Show/Hide key button no longer changes the key field width.
 
@@ -41,10 +46,10 @@
 - Closed windows are released from memory.
 - The Quick picker is released when dismissed, so a tab closed afterwards is no longer kept in memory by its rows.
 - Responsiveness: SVG export, file-move planning, recovery flush, AI edit review, AI prompt checks, tutor checks and image-insert thumbnails do their heavy work off the UI thread. Restored sessions load only a few tabs eagerly and the rest on demand; per-profile locks and Claude reply limits are bounded.
-- AI connection Configure step: Fast and Smart models, per-role reasoning choices, Characters to send at one time, Parts sent at the same time and model-specific size guidance, plus a How it works card. Controls, rows, padding and gaps are roomier everywhere, and the Git history list and the two file versions are resizable with visible drag bars.
-- Version History screen removed; Cozy is the only density; Fast and Smart models (at least one is required) with independent reasoning settings and one validation request per distinct model and reasoning selection; hyperlinks open in a new tab with Back/Forward.
+- AI connection Configure step: Fast and Smart models, a shared Reasoning selector, Characters to send at one time, Parts sent at the same time and model-specific size guidance, plus a How it works card. Controls, rows, padding and gaps are roomier everywhere, and the Git history list and the two file versions are resizable with visible drag bars.
+- Version History screen removed; Cozy is the only density; Fast and Smart models (at least one is required) with provider-default reasoning and one validation request per distinct model and reasoning selection; hyperlinks open in a new tab with Back/Forward.
 
-- AI connection wizard redesigned (release 1.0.7.5): Start page separates New connection from Manage a saved connection; Choose service lists many services plus Custom; one Connect step for every service including GitHub Copilot, with **Validate key** that loads models automatically (no 'Connect and find models'); Fast/Smart pickers with **Use recommended pair** and immediate warnings; best-default large-input values; **Back** left and **Next/Cancel** right; **Validate connection**, **Save** and **Cancel** on Review; the extra consent check box was removed and **Send request** sits inside **Try a message (optional)**; **AI Connections…** was removed from the Edit menu (use Settings).
+- AI connection wizard redesigned (release 1.0.7.5). Start offers New connection and Manage a saved connection. Choose service lists providers plus Custom. Connect includes GitHub Copilot and **Validate key** loads the available models. Fast/Smart pickers include **Use recommended pair**, immediate warnings and input-size guidance. **Back** sits on the left and **Next/Cancel** on the right. Review offers **Validate connection**, **Save** and **Cancel**. **Send request** sits inside **Try a message (optional)**. Open AI connections through Settings.
 
 ## Library
 
@@ -77,6 +82,7 @@
 
 ## Fixed
 
+- Clicking Delete on a saved connection card opens a confirmation naming the connection. Yes, delete removes the connection and stored credential, while Cancel keeps them. Renaming or deleting refreshes connection pickers throughout Tern.
 - The main-window version label no longer includes source-control build metadata.
 - Equivalent Avalonia key names now resolve to the same shortcut.
 
@@ -84,7 +90,7 @@
 
 - The Start cards no longer show a keyboard focus box; on the Manage page only the saved-connections list scrolls.
 - The connection name is checked as you type (required, unique, up to 80 characters); Next turns on only when the name and the key are both valid.
-- The Connect step now explains its purpose. The Models step no longer has Search models, says which features use the Fast and Smart models, and defaults reasoning to "Automatic: best for each feature".
+- The Connect step now explains its purpose. The Models step no longer has Search models, says which features use the Fast and Smart models, and starts Reasoning at Provider default.
 - "Try a message" is a compact single box.
 - After Save, Tern asks whether to create or manage another connection (Yes returns to Start, No closes). Cancel warns before discarding.
 - Settings → AI connections no longer shows the "Write where you work" card.

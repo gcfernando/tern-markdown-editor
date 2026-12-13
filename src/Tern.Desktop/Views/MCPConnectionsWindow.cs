@@ -19,7 +19,8 @@ public sealed class MCPConnectionsWindow : Window
     {
         DialogParts.SetupWizard(this, "MCP servers", DialogGuidance.Connections, DialogSizeFamily.MCPServers);
         this[!FontSizeProperty] = GuideParts.Font("Body").ToBinding(); MinWidth = 640; MinHeight = 580;
-        var endpoint = Field("MCP server endpoint", AIConfig.Message("ui.mcpEndpointExample"));
+        var endpoint = Field("MCP server endpoint", "");
+        endpoint.PlaceholderText = AIConfig.Message("ui.mcpEndpointExample");
         var key = Field("Bearer token (optional)", ""); key.PasswordChar = '●'; key.MaxLength = AIConfig.Current.Mcp.Limit("mcp.keyLength");
         var username = Field("MCP username (optional)", ""); username.MaxLength = AIConfig.Current.Mcp.Limit("mcp.credentialBytes");
         var password = Field("MCP password (optional)", ""); password.PasswordChar = '●'; password.MaxLength = AIConfig.Current.Mcp.Limit("mcp.credentialBytes");
@@ -146,6 +147,7 @@ public sealed class MCPConnectionsWindow : Window
                 var info = await client.InitializeAsync(target, inputs.Key, inputs.User, inputs.Password, token);
                 var found = await client.ListToolsAsync(token);
                 if (inputs != Inputs()) { validation.Text = "Settings changed while validating. Choose Validate again."; return; }
+                profiles.SuggestName(info.Name);
                 serverName.Text = info.Name.Length > 0 ? info.Name : "—"; serverVersion.Text = info.Version.Length > 0 ? info.Version : "—";
                 protocol.Text = "MCP " + info.ProtocolVersion;
                 toolSupport.Text = info.HasTools ? found.Count + (found.Count == 1 ? " tool" : " tools") : "Not offered by this server";

@@ -305,6 +305,8 @@ public sealed partial class AIWritingWorkflowTests
         {
             window.Show(f.Window);
             Dispatcher.UIThread.RunJobs();
+            window.GetVisualDescendants().OfType<TextBox>().Single(box =>
+                Avalonia.Automation.AutomationProperties.GetName(box) == "MCP server endpoint").Text = "https://example.test/mcp";
             var next = window.GetVisualDescendants().OfType<Button>().Single(button => button.Content as string == "Next");
             var back = window.GetVisualDescendants().OfType<Button>().Single(button => button.Content as string == "Back");
             for (var round = 0; round < 25; round++)
@@ -336,6 +338,8 @@ public sealed partial class AIWritingWorkflowTests
         var window = new MCPConnectionsWindow(f.Docs);
         window.Show(f.Window);
         Dispatcher.UIThread.RunJobs();
+        window.GetVisualDescendants().OfType<TextBox>().Single(box =>
+            Avalonia.Automation.AutomationProperties.GetName(box) == "MCP server endpoint").Text = "https://example.test/mcp";
         var next = window.GetVisualDescendants().OfType<Button>().Single(button => button.Content as string == "Next");
         var back = window.GetVisualDescendants().OfType<Button>().Single(button => button.Content as string == "Back");
         for (var round = 0; round < 3; round++)

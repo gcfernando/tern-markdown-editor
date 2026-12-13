@@ -14,6 +14,26 @@ namespace Tern.Desktop.Tests;
 
 public sealed class CopilotTextTests
 {
+    [Fact]
+    public async Task Explicit_reasoning_is_passed_as_its_own_argument_and_default_is_omitted()
+    {
+        using var installed = new FakeExecutable();
+        var effort = Guid.NewGuid().ToString("N");
+        var client = new CopilotTextClient((start, _, _) =>
+        {
+            var arguments = start.ArgumentList.Where(value => value.StartsWith("--reasoning-effort=", StringComparison.Ordinal)).ToArray();
+            Assert.Equal("--reasoning-effort=" + effort, Assert.Single(arguments));
+            return Task.FromResult(new CopilotProcessResult(0, "OK"));
+        });
+        await client.SendAsync(installed.Path, "model", "synthetic", AIRequest.ConnectionTest("Check") with { ReasoningEffort = effort }, TestContext.Current.CancellationToken);
+        var defaults = new CopilotTextClient((start, _, _) =>
+        {
+            Assert.DoesNotContain(start.ArgumentList, value => value.StartsWith("--reasoning-effort", StringComparison.Ordinal));
+            return Task.FromResult(new CopilotProcessResult(0, "OK"));
+        });
+        await defaults.SendAsync(installed.Path, "model", "synthetic", AIRequest.ConnectionTest("Check"), TestContext.Current.CancellationToken);
+    }
+
     [Theory]
     [InlineData("HTTP 413 request too large")]
     [InlineData("ECONNRESET")]

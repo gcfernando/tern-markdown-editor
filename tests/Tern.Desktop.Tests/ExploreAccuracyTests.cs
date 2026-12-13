@@ -9,7 +9,7 @@ namespace Tern.Desktop.Tests;
 /// <summary>Copies the repository's own .md files, asks positive and false questions, and prints a score report.</summary>
 public sealed partial class ExploreAccuracyTests(ITestOutputHelper output)
 {
-    private static readonly string[] Skipped = ["bin", "obj", "TestMe", ".git", "node_modules", "Tern_Requirment"];
+    private static readonly string[] Skipped = ["bin", "obj", "artifacts", "TestMe", ".git", "node_modules", "Tern_Requirment"];
 
     [GeneratedRegex(@"^#{1,3}\s+(.+?)\s*#*\s*$", RegexOptions.Multiline)]
     private static partial Regex HeadingRegex();
@@ -117,7 +117,8 @@ public sealed partial class ExploreAccuracyTests(ITestOutputHelper output)
         Say($"Positive questions : {posPass}/{n} correct in top 3 ({(n == 0 ? 0 : 100 * posPass / n)}%), correct at #1: {top1}/{n} ({(n == 0 ? 0 : 100 * top1 / n)}%)");
         Say($"False questions    : {falsePass}/{m} correctly NOT answered with a 100% match ({100 * falsePass / m}%)");
         Say($"OVERALL            : {passed}/{total} ({(total == 0 ? 0 : 100 * passed / total)}%)");
-        File.WriteAllText(Path.Combine(root, "TestMe", "ExploreAccuracyReport.txt"), report.ToString());
+        var reportDirectory = Directory.CreateDirectory(Path.Combine(root, "artifacts", "test-results"));
+        File.WriteAllText(Path.Combine(reportDirectory.FullName, "ExploreAccuracyReport.txt"), report.ToString());
         Assert.True(passed * 100 >= 98 * total, $"Retrieval accuracy {passed}/{total} is below 98%.");
     }
 }
