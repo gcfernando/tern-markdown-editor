@@ -109,7 +109,7 @@ public partial class MainWindow
     private WriteWithAIWindow? _writingWindow;
     internal AIPromptPanel? WritingPanel => _writingWindow?.Panel;
 
-    internal void ShowAIWritingPrompt(string? initialAction = null, string? instruction = null, string? preferredScope = null)
+    internal void ShowAIWritingPrompt(string? initialAction = null, string? instruction = null, string? preferredScope = null, string? codeLanguage = null)
     {
         if (!RequireNetwork()) return;
         if (_shown is not { IsReadOnly: false } tab || !CanRunCommand(CommandIds.AskAI)) return;
@@ -120,7 +120,8 @@ public partial class MainWindow
         var selection = (Start: Editor.SelectionStart, Length: Editor.IsEffectivelyVisible ? Editor.SelectionLength : 0);
         var caret = Editor.CaretOffset;
         // A selection is the user's stated target, so the whole note is offered only without one.
-        var scopes = selection.Length > 0 ? new[] { "Selected text", "Instruction only" } : new[] { "Entire document", "Instruction only" };
+        if (codeLanguage is not null && selection.Length == 0) return;
+        var scopes = codeLanguage is not null ? new[] { "Selected text" } : selection.Length > 0 ? new[] { "Selected text", "Instruction only" } : new[] { "Entire document", "Instruction only" };
         var scope = new ComboBox { ItemsSource = scopes, SelectedIndex = Math.Max(0, Array.IndexOf(scopes, preferredScope)) };
         AutomationProperties.SetName(scope, "AI text scope");
         var action = initialAction;
@@ -181,6 +182,8 @@ public partial class MainWindow
             var newline = tab.Session.Format.NewLineText;
             var markdown = AIWorkspaceService.MarkdownResponse(textPolicy.Restore(response)).ReplaceLineEndings(newline);
             if (string.IsNullOrWhiteSpace(markdown)) throw new InvalidOperationException(AIConfig.Message("err.mainWindow.aiReturnedNoMarkdownYourNoteHasNotChanged"));
+            if (codeLanguage is not null && !Tern.PreviewView.CodeSyntaxHighlighter.PreservesCode(original, markdown, codeLanguage))
+                throw new InvalidOperationException("The formatter changed code characters, a quoted literal or a comment. Generate another suggestion to review a formatting-only edit.");
             var offset = range.Start;
             string? copyText = null;
             if (insert)
@@ -216,7 +219,7 @@ public partial class MainWindow
                     Editor.CaretOffset = caret;
                     Editor.Select(selection.Start, selection.Length);
                 }
-                ShowAIWritingPrompt(action, question, current ? scope?.SelectedItem as string : null);
+                if (codeLanguage is null || current) ShowAIWritingPrompt(action, question, current ? scope?.SelectedItem as string : null, codeLanguage);
             }, tab, insert, copyText, canApply: TargetIsCurrent, reanchorInsert: () => ReviewAtCurrentCursor(copyText ?? markdown));
             return "Suggestion ready for review.";
         }, () => closeWriting(), () => ShowAIConnectionsAsync(_writingWindow ?? (Window)this), SelectAIConnection, WritingShortcut(),
@@ -371,7 +374,7 @@ public partial class MainWindow
             var response = await _aiWorkspace.SendAsync(profile.Id, plan.Request, token);
             var answer = GuideQuestionPrompt.Resolve(_shell.Registry, question, plan, response, cancellationToken: token);
             return (answer.NoMatch ? "No matching installed guide was identified.\n\n" :
-                answer.Matched ? "Installed Tern guide\n\n" : "The service's answer could not be checked. Closest installed guide:\n\n") + answer.Text;
+                answer.Matched ? "Installed Tern guide\n\n" : "The service's answer could not be checked.\n\n") + answer.Text;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { return "Provider timed out. Installed Tern guide · offline answer\n\n" + GuideQuestionPrompt.OfflineAnswer(_shell.Registry, question, cancellationToken: token); }

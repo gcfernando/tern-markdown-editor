@@ -34,6 +34,42 @@ public sealed partial class AIWritingWorkflowTests
     private const string SecondId = "22222222222222222222222222222222";
 
     [AvaloniaFact]
+    public async Task Format_code_sends_only_the_block_after_generate_and_reviews_before_applying()
+    {
+        var requests = new List<string>();
+        using var f = Fixture(async (request, token) =>
+        {
+            requests.Add(await request.Content!.ReadAsStringAsync(token));
+            return Reply("fn main() {\n    return;\n}");
+        });
+        const string source = "surrounding-private-prose\n\n```zig\nfn main(){return;}\n```";
+        var tab = f.Shell.NewDocument(source);
+        Pump(f.Window);
+        f.Window.EditorControl.Select(source.IndexOf("return", StringComparison.Ordinal), 0);
+        await f.Window.RunCommandAsync(CommandIds.FormatCodeBlock);
+        var panel = Assert.IsType<AIPromptPanel>(f.Window.WritingPanel);
+        Pump(f.Window);
+        Assert.Equal("Selected text", Assert.Single(Find<ComboBox>(panel, "AI text scope").Items));
+        Assert.Empty(requests);
+        var generate = Find<Button>(panel, "Generate AI suggestion");
+        await Until(() => generate.IsEnabled);
+        Click(generate);
+        var status = Find<TextBlock>(panel, "AI writing status");
+        for (var i = 0; i < 250 && !f.Window.OverlayLayer.Children.OfType<AIEditReview>().Any(); i++)
+        {
+            Pump(f.Window);
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+        Assert.True(f.Window.OverlayLayer.Children.OfType<AIEditReview>().Any(), $"Requests: {requests.Count}. {status.Text}");
+        var review = Assert.Single(f.Window.OverlayLayer.Children.OfType<AIEditReview>());
+        Assert.Equal(source, tab.CurrentText);
+        Assert.All(requests, body => Assert.DoesNotContain("surrounding-private-prose", body));
+        Click(ButtonNamed(review, "Apply changes"));
+        Assert.Contains("    return;", tab.CurrentText);
+        Assert.StartsWith("surrounding-private-prose", tab.CurrentText);
+    }
+
+    [AvaloniaFact]
     public async Task Write_with_AI_opens_as_a_standard_window_with_guidance_and_saved_geometry()
     {
         using var f = Fixture((_, _) => Task.FromResult(Reply("Unused")));
@@ -1200,7 +1236,7 @@ public sealed partial class AIWritingWorkflowTests
     }
 
     [AvaloniaFact]
-    public async Task Tutor_replaces_unverifiable_model_claims_with_installed_guide_steps()
+    public async Task Tutor_requests_clarification_for_unverifiable_model_claims()
     {
         using var f = Fixture((_, _) => Task.FromResult(Reply("""{"featureIds":["not.a.real.command"],"text":"Click Secret Admin Ctrl+Alt+X"}""")));
         using var tutor = new HelpTutorView(f.Window.AIWorkspace, f.Shell.Registry, () => Task.CompletedTask, null, null, _ => { }, null);
@@ -1246,14 +1282,14 @@ public sealed partial class AIWritingWorkflowTests
             await Until(() => requests.Count == 1 && tutor.SendButton.IsEnabled && tutor.Transcript.IsVisible);
 
             tutor.Question.Text = followUp;
+            Assert.False(tutor.Transcript.IsVisible);
             Click(tutor.SendButton);
-            await Until(() => requests.Count == 2 && tutor.SendButton.IsEnabled);
-            Assert.Contains(feature.Id, requests[1], StringComparison.Ordinal);
-            Assert.Contains(followUp, requests[1], StringComparison.Ordinal);
-            Assert.DoesNotContain(firstQuestion, requests[1], StringComparison.Ordinal);
-            Assert.DoesNotContain("PRIVATE_ANSWER_CANARY", requests[1], StringComparison.Ordinal);
-            Assert.DoesNotContain("PRIVATE NOTE CANARY", requests[1], StringComparison.Ordinal);
-            Assert.Contains(feature.Name, tutor.Transcript.Text, StringComparison.Ordinal);
+            await Until(() => tutor.SendButton.IsEnabled && tutor.Transcript.IsVisible);
+            Assert.Single(requests);
+            Assert.DoesNotContain(firstQuestion, tutor.Transcript.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("PRIVATE_ANSWER_CANARY", tutor.Transcript.Text, StringComparison.Ordinal);
+            Assert.Contains(followUp, tutor.Transcript.Text, StringComparison.Ordinal);
+            Assert.Contains("PDF", tutor.Transcript.Text, StringComparison.OrdinalIgnoreCase);
         }
         finally { window.Close(); }
     }
@@ -1277,7 +1313,7 @@ public sealed partial class AIWritingWorkflowTests
             tutor.Question.Text = "Where is that button?";
             Click(tutor.SendButton);
             await Until(() => tutor.Transcript.Text?.Contains("Where is that button?", StringComparison.Ordinal) == true);
-            Assert.Contains("How do I export a PDF?", tutor.Transcript.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("How do I export a PDF?", tutor.Transcript.Text, StringComparison.Ordinal);
             Assert.Contains("export", tutor.Transcript.Text, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(0, calls);
         }
@@ -1324,7 +1360,7 @@ public sealed partial class AIWritingWorkflowTests
             Click(tutor.SendButton);
             await Until(() => tutor.Transcript.IsVisible);
 
-            Click(tutor.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "Start new conversation")));
+            Click(tutor.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "New question")));
             Assert.Equal("Find guide steps", tutor.SendButton.Content);
             Assert.Contains("Find guide steps", Find<TextBlock>(tutor, "Next step guidance").Text, StringComparison.Ordinal);
             Assert.Empty(tutor.Question.Text ?? "");
@@ -1584,15 +1620,8 @@ public sealed partial class AIWritingWorkflowTests
             Assert.Contains("meeting-notes.pdf", tutor.Transcript.Text, StringComparison.Ordinal);
             Assert.Contains("Choose the output", tutor.Transcript.Text, StringComparison.Ordinal);
             if (offline) Assert.Empty(requests);
-            else
-            {
-                Assert.Equal(2, requests.Count);
-                using var sent = JsonDocument.Parse(requests[1]);
-                var messages = string.Join('\n', sent.RootElement.GetProperty("messages").EnumerateArray()
-                    .Select(message => message.GetProperty("content").GetString()));
-                Assert.DoesNotContain(first, messages, StringComparison.Ordinal);
-                Assert.Contains(followup, messages, StringComparison.Ordinal);
-            }
+            else Assert.Single(requests);
+            Assert.DoesNotContain(first, tutor.Transcript.Text, StringComparison.Ordinal);
         }
         finally { window.Close(); }
     }
@@ -1668,7 +1697,7 @@ public sealed partial class AIWritingWorkflowTests
             tutor.Connections.SelectedIndex = 0;
             tutor.Question.Text = "How do I export a PDF?"; Click(tutor.SendButton);
             await Until(() => tutor.SendButton.IsEnabled && tutor.Transcript.IsVisible);
-            var previous = tutor.Transcript.Text;
+            Assert.NotNull(tutor.Transcript.Text);
             tutor.Question.Text = "How do I search a note?"; Click(tutor.SendButton);
             await requested.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             Assert.False(tutor.SendButton.IsEnabled);
@@ -1684,7 +1713,7 @@ public sealed partial class AIWritingWorkflowTests
             else
             {
                 await Until(() => tutor.SendButton.IsEnabled);
-                Assert.Equal(previous, tutor.Transcript.Text);
+                Assert.Null(tutor.Transcript.Text);
                 Assert.Equal("How do I search a note?", tutor.Question.Text);
                 Assert.Contains("canceled", Find<TextBlock>(tutor, "Tern help status").Text, StringComparison.OrdinalIgnoreCase);
             }
@@ -1717,7 +1746,7 @@ public sealed partial class AIWritingWorkflowTests
             tutor.Question.Text = "How do I export a PDF?";
             Click(tutor.SendButton);
             await Until(() => tutor.SendButton.IsEnabled && tutor.Transcript.IsVisible);
-            var previous = tutor.Transcript.Text;
+            Assert.NotNull(tutor.Transcript.Text);
             tutor.Question.Text = "How do I search a note?";
             Click(tutor.SendButton);
             await requested.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -1726,7 +1755,7 @@ public sealed partial class AIWritingWorkflowTests
             late.SetResult(Reply(reply));
             await Until(() => tutor.SendButton.IsEnabled);
 
-            Assert.Equal(previous, tutor.Transcript.Text);
+            Assert.Null(tutor.Transcript.Text);
             Assert.Equal("How do I make a checklist?", tutor.Question.Text);
             Assert.Contains("question changed", Find<TextBlock>(tutor, "Tern help status").Text, StringComparison.OrdinalIgnoreCase);
         }
@@ -1826,7 +1855,7 @@ public sealed partial class AIWritingWorkflowTests
             tutor.Question.Text = "How do I save a note?";
             Click(tutor.SendButton);
             await Until(() => tutor.SendButton.IsEnabled && tutor.Transcript.IsVisible);
-            var previous = tutor.Transcript.Text;
+            Assert.NotNull(tutor.Transcript.Text);
             tutor.UseOffline.IsChecked = false;
             var longQuestion = "How do I export a PDF? " + new string('x', 30_000);
             tutor.Question.Text = longQuestion;
@@ -1847,7 +1876,7 @@ public sealed partial class AIWritingWorkflowTests
             await Until(() => tutor.SendButton.IsEnabled);
 
             Assert.Equal(0, calls);
-            Assert.Equal(previous, tutor.Transcript.Text);
+            Assert.Null(tutor.Transcript.Text);
             Assert.Equal(action == "edit" ? "How do I make a checklist?" : longQuestion, tutor.Question.Text);
             Assert.Contains(action == "edit" ? "question changed" : action == "cancel" ? "canceled" : "destination changed",
                 Find<TextBlock>(tutor, "Tern help status").Text, StringComparison.OrdinalIgnoreCase);

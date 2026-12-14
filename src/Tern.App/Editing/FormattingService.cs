@@ -12,7 +12,7 @@ public static class FormattingService
         CommandIds.Bold, CommandIds.Italic, CommandIds.InlineCode, CommandIds.Strikethrough, CommandIds.InsertLink,
         CommandIds.HeadingUp, CommandIds.HeadingDown, CommandIds.ToggleQuote, CommandIds.ToggleBullet,
         CommandIds.ToggleNumbered, CommandIds.ToggleTask, CommandIds.InsertTable, CommandIds.ToggleTaskAtCaret,
-        CommandIds.InsertCodeBlock, CommandIds.InsertRule, CommandIds.Heading1, CommandIds.Heading2, CommandIds.Heading3,
+        CommandIds.InsertCodeBlock, CommandIds.InsertRule, CommandIds.Paragraph, CommandIds.Heading1, CommandIds.Heading2, CommandIds.Heading3, CommandIds.Heading4, CommandIds.Heading5, CommandIds.Heading6,
         CommandIds.Indent, CommandIds.Outdent,
     ];
 
@@ -24,6 +24,9 @@ public static class FormattingService
     {
         var start = Math.Clamp(selectionStart, 0, text.Length);
         var length = Math.Clamp(selectionLength, 0, text.Length - start);
+        var marker = commandId switch { CommandIds.Bold => "**", CommandIds.Italic => "*",
+            CommandIds.Strikethrough => "~~", _ => null };
+        if (marker is not null && CharacterStyle.RemoveStyle(text, start, length, marker) is { } removal) return removal;
         return commandId switch
         {
             CommandIds.Bold => Formatting.ToggleInline(text, start, length, "**"),
@@ -31,11 +34,15 @@ public static class FormattingService
             CommandIds.InlineCode => ToggleInlineCode(text, start, length),
             CommandIds.Strikethrough => Formatting.ToggleInline(text, start, length, "~~"),
             CommandIds.InsertLink => Formatting.InsertLink(text, start, length),
-            CommandIds.Heading1 => Formatting.SetHeadingLevel(text, start, 1),
-            CommandIds.Heading2 => Formatting.SetHeadingLevel(text, start, 2),
-            CommandIds.Heading3 => Formatting.SetHeadingLevel(text, start, 3),
-            CommandIds.HeadingUp => Formatting.ShiftHeadingLevel(text, start, -1),
-            CommandIds.HeadingDown => Formatting.ShiftHeadingLevel(text, start, 1),
+            CommandIds.Paragraph => Formatting.StyleParagraphs(text, start, length, 0),
+            CommandIds.Heading1 => Formatting.StyleParagraphs(text, start, length, 1),
+            CommandIds.Heading2 => Formatting.StyleParagraphs(text, start, length, 2),
+            CommandIds.Heading3 => Formatting.StyleParagraphs(text, start, length, 3),
+            CommandIds.Heading4 => Formatting.StyleParagraphs(text, start, length, 4),
+            CommandIds.Heading5 => Formatting.StyleParagraphs(text, start, length, 5),
+            CommandIds.Heading6 => Formatting.StyleParagraphs(text, start, length, 6),
+            CommandIds.HeadingUp => Formatting.StyleParagraphs(text, start, length, -1, relative: true),
+            CommandIds.HeadingDown => Formatting.StyleParagraphs(text, start, length, 1, relative: true),
             CommandIds.ToggleQuote => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Quote),
             CommandIds.ToggleBullet => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Bullet),
             CommandIds.ToggleNumbered => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Numbered),
@@ -97,7 +104,7 @@ public static class FormattingService
         return new EditResult([new TextEdit(start, length, insertion)], start + prefix.Length + 2, table.Header[0].Length);
     }
 
-    public static EditResult InsertBlock(string text, int start, int length, string newline, bool code)
+    public static EditResult InsertBlock(string text, int start, int length, string newline, bool code, bool selectLanguage = false)
     {
         var selected = text.Substring(start, length);
         // A fence longer than any run in the selection cannot be closed by its contents.
@@ -105,8 +112,11 @@ public static class FormattingService
         foreach (var c in selected) { run = c == '`' ? run + 1 : 0; longest = Math.Max(longest, run); }
         var fence = new string('`', Math.Max(3, longest + 1));
         var prefix = start == 0 ? string.Empty : newline + newline;
-        var body = code ? fence + newline + selected + (selected.EndsWith(newline, StringComparison.Ordinal) ? string.Empty : newline) + fence : "---";
+        var language = code && selectLanguage ? "text" : string.Empty;
+        var body = code ? fence + language + newline + selected + (selected.EndsWith(newline, StringComparison.Ordinal) ? string.Empty : newline) + fence : "---";
         var insertion = prefix + body + newline + newline;
+        if (code && language.Length > 0)
+            return new EditResult([new TextEdit(start, length, insertion)], start + prefix.Length + fence.Length, language.Length);
         return new EditResult([new TextEdit(start, length, insertion)],
             start + prefix.Length + (code ? fence.Length + newline.Length : body.Length + newline.Length + newline.Length), code ? selected.Length : 0);
     }

@@ -2,6 +2,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Tern.Domain\Tern.Domain.csproj" />
+    <EmbeddedResource Include="fence-languages.txt" LogicalName="Tern.Markdown.fence-languages.txt" />
+    <EmbeddedResource Include="fence-vocabulary.txt" LogicalName="Tern.Markdown.fence-vocabulary.txt" />
+    <EmbeddedResource Include="../../licenses/upstream/Pygments/LICENSE" LogicalName="Tern.Markdown.Pygments.LICENSE" />
     <PackageReference Include="Markdig" />
   </ItemGroup>
 

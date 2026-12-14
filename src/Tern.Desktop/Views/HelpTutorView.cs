@@ -35,7 +35,6 @@ internal sealed class HelpTutorView : UserControl, IDisposable
     private readonly Func<string, bool>? _canOpen;
     private readonly Action<FeatureHelp> _lesson;
     private readonly Action<string>? _practice;
-    private readonly List<(string Question, string Answer)> _turns = [];
     private string[] _lastFeatureIds = [];
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _request;
@@ -64,7 +63,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         AutomationProperties.SetName(Connections, "Help AI connection");
         AutomationProperties.SetName(UseOffline, "Use offline guides only");
         Question.SetAutomationName("Tutor question");
-        AutomationProperties.SetName(Transcript, "Tutor conversation transcript");
+        AutomationProperties.SetName(Transcript, "Current Tern answer");
         AutomationProperties.SetName(_destination, "Help AI destination and capability");
         AutomationProperties.SetName(_provisional, "Incomplete guide selection");
         _provisional.IsVisible = false;
@@ -76,6 +75,12 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             if (!_disposed)
             {
                 _questionVersion++;
+                if (Transcript.IsVisible)
+                {
+                    Transcript.Text = null;
+                    _references.Children.Clear();
+                    _status.Text = "Choose Send question or Find guide steps for your new question.";
+                }
                 if (_request is { IsCancellationRequested: false } request)
                 {
                     _generation++;
@@ -104,9 +109,9 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         setup.Click += async (_, _) => { await configure(); workspace.Reload(); };
         var cancel = new Button { Content = "Cancel answer", IsEnabled = false };
         cancel.Click += (_, _) => _request?.Cancel();
-        var clear = new Button { Content = "Start new conversation" };
-        clear.Click += (_, _) => { _generation++; _request?.Cancel(); _provisional.IsVisible = false; _turns.Clear(); _lastFeatureIds = []; Transcript.Text = ""; _references.Children.Clear(); Question.Text = ""; _status.Text = "New conversation. Enter a Tern question."; _guidance.Message = "Type a question about Tern, then choose the button shown: Find guide steps or Send question."; Question.Focus(); };
-        var copy = new Button { Content = "Copy conversation" };
+        var clear = new Button { Content = "New question" };
+        clear.Click += (_, _) => { _generation++; _request?.Cancel(); _provisional.IsVisible = false; _lastFeatureIds = []; Transcript.Text = ""; _references.Children.Clear(); Question.Text = ""; _status.Text = "Enter a new Tern question."; _guidance.Message = "Type a question about Tern, then choose the button shown: Find guide steps or Send question."; Question.Focus(); };
+        var copy = new Button { Content = "Copy answer" };
         clear.IsEnabled = copy.IsEnabled = false;
         Transcript.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) clear.IsEnabled = copy.IsEnabled = Transcript.IsVisible; };
         copy.Click += async (_, _) =>
@@ -122,7 +127,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _status.Text = "The Help selection could not be saved. " + Tern.App.Shell.UserProblem.Plain(ex); }
             if (_conversationProfile != selected?.Id)
             {
-                _generation++; _request?.Cancel(); _provisional.IsVisible = false; _turns.Clear(); _lastFeatureIds = []; Transcript.Text = ""; Transcript.IsVisible = false; _references.Children.Clear();
+                _generation++; _request?.Cancel(); _provisional.IsVisible = false; _lastFeatureIds = []; Transcript.Text = ""; Transcript.IsVisible = false; _references.Children.Clear();
                 _conversationProfile = selected?.Id;
 
                 _status.Text = "Each request starts fresh. Earlier questions and answers are not sent.";
@@ -136,10 +141,11 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             var exactQuestion = Question.Text;
             var candidate = UseOffline.IsChecked != true && workspace.NetworkAllowed?.Invoke() != false
                 && Connections.SelectedItem is WorkspaceConnection { CanWrite: true } connection ? connection : null;
-            var previousTurns = _turns.ToArray();
-            var previousFeatureIds = _lastFeatureIds.ToArray();
-            var useWorker = exactQuestion.Length > InlineDestinationQuestionLength
-                || previousTurns.Any(turn => turn.Question.Length > InlineDestinationQuestionLength || turn.Answer.Length > InlineDestinationQuestionLength);
+            var previousFeatureIds = _lastFeatureIds;
+            var useWorker = exactQuestion.Length > InlineDestinationQuestionLength;
+            Transcript.Text = null;
+            _references.Children.Clear();
+            _lastFeatureIds = [];
             var preparationStarting = QuestionPreparationStarting;
             var generation = ++_generation;
             using var request = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token); _request = request;
@@ -167,7 +173,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
                 var selected = plan is { OfferedIds.Count: > 0 } ? candidate : null;
                 if (selected is null || plan is null)
                 {
-                    await ShowOfflineAnswer(exactQuestion, generation, snapshot, previousTurns, useWorker, request.Token,
+                    await ShowOfflineAnswer(exactQuestion, generation, snapshot, useWorker, request.Token,
                         features: prepared.LocalAnswer is null ? prepared.Context : [], forcedAnswer: prepared.LocalAnswer);
                     return;
                 }
@@ -236,10 +242,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
                     {
                         request.Token.ThrowIfCancellationRequested();
                         var answer = GuideQuestionPrompt.Resolve(snapshot.Registry, exactQuestion, plan, response, request.Token);
-                        var text = SimpleFollowUp(snapshot.Registry, exactQuestion, answer.Features, previousTurns, request.Token) ?? answer.Text;
-                        var turns = previousTurns.Append((Question: exactQuestion, Answer: text)).TakeLast(8).ToList();
-                        request.Token.ThrowIfCancellationRequested();
-                        return (answer, turns, display: FormatTranscript(turns));
+                        return (answer, localGuideIds: FollowUpGuides(answer.Features, exactQuestion), display: FormatAnswer(exactQuestion, answer.Text));
                     }, request.Token);
                     request.Token.ThrowIfCancellationRequested();
                     if (_disposed || generation != _generation || !CanUseSnapshot(snapshot, generation) || !TargetIsCurrent()) return;
@@ -249,28 +252,27 @@ internal sealed class HelpTutorView : UserControl, IDisposable
                         return;
                     }
                     var answer = completed.answer;
-                    _turns.Clear(); _turns.AddRange(completed.turns);
-                    _lastFeatureIds = answer.Features.Select(feature => feature.Id).ToArray();
+                    _lastFeatureIds = completed.localGuideIds;
 
                     _status.Text = answer.NoMatch
                         ? "No matching installed guide was identified. Name the feature or describe the task."
                         : answer.Matched
                         ? "The selected steps come from Tern's installed guides. No note was changed."
-                        : "The service's answer could not be checked. The closest installed guide is shown instead; check that it matches your question.";
+                        : "The service's answer could not be checked. Name the command or describe the result you want.";
                     _status.Text += DisplayLimitNotice();
-                    _guidance.Message = "Read the answer below. Ask a follow-up, copy these answers, or open a related guide.";
+                    _guidance.Message = "Each AI question stands alone. Include the feature name when asking for another example.";
                     PopulateReferences(answer.Features);
                 }
                 catch (OperationCanceledException) when (!request.IsCancellationRequested)
                 {
                     if (!_disposed && generation == _generation && CanUseSnapshot(snapshot, generation))
-                        await ShowOfflineAnswer(exactQuestion, generation, snapshot, previousTurns, useWorker, request.Token,
+                        await ShowOfflineAnswer(exactQuestion, generation, snapshot, useWorker, request.Token,
                             "The provider timed out.", prepared.Context);
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
                 {
                     if (!_disposed && generation == _generation && CanUseSnapshot(snapshot, generation))
-                        await ShowOfflineAnswer(exactQuestion, generation, snapshot, previousTurns, useWorker, request.Token,
+                        await ShowOfflineAnswer(exactQuestion, generation, snapshot, useWorker, request.Token,
                             Tern.App.Shell.UserProblem.Plain(ex), prepared.Context);
                 }
             }
@@ -296,7 +298,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         ToolTip.SetTip(browse, "Offline help remembers the last guide for simple follow-up questions.");
         browse.Click += (_, _) => { if (this.FindAncestorOfType<Window>() is { } window && window.Content is TabControl tabs) tabs.SelectedIndex = 0; };
         var conversation = GuideParts.ButtonRow(clear, copy, privacyButton, browse); conversation.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left;
-        AutomationProperties.SetName(conversation, "Conversation options");
+        AutomationProperties.SetName(conversation, "Question options");
         var notice = _offlineNotice;
         var header = GuideParts.Vertical(GuideParts.Title("Ask about Tern"), notice, GuideParts.Caption("AI connection · shared across Tern"), connectionRow, UseOffline, _destination, conversation);
         header[!StackPanel.SpacingProperty] = GuideParts.Space(8).ToBinding();
@@ -355,7 +357,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         Connections.SelectedItem = _workspace.HelpSelectedConnection;
         _refreshing = false;
         if (_conversationProfile != _workspace.HelpSelectedId || previous is not null && !Equals(previous, Connections.SelectedItem))
-        { _generation++; _request?.Cancel(); _provisional.IsVisible = false; _turns.Clear(); _lastFeatureIds = []; Transcript.Text = ""; Transcript.IsVisible = false; _references.Children.Clear(); _conversationProfile = _workspace.HelpSelectedId; _status.Text = "The connection changed. Your question is kept; review the destination before sending."; }
+        { _generation++; _request?.Cancel(); _provisional.IsVisible = false; _lastFeatureIds = []; Transcript.Text = ""; Transcript.IsVisible = false; _references.Children.Clear(); _conversationProfile = _workspace.HelpSelectedId; _status.Text = "The connection changed. Your question is kept; review the destination before sending."; }
         _sizeProblem = null;
         UpdateDestination();
     }
@@ -400,7 +402,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             : _workspace.Connections.Count == 0
             ? "No AI connection is configured. Use the installed guides locally, or configure a connection for AI-assisted guide selection."
             : offline ? "Offline guides are selected. AI-assisted guide selection requires a text-generation connection."
-            : "Your question is sent to the selected service only when you choose Send question. Avoid passwords and confidential information.";
+            : "Send question shares this question and matching guide entries. Earlier questions and answers stay in this window.";
         SendButton.Content = offline ? "Find guide steps" : "Send question";
         _sizeProblem = !offline && Connections.SelectedItem is WorkspaceConnection selected
             ? GuideQuestionPrompt.MinimumSizeProblem(question, _workspace.SendCharactersFor(selected.Id))
@@ -412,7 +414,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
     }
 
     private static bool IsLocalQuestion(string question) =>
-        GuideQuestionPrompt.LocalAnswer(question) is not null || GuideQuestionPrompt.PrefersOffline(question);
+        GuideQuestionPrompt.LocalAnswer(question) is not null || GuideQuestionPrompt.IsFollowUp(question) || GuideQuestionPrompt.PrefersOffline(question);
 
     private async Task CheckDestinationAsync(string question, int version)
     {
@@ -489,7 +491,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         token.ThrowIfCancellationRequested();
         if (!GuideQuestionPrompt.CanAnswer(registry, question, token) && !followUp)
             return new(GuideQuestionPrompt.ScopeMessage, localAnswer, context, null);
-        if (localAnswer is not null || candidate is null || GuideQuestionPrompt.PrefersOffline(question, token))
+        if (followUp || localAnswer is not null || candidate is null || GuideQuestionPrompt.PrefersOffline(question, token))
             return new(null, localAnswer, context, null);
         token.ThrowIfCancellationRequested();
         try
@@ -529,7 +531,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
     }
 
     private static string? SimpleFollowUp(CommandRegistry registry, string question, IReadOnlyList<FeatureHelp> features,
-        IReadOnlyList<(string Question, string Answer)> previousTurns, CancellationToken token)
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!GuideQuestionPrompt.IsFollowUp(question, token) || features.Count != 1)
@@ -537,13 +539,13 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         if (GuideQuestionPrompt.WantsFirstStep(question, token))
             return GuideQuestionPrompt.FirstStepAnswer(features[0]);
         if (!GuideQuestionPrompt.WantsSimplerSteps(question, token)) return null;
-        var previous = previousTurns.LastOrDefault(turn => !GuideQuestionPrompt.IsFollowUp(turn.Question, token)).Question;
+        var topic = features[0].Name;
         token.ThrowIfCancellationRequested();
-        return previous is null ? null : GuideQuestionPrompt.SimplerAnswer(registry, features[0], previous, token);
+        return GuideQuestionPrompt.SimplerAnswer(registry, features[0], topic, token);
     }
 
     private async Task ShowOfflineAnswer(string question, int generation, RegistrySnapshot snapshot,
-        IReadOnlyList<(string Question, string Answer)> previousTurns, bool useWorker, CancellationToken token, string? failure = null,
+        bool useWorker, CancellationToken token, string? failure = null,
         IReadOnlyList<FeatureHelp>? features = null, string? forcedAnswer = null)
     {
         var completed = await RunQuestionWorkAsync(useWorker, () =>
@@ -551,11 +553,9 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             token.ThrowIfCancellationRequested();
             var related = features ?? GuideQuestionPrompt.Relevant(snapshot.Registry, question, token).Take(1).ToArray();
             token.ThrowIfCancellationRequested();
-            var answer = forcedAnswer ?? SimpleFollowUp(snapshot.Registry, question, related, previousTurns, token)
-                ?? (related.Count > 0 ? GuideQuestionPrompt.Format(related) : GuideQuestionPrompt.OfflineAnswer(snapshot.Registry, question, token));
-            var turns = previousTurns.Append((Question: question, Answer: answer + "\n\n*Installed Tern guide · offline answer*")).TakeLast(8).ToList();
-            token.ThrowIfCancellationRequested();
-            return (related, turns, display: FormatTranscript(turns));
+            var answer = forcedAnswer ?? SimpleFollowUp(snapshot.Registry, question, related, token)
+                ?? (related.Count > 0 ? GuideQuestionPrompt.FormatForQuestion(related, question, token) : GuideQuestionPrompt.OfflineAnswer(snapshot.Registry, question, token));
+            return (related, localGuideIds: FollowUpGuides(related, question), display: FormatAnswer(question, answer + "\n\n*Installed Tern guide \u00b7 offline answer*"));
         }, token);
         token.ThrowIfCancellationRequested();
         if (_disposed || generation != _generation || !CanUseSnapshot(snapshot, generation)) return;
@@ -564,8 +564,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             CanUseSnapshot(snapshot, generation);
             return;
         }
-        _turns.Clear(); _turns.AddRange(completed.turns);
-        _lastFeatureIds = completed.related.Select(feature => feature.Id).ToArray();
+        _lastFeatureIds = completed.localGuideIds;
         PopulateReferences(completed.related);
         _status.Text = forcedAnswer is not null ? "No information was sent. Read the response below."
             : failure is null ? "Answered from the installed guides. No AI connection or network is needed."
@@ -574,12 +573,18 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         _guidance.Message = "Read the installed-guide answer below. You can copy it or choose a connection and send the question again.";
     }
 
-    private static string FormatTranscript(IEnumerable<(string Question, string Answer)> turns) =>
-        string.Join("\n\n---\n\n", turns.Reverse().Select(turn => "## Tern answer\n\n" + turn.Answer
-            + "\n\n### You asked\n\n> " + turn.Question.Replace("\n", "\n> ", StringComparison.Ordinal)));
+    private static string[] FollowUpGuides(IReadOnlyList<FeatureHelp> features, string question)
+    {
+        if (features is [var feature] && feature.Id == CommandIds.ExportAs && GuideQuery.Lesson(question) == "pdf")
+            return ["beginner.pdf"];
+        return features.Select(feature => feature.Id).ToArray();
+    }
+
+    private static string FormatAnswer(string question, string answer) =>
+        "## Tern answer\n\n" + answer + "\n\n### You asked\n\n> " + question.Replace("\n", "\n> ", StringComparison.Ordinal);
 
     private string DisplayLimitNotice() => Transcript.Preview.Document?.Truncated == true
-        ? " The conversation display is shortened; Copy conversation includes all retained turns." : "";
+        ? " The answer display is shortened. Copy answer includes the full response." : "";
     public void Dispose()
     {
         if (_disposed) return;
@@ -590,7 +595,6 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         _provisional.Text = "";
         _provisional.IsVisible = false;
         _lifetime.Dispose();
-        _turns.Clear();
         _lastFeatureIds = [];
         _references.Children.Clear();
         Transcript.Text = null;

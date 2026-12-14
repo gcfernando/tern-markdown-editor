@@ -172,6 +172,40 @@ public class EditTests
         Assert.Equal((5, 4), (unwrapped.SelectionStart, unwrapped.SelectionLength));
     }
 
+    [Theory]
+    [InlineData("*")]
+    [InlineData("**")]
+    [InlineData("~~")]
+    public void Emphasis_places_edge_whitespace_outside_its_markers(string marker)
+    {
+        const string text = "one word two";
+        var edit = Formatting.ToggleInline(text, 3, 6, marker);
+        Assert.Equal($"one {marker}word{marker} two", Apply(text, edit));
+    }
+
+    [Theory]
+    [InlineData("*")]
+    [InlineData("**")]
+    [InlineData("~~")]
+    public void Multiple_paragraphs_acquire_and_release_independent_inline_styles(string marker)
+    {
+        const string text = "one\r\n\r\n two";
+        var first = Formatting.ToggleInline(text, 0, text.Length, marker);
+        var styled = first.ApplyTo(text);
+        Assert.Equal(marker + "one" + marker + "\r\n\r\n " + marker + "two" + marker, styled);
+        var second = Formatting.ToggleInline(styled, first.SelectionStart, first.SelectionLength, marker);
+        Assert.Equal(text, second.ApplyTo(styled));
+    }
+
+    [Fact]
+    public void Typing_after_toggling_off_continues_after_the_closing_marker()
+    {
+        const string styled = "**word**";
+        var result = Formatting.ToggleInline(styled, 6, 0, "**");
+        Assert.Empty(result.Edits);
+        Assert.Equal(styled.Length, result.SelectionStart);
+    }
+
     [Fact]
     public void Selecting_the_markers_themselves_also_unwraps()
     {

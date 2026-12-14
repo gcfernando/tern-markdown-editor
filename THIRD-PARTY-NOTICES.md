@@ -4,6 +4,8 @@ Tern's own code is distributed under the [MIT License](LICENSE). Its libraries, 
 
 ## License texts and inventory
 
+The offline syntax-highlighting vocabulary includes terms derived from Pygments 2.19.1. The original BSD license and copyright notice accompany the data. [Pygments license](licenses/upstream/Pygments/LICENSE)
+
 The [license directory](https://github.com/gcfernando/tern-markdown-editor/tree/main/licenses) contains full texts, copied upstream/package notices and a [machine-readable dependency inventory](https://github.com/gcfernando/tern-markdown-editor/blob/main/licenses/dependency-inventory.json). The inventory was produced from the locked desktop project graph and includes build-only and non-Windows entries; the Windows package does not claim support for those other platforms. Upstream license documents are preserved rather than reformatted as project guides.
 
 The graph declares MIT, BSD-2-Clause and Apache-2.0 package licenses. Inter's font data separately uses the SIL Open Font License 1.1. SQLite's underlying database engine is public domain; the Microsoft and SQLitePCLRaw bindings have their own MIT and Apache-2.0 terms. Native Skia, HarfBuzz and ANGLE components include additional upstream notices supplied in their package files.

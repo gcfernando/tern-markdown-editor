@@ -6,6 +6,23 @@ namespace Tern.Desktop.Tests;
 
 public sealed class CopilotGuidePromptTests
 {
+    [Fact]
+    public void Ollama_help_requests_constrain_the_reply_to_the_current_offered_guides()
+    {
+        var plan = GuideQuestionPrompt.BuildPlan(CommandRegistry.CreateDefault(), "Which command exports a PDF?", false,
+            AIConnectionRules.DefaultSendCharacters, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Contains(CommandIds.ExportAs, plan.OfferedIds);
+        Assert.DoesNotContain("settings.ExportPreferences", plan.OfferedIds);
+        var adapter = AIProviders.Get("ollama-chat");
+        var wire = AIWireOptions.For(plan.Request, new Uri("http://localhost:11434/api/chat"), "test-model", adapter);
+        using var payload = System.Text.Json.JsonDocument.Parse(AIConnectionClient.SerializeRequest(adapter, "test-model", wire, false, null));
+        var field = payload.RootElement.GetProperty("format").GetProperty("properties").GetProperty("featureIds");
+        Assert.Equal(1, field.GetProperty("maxItems").GetInt32());
+        var ids = field.GetProperty("items").GetProperty("enum");
+        Assert.Equal(plan.OfferedIds, ids.EnumerateArray().Select(id => id.GetString()));
+        Assert.Equal(new[] { "system", "user" }, payload.RootElement.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("role").GetString()));
+    }
+
     [Theory]
     [InlineData("How to use AI for MD files")]
     [InlineData("How do I save my Markdown files?")]
@@ -48,7 +65,8 @@ public sealed class CopilotGuidePromptTests
         Assert.False(answer.Matched);
         Assert.DoesNotContain("Secret Admin", answer.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("Ctrl+Alt+X", answer.Text, StringComparison.Ordinal);
-        Assert.Contains("export", answer.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(answer.Features);
+        Assert.Contains("verifiable guide", answer.Text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -156,6 +174,15 @@ public sealed class CopilotGuidePromptTests
         var answer = GuideQuestionPrompt.OfflineAnswer(registry, question, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Contains(firstFact, answer, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(secondFact, answer, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Inline_code_example_shows_both_literal_source_and_rendered_output()
+    {
+        var answer = GuideQuestionPrompt.OfflineAnswer(CommandRegistry.CreateDefault(),
+            "How to write inline code, shoe me with example", TestContext.Current.CancellationToken);
+        Assert.Contains("```markdown\n`name`\n```", answer, StringComparison.Ordinal);
+        Assert.Contains("In Reading it appears as `name`", answer, StringComparison.Ordinal);
     }
 
     [Fact]

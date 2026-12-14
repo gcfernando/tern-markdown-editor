@@ -72,6 +72,8 @@ public partial class MainWindow
         var wrap = _shell.Settings.WordWrap;
         Editor.WordWrap = wrap && (!sourceLong || source?.WrapLongSourceLines == true);
         ReferenceEditor.WordWrap = wrap && (!referenceLong || reference?.WrapLongReferenceLines == true);
+        Editor.HorizontalScrollBarVisibility = Editor.WordWrap ? Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled : Avalonia.Controls.Primitives.ScrollBarVisibility.Auto;
+        ReferenceEditor.HorizontalScrollBarVisibility = ReferenceEditor.WordWrap ? Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled : Avalonia.Controls.Primitives.ScrollBarVisibility.Auto;
         SourceLongLineBanner.IsVisible = wrap && sourceLong;
         ReferenceLongLineBanner.IsVisible = wrap && referenceLong;
         SourceLongLineMessage.Text = source?.WrapLongSourceLines == true

@@ -60,7 +60,7 @@ public sealed class ReadmeIssueTests
         var window = new Window { Content = tutor, Width = 1000, Height = 1500 }; window.Show(f.Window); Pump(window);
         try
         {
-            var copy = tutor.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Copy conversation"));
+            var copy = tutor.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Copy answer"));
             Assert.False(copy.IsEnabled); Assert.True(tutor.Question.MinHeight >= 150);
             Assert.True(tutor.Connections.TranslatePoint(default, window)!.Value.Y < tutor.Question.TranslatePoint(default, window)!.Value.Y);
             Assert.True(copy.TranslatePoint(default, window)!.Value.Y < tutor.Question.TranslatePoint(default, window)!.Value.Y);

@@ -165,26 +165,32 @@
           <Separator />
           <MenuItem Header="{DynamicResource Tern.Command.app.settings}" Tag="app.settings" Click="OnMenuCommandClick" />
         </MenuItem>
-        <MenuItem Header="F_ormat">
-          <MenuItem Header="{DynamicResource Tern.Command.format.bold}" Tag="format.bold" Click="OnMenuCommandClick" />
-          <MenuItem Header="{DynamicResource Tern.Command.format.italic}" Tag="format.italic" Click="OnMenuCommandClick" />
-          <MenuItem Header="{DynamicResource Tern.Command.format.code}" Tag="format.code" Click="OnMenuCommandClick" />
-          <MenuItem Header="{DynamicResource Tern.Command.format.strikethrough}" Tag="format.strikethrough" Click="OnMenuCommandClick" />
+        <MenuItem Header="F_ormat" SubmenuOpened="OnFormatOpened">
+          <MenuItem x:Name="StyledSource" Header="Show styled Markdown in Source" ToggleType="CheckBox" Click="OnStyledSourceClick" />
           <Separator />
-          <MenuItem Header="Heading">
-            <MenuItem Header="{DynamicResource Tern.Command.format.heading1}" Tag="format.heading1" Click="OnMenuCommandClick" />
-            <MenuItem Header="{DynamicResource Tern.Command.format.heading2}" Tag="format.heading2" Click="OnMenuCommandClick" />
-            <MenuItem Header="{DynamicResource Tern.Command.format.heading3}" Tag="format.heading3" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.bold}" Tag="format.bold" FontWeight="Bold" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.italic}" Tag="format.italic" FontStyle="Italic" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.code}" Tag="format.code"  ToggleType="CheckBox" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.strikethrough}" Tag="format.strikethrough"  ToggleType="CheckBox" Click="OnMenuCommandClick" />
+          <Separator />
+          <MenuItem Header="Paragraph style">
+            <MenuItem Header="Normal text" Tag="format.paragraph" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+            <MenuItem Header="{DynamicResource Tern.Command.format.heading1}" Tag="format.heading1" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+            <MenuItem Header="{DynamicResource Tern.Command.format.heading2}" Tag="format.heading2" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+            <MenuItem Header="{DynamicResource Tern.Command.format.heading3}" Tag="format.heading3" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+            <MenuItem Header="{DynamicResource Tern.Command.format.heading4}" Tag="format.heading4" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+            <MenuItem Header="{DynamicResource Tern.Command.format.heading5}" Tag="format.heading5" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+            <MenuItem Header="{DynamicResource Tern.Command.format.heading6}" Tag="format.heading6" ToggleType="CheckBox" Click="OnMenuCommandClick" />
             <Separator />
             <MenuItem Header="{DynamicResource Tern.Command.format.headingUp}" Tag="format.headingUp" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.format.headingDown}" Tag="format.headingDown" Click="OnMenuCommandClick" />
           </MenuItem>
           <Separator />
-          <MenuItem Header="{DynamicResource Tern.Command.format.quote}" Tag="format.quote" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.quote}" Tag="format.quote" ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <Separator />
-          <MenuItem Header="{DynamicResource Tern.Command.format.bullet}" Tag="format.bullet" Click="OnMenuCommandClick" />
-          <MenuItem Header="{DynamicResource Tern.Command.format.numbered}" Tag="format.numbered" Click="OnMenuCommandClick" />
-          <MenuItem Header="{DynamicResource Tern.Command.format.task}" Tag="format.task" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.bullet}" Tag="format.bullet" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.numbered}" Tag="format.numbered" ToggleType="CheckBox" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.task}" Tag="format.task" ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.task.toggleAtCaret}" Tag="task.toggleAtCaret" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.format.indent}" Tag="format.indent" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.format.outdent}" Tag="format.outdent" Click="OnMenuCommandClick" />
@@ -227,6 +233,7 @@
           <MenuItem Header="{DynamicResource Tern.Command.insert.pasteImage}" Tag="insert.pasteImage" Click="OnMenuCommandClick" />
           <Separator />
           <MenuItem Header="{DynamicResource Tern.Command.insert.codeBlock}" Tag="insert.codeBlock" Click="OnMenuCommandClick" />
+          <MenuItem Header="{DynamicResource Tern.Command.format.codeBlock}" Tag="format.codeBlock" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.insert.rule}" Tag="insert.rule" Click="OnMenuCommandClick" />
         </MenuItem>
         <MenuItem Header="_View">
@@ -781,9 +788,10 @@
                       <Button Content="Link" Classes="flat" Tag="format.link" Click="OnMenuCommandClick" AutomationProperties.Name="Insert link" />
                       <Button Content="Image" Classes="flat" Tag="insert.image" Click="OnMenuCommandClick" AutomationProperties.Name="Insert image" />
                       <Button Content="Table" Classes="flat" Tag="insert.table" Click="OnMenuCommandClick" AutomationProperties.Name="Insert table" />
-                      <Button Content="Code" Classes="flat" Tag="insert.codeBlock" Click="OnMenuCommandClick" AutomationProperties.Name="Code block" />
+                      <Button Content="Code block" Classes="flat" Tag="insert.codeBlock" Click="OnMenuCommandClick" AutomationProperties.Name="Code block" />
                     </WrapPanel>
                     <Button x:Name="AuthoringMore" Content="More…" Classes="flat" AutomationProperties.Name="More formatting commands" />
+                    <Button x:Name="SourceWidthButton" Classes="flat" Click="OnSourceWidthClick" Content="Expand Source" />
                     <Button x:Name="TableActions" Content="Table tools" Classes="flat" IsVisible="False" AutomationProperties.Name="Table editing commands" />
                     <Button Classes="flat icon-button" views:Help.Feature="view.source" ToolTip.Tip="Help: Source view" Click="OnFeatureHelpClick" AutomationProperties.Name="Source editor help"><views:VectorIcon Kind="Help" /></Button>
                 </WrapPanel>
@@ -795,7 +803,7 @@
               </WrapPanel>
             </Border>
             <editing:AccessibleMarkdownEditor x:Name="Editor" Grid.Row="2" Background="Transparent" Foreground="{DynamicResource Tern.Text}"
-                           LineNumbersForeground="{DynamicResource Tern.Muted}" ShowLineNumbers="True" FontWeight="Normal" Padding="16,14,12,14"
+                           LineNumbersForeground="{DynamicResource Tern.Muted}" ShowLineNumbers="True" FontWeight="Normal" Padding="6,4,0,4"
                            HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                            AutomationProperties.Name="Markdown editor" />
             </Grid>

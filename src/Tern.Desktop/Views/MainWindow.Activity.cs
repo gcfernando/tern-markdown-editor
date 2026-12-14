@@ -14,12 +14,12 @@ public partial class MainWindow
         var close = new Button { Content = "Close activity" };
         close.Click += (_, _) => HideOverlay();
         var title = new TextBlock { Text = "Activity · this session", FontWeight = Avalonia.Media.FontWeight.SemiBold };
-        var activity = new ActivityPresenter(_shell.Activities);
+        var activity = new ActivityPresenter(_shell.Activities, async id => { HideOverlay(); await RunCommandAsync(id); });
         var panel = new Grid { [!Grid.RowSpacingProperty] = GuideParts.Space(12).ToBinding(), Margin = new Thickness(20),
             RowDefinitions = new("Auto,*,Auto"), Children = { title, activity, close } };
         Grid.SetRow(activity, 1);
         Grid.SetRow(close, 2);
-        var card = new Border { MaxWidth = 640, MaxHeight = Math.Max(160, Bounds.Height - 160), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+        var card = new Border { Width = Math.Min(600, Math.Max(200, Bounds.Width - 48)), HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center, MaxHeight = Math.Max(160, Bounds.Height - 160), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
             Child = panel, Classes = { "card" } };
         void FitCard(object? _, SizeChangedEventArgs __) => card.MaxHeight = Math.Max(160, Bounds.Height - 160);
         SizeChanged += FitCard;

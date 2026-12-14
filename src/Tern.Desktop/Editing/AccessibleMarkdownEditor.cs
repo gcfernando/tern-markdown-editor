@@ -19,6 +19,15 @@ public sealed class AccessibleMarkdownEditor : TextEditor
     private MarkdownEditorAutomationPeer? _automationPeer;
     private DispatcherTimer? _valueNotification;
 
+    public AccessibleMarkdownEditor()
+    {
+        TextArea.TextView.SizeChanged += (_, change) =>
+        {
+            if (WordWrap && change.PreviousSize.Width != change.NewSize.Width)
+                TextArea.TextView.Redraw();
+        };
+    }
+
     protected override Type StyleKeyOverride => typeof(TextEditor);
 
     protected override AutomationPeer OnCreateAutomationPeer() =>

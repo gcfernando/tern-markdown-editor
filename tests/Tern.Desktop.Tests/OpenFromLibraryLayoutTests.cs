@@ -14,6 +14,31 @@ public sealed class OpenFromLibraryLayoutTests
         throw new FileNotFoundException(name);
     }
 
+    [AvaloniaFact]
+    public void Wrapped_source_uses_the_widened_viewport()
+    {
+        using var fixture = new DesktopFixture();
+        fixture.Shell.NewDocument(string.Join(" ", Enumerable.Repeat("word", 250)));
+        var editor = fixture.Window.Editor;
+        editor.WordWrap = true;
+        fixture.Window.Width = 2100;
+        fixture.Window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        var splitWidth = editor.Bounds.Width;
+        var expand = fixture.Window.SourceWidthButton;
+        expand.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        fixture.Window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(editor.Bounds.Width > splitWidth);
+        Assert.Equal("Show split", expand.Content);
+        var view = editor.TextArea.TextView;
+        view.EnsureVisualLines();
+        Assert.InRange(view.Bounds.Width, editor.Bounds.Width - 140, editor.Bounds.Width);
+        Assert.InRange(view.Bounds.Height, editor.Bounds.Height - 80, editor.Bounds.Height);
+        var line = view.VisualLines[0].TextLines[0];
+        Assert.InRange(line.Width, view.Bounds.Width * .9, view.Bounds.Width + 1);
+    }
+
     [AvaloniaTheory]
     [InlineData("CHANGELOG.md", "none")]
     [InlineData("CHANGELOG.md", "collection")]

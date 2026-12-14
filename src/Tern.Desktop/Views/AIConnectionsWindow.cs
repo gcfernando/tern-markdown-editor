@@ -199,7 +199,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         var minimum = AIConcurrency.MinimumParts;
         var maximum = AIConcurrency.ParallelPartsCeiling;
         _parts.ItemsSource = Enumerable.Range(minimum, maximum - minimum + 1);
-        _parts.SelectedItem = AIConcurrency.Normalize(selected);
+        _parts.SelectedItem = selected is null && preset?.WireKind == AIWireKind.OllamaChat && preset.Limits?.ContainsKey("concurrency.default") != true
+            ? minimum : AIConcurrency.Normalize(selected);
         _model.MaxLength = _fastModel.MaxLength = AIConfig.Limit("modelLength");
         _fastPick.MaxLength = _smartPick.MaxLength = _model.MaxLength;
         _customEffort.MaxLength = _model.MaxLength;
@@ -723,8 +724,16 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			ColumnDefinitions = new ColumnDefinitions("*,*"),
 			[!Grid.ColumnSpacingProperty] = GuideParts.Space(16).ToBinding()
 		};
-		StackPanel stackPanel2 = GuideParts.Vertical(stackPanel, GuideParts.Caption("More is faster but uses more of the service's rate limit."));
-		grid.Children.Add(_sendLimit.View);
+		StackPanel stackPanel2 = GuideParts.Vertical(stackPanel, GuideParts.Caption("This controls simultaneous requests from Tern. Increase it only if your server can process several requests at once."));
+		var useModelLimit = new Button { Content = "Use suggested limit" };
+        useModelLimit.Click += (_, _) =>
+        {
+            _limitEdited = false;
+            SettingsChanged(keepModels: true, keepModelValidation: true);
+            SuggestLimit();
+            RefreshReview();
+        };
+        grid.Children.Add(GuideParts.Vertical(_sendLimit.View, useModelLimit));
 		grid.Children.Add(stackPanel2);
 		Grid.SetColumn(stackPanel2, 1);
 
@@ -1067,7 +1076,13 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 					}
 					if (_page == 2)
 					{
-						SuggestLimit();
+                        if (OllamaModelDetails.Endpoint(Inputs().Preset, _endpoint.Text ?? "") is not null
+                            && new[] { _fastModel.Text, _model.Text }.Any(m => !string.IsNullOrWhiteSpace(m) && !_modelDetails.ContainsKey(m.Trim())))
+                        {
+                            await InspectSelectedModelsAsync();
+                            if (_disposed || _page != 2 || !_connected) return;
+                        }
+                        SuggestLimit();
 					}
 					RefreshReview();
 					SetPage(_page + 1);
@@ -1392,6 +1407,9 @@ public sealed class AIConnectionsWindow : Window, IDisposable
             new AIModelCapabilities(model, _textGeneration.GetValueOrDefault(model), null, _capacities.GetValueOrDefault(model));
         if (_modelDetails.TryGetValue(model, out var details))
             capabilities = capabilities with { TextGeneration = capabilities.TextGeneration ?? details.TextGeneration,
+                Capacity = details.Capacity?.ContextTokens is { } inspected
+                    ? (capabilities.Capacity ?? details.Capacity) with { ContextTokens = Math.Min(inspected, capabilities.Capacity?.ContextTokens ?? inspected) }
+                    : capabilities.Capacity,
                 ReasoningToggles = details.ReasoningToggles, ReasoningLabels = details.ReasoningLabels };
         var reportedChoices = ReasoningChoicesFor(model);
         return capabilities with { ReasoningOptions = !_reasoningChoices.ContainsKey(model) || _customReasoningMode && !reportedChoices.Contains(effort, StringComparer.Ordinal) ? null : reportedChoices.ToArray(), RequiresReasoning = _requiredReasoningDefaults.ContainsKey(model), RequiredReasoningDefault = _requiredReasoningDefaults.GetValueOrDefault(model) };
@@ -2020,7 +2038,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
             // One character per available token is a conservative starting ceiling. Each encoded
             // request still passes the provider's actual token budget, including instructions.
             var ceiling = budgets.Length == 0 ? AIConnectionRules.DefaultSendCharacters
-                : Math.Min(AIConnectionRules.DefaultSendCharacters, budgets.Min());
+                : budgets.Min();
+            if (budgets.Length == 0) automaticLimitNote = "The provider did not report a usable token budget. The character field uses the connection default. ";
             if (budgets.Length > 0 && budgets.Min() < AIConnectionRules.MinimumSendCharacters)
                 automaticLimitNote = $"The character field allows a minimum of {AIConnectionRules.MinimumSendCharacters:N0}. The model's smaller request budget still controls automatic splitting. ";
             ceiling = Math.Clamp(ceiling, AIConnectionRules.MinimumSendCharacters, AIConnectionRules.MaximumSendCharacters);
@@ -2030,7 +2049,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
             finally { _loading = loading; }
         }
         _limitNote.Text = (_limitEdited ? "Your character ceiling applies to both roles. " : "The connection's character ceiling applies to both roles. ")
-            + automaticLimitNote + "Tern estimates the complete request from encoded bytes. Instructions, history and tools use part of the budget. The amount of document text that fits depends on its encoding.\n" + string.Join("\n", limits);
+            + automaticLimitNote + "Tern estimates the complete request from encoded bytes. Instructions and tool definitions use part of the budget. The amount of document text that fits depends on its encoding.\n" + string.Join("\n", limits);
 
 	}
 

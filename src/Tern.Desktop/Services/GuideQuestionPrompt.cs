@@ -26,7 +26,9 @@ internal static class GuideQuestionPrompt
         if (LocalAnswer(question, cancellationToken) is not null) return [];
         var questionWords = QuestionWords(question, cancellationToken);
         var words = questionWords.Where(w => w is not ("change" or "set" or "add" or "new" or "need" or "that" or "this" or "its" or "getting" or "doesn" or "not" or "working")).ToArray();
-        var catalog = FeatureCatalog.Search(registry, null, cancellationToken);
+        var commandLookup = IsCommandLookup(question, cancellationToken);
+        var catalog = FeatureCatalog.Search(registry, null, cancellationToken)
+            .Where(feature => !commandLookup || registry.TryGet(feature.Id, out _));
         var preferred = PreferredGuide(registry, question, questionWords, cancellationToken);
         var generalConnection = words.Contains("connection") && !words.Any(w => AIConfig.Current.GuideConnectionWords.Contains(w));
         var exportTask = (words.Contains("export") || words.Contains("pdf"))
@@ -97,6 +99,7 @@ internal static class GuideQuestionPrompt
         var raw = rawWords.ToHashSet(StringComparer.Ordinal);
         var terms = words.ToHashSet(StringComparer.Ordinal);
         bool Has(params string[] values) => values.Any(value => raw.Contains(value) || terms.Contains(value));
+        if (Has("inline") && Has("code")) return CommandIds.InlineCode;
         if (Has("button") && Has("grey", "gray", "disabled", "unavailable"))
         {
             var button = Array.IndexOf(rawWords, "button");
@@ -140,6 +143,8 @@ internal static class GuideQuestionPrompt
     internal static bool PrefersOffline(string question, CancellationToken cancellationToken = default)
     {
         var words = RawWords(question, cancellationToken).ToHashSet(StringComparer.Ordinal);
+        if (words.Contains("inline") && words.Contains("code") && words.Overlaps(["example", "examples", "sample"])
+            && !words.Overlaps(["block", "blocks", "versus", "difference", "error", "fails"])) return true;
         return words.Any(word => word is "help" or "learn" or "learning" or "guide" or "guides")
             && words.Any(word => AIConfig.Current.GuideAiTerms.Contains(word))
             && words.Any(word => word is "without" or "no" or "offline" or "not" or "isnt" or "isn" or "failed" or "unavailable");
@@ -201,7 +206,7 @@ internal static class GuideQuestionPrompt
         if (!CanAnswer(registry, question, cancellationToken)) return ScopeMessage;
         var features = Relevant(registry, question, cancellationToken).Take(1).ToArray();
         if (features.Length == 0) return "Open Help → Learn Tern… and choose Feature reference to browse the installed guides. Use Help → Command Palette… to find a command by name. Describe which Tern screen or command you need help with for more specific steps.";
-        return Format(features);
+        return FormatForQuestion(features, question, cancellationToken);
     }
 
     public static string Build(CommandRegistry registry, string question, bool forCopilot, int sendCharacters, string history = "")
@@ -237,18 +242,32 @@ internal static class GuideQuestionPrompt
             text.Append(chunk).Append('\n');
             offered.Add(feature.Id);
         }
-        return new(AIRequest.Create(AIPurpose.Help, Instructions, text.Append(ending).ToString()), offered);
+        var schema = offered.Count == 0 ? null : new AIOutputSchema("tern_guide_selection", JsonSerializer.Serialize(new
+        {
+            type = "object",
+            properties = new { featureIds = new { type = "array", items = new { type = "string", @enum = offered }, maxItems = IsCommandLookup(question, cancellationToken) ? 1 : AIConfig.Limit("guide.maxIds") } },
+            required = new[] { "featureIds" },
+            additionalProperties = false
+        }));
+        return new(AIRequest.Create(AIPurpose.Help, Instructions, text.Append(ending).ToString(), schema), offered);
     }
 
     internal static GuideQuestionAnswer Resolve(CommandRegistry registry, string question, GuideQuestionRequest plan, string response,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (TryResolve(registry, plan, response, out var answer)) return answer;
-        var catalog = FeatureCatalog.Search(registry, null, cancellationToken);
-        var fallback = plan.OfferedIds.Select(id => catalog.FirstOrDefault(feature => feature.Id == id))
-            .OfType<FeatureHelp>().Take(1).ToArray();
-        return new(fallback.Length == 0 ? OfflineAnswer(registry, question, cancellationToken) : Format(fallback), fallback, false);
+        if (TryResolve(registry, plan, response, out var answer))
+        {
+            if (answer.Features.Count == 0) return answer;
+            var selected = answer.Features;
+            if (selected.Count > 1 && IsCommandLookup(question, cancellationToken))
+            {
+                var byId = selected.ToDictionary(feature => feature.Id, StringComparer.Ordinal);
+                selected = [byId[plan.OfferedIds.First(byId.ContainsKey)]];
+            }
+            return answer with { Features = selected, Text = FormatForQuestion(selected, question, cancellationToken) };
+        }
+        return new("The response did not identify a verifiable guide. Try naming the Tern command or describing the result you want.", [], false);
     }
 
     internal static bool TryResolve(CommandRegistry registry, GuideQuestionRequest plan, string response, [NotNullWhen(true)] out GuideQuestionAnswer? answer)
@@ -287,6 +306,22 @@ internal static class GuideQuestionPrompt
             catch (JsonException) { }
         }
         return false;
+    }
+
+    private static bool IsCommandLookup(string question, CancellationToken token)
+    {
+        var words = RawWords(question, token);
+        return (words.Contains("which") || words.Contains("what")) && words.Contains("command");
+    }
+
+    internal static string FormatForQuestion(IReadOnlyList<FeatureHelp> features, string question, CancellationToken token)
+    {
+        if (IsCommandLookup(question, token) && features.Count > 0)
+            return string.Join("\n\n", features.Select(item => $"**{item.MenuPath}**\n\n{item.Description}"));
+        if (features is [var feature] && feature.MarkdownExample is { } example &&
+            RawWords(question, token).Any(word => word is "example" or "examples" or "sample"))
+            return $"Type this in Source\n\n```markdown\n{example}\n```\n\nIn Reading it appears as {example}.";
+        return Format(features);
     }
 
     internal static string Format(IReadOnlyList<FeatureHelp> features) =>

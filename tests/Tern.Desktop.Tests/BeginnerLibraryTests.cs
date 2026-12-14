@@ -89,10 +89,10 @@ public sealed class BeginnerLibraryTests
         using var fixture = new DesktopFixture();
         var menu = fixture.Window.FindControl<Menu>("ApplicationMenu")!;
         var format = Assert.Single(menu.Items.OfType<MenuItem>(), m => m.Header?.ToString() == "F_ormat");
-        var heading = Assert.Single(format.Items.OfType<MenuItem>(), m => Equals(m.Header, "Heading"));
-        Assert.Equal(new[] { CommandIds.Heading1, CommandIds.Heading2, CommandIds.Heading3, CommandIds.HeadingUp, CommandIds.HeadingDown }, heading.Items.OfType<MenuItem>().Select(i => i.Tag as string));
+        var heading = Assert.Single(format.Items.OfType<MenuItem>(), m => Equals(m.Header, "Paragraph style"));
+        Assert.Equal(new[] { CommandIds.Paragraph, CommandIds.Heading1, CommandIds.Heading2, CommandIds.Heading3, CommandIds.Heading4, CommandIds.Heading5, CommandIds.Heading6, CommandIds.HeadingUp, CommandIds.HeadingDown }, heading.Items.OfType<MenuItem>().Select(i => i.Tag as string));
         var items = format.Items.OfType<MenuItem>().Where(m => m.Tag is string).Concat(heading.Items.OfType<MenuItem>()).ToArray();
-        Assert.Equal(new[] { CommandIds.Bold, CommandIds.Italic, CommandIds.InlineCode, CommandIds.Strikethrough, CommandIds.ToggleQuote, CommandIds.ToggleBullet, CommandIds.ToggleNumbered, CommandIds.ToggleTask, CommandIds.ToggleTaskAtCaret, CommandIds.Indent, CommandIds.Outdent, CommandIds.InsertLink, CommandIds.InsertImage, CommandIds.PasteImage, CommandIds.InsertCodeBlock, CommandIds.InsertRule, CommandIds.Heading1, CommandIds.Heading2, CommandIds.Heading3, CommandIds.HeadingUp, CommandIds.HeadingDown }, items.Select(i => i.Tag as string));
+        Assert.Equal(new[] { CommandIds.Bold, CommandIds.Italic, CommandIds.InlineCode, CommandIds.Strikethrough, CommandIds.ToggleQuote, CommandIds.ToggleBullet, CommandIds.ToggleNumbered, CommandIds.ToggleTask, CommandIds.ToggleTaskAtCaret, CommandIds.Indent, CommandIds.Outdent, CommandIds.InsertLink, CommandIds.InsertImage, CommandIds.PasteImage, CommandIds.InsertCodeBlock, CommandIds.FormatCodeBlock, CommandIds.InsertRule, CommandIds.Paragraph, CommandIds.Heading1, CommandIds.Heading2, CommandIds.Heading3, CommandIds.Heading4, CommandIds.Heading5, CommandIds.Heading6, CommandIds.HeadingUp, CommandIds.HeadingDown }, items.Select(i => i.Tag as string));
         var table = Assert.Single(format.Items.OfType<MenuItem>(), item => Equals(item.Header, "Table"));
         Assert.Equal(new[] { CommandIds.InsertTable }.Concat(Tern.App.Editing.TableEditingService.Commands), table.Items.OfType<MenuItem>().Select(item => item.Tag as string));
         Assert.All(items, item => Assert.True(fixture.Shell.Registry.TryGet((string)item.Tag!, out _)));
@@ -105,7 +105,61 @@ public sealed class BeginnerLibraryTests
         bold.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Pump(fixture);
         Assert.Equal("**word**", tab.CurrentText);
+        var italic = items.Single(item => Equals(item.Tag, CommandIds.Italic));
+        italic.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Assert.Equal("***word***", tab.CurrentText);
+        italic.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Assert.Equal("**word**", tab.CurrentText);
         Assert.True(tab.IsDirty);
+    }
+
+    [AvaloniaFact]
+    public async Task Format_from_reading_applies_to_the_selected_words_in_one_command()
+    {
+        using var fixture = new DesktopFixture();
+        var tab = fixture.Shell.NewDocument("first second");
+        Pump(fixture);
+        fixture.Window.EditorControl.Select(6, 6);
+        await fixture.Window.RunCommandAsync(CommandIds.ViewReading);
+        await fixture.Window.RunCommandAsync(CommandIds.Bold);
+        Assert.Equal("first **second**", tab.CurrentText);
+        await fixture.Window.RunCommandAsync(CommandIds.Undo);
+        Assert.Equal("first second", tab.CurrentText);
+    }
+
+    [AvaloniaFact]
+    public async Task Format_code_block_indents_the_php_page_and_undo_restores_the_original()
+    {
+        using var fixture = new DesktopFixture();
+        const string source = "```php\n<!DOCTYPE html>\n<html>\n<body>\n<?php\necho 'My first PHP script!';\n?>\n</body>\n</html>\n```";
+        var tab = fixture.Shell.NewDocument(source);
+        fixture.Shell.Settings.InsertSpacesForTab = true;
+        fixture.Shell.Settings.TabSize = 2;
+        for (var i = 0; i < 200 && tab.AnalysisRevision != tab.Session.Revision; i++)
+        {
+            Pump(fixture);
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+        fixture.Window.EditorControl.Select(source.IndexOf("echo", StringComparison.Ordinal), 0);
+        await fixture.Window.RunCommandAsync(CommandIds.FormatCodeBlock);
+        Assert.Contains("      echo 'My first PHP script!';", tab.CurrentText);
+        fixture.Window.EditorControl.Select(0, 0);
+        bool ReadingUpdated() => fixture.Window.GetVisualDescendants().OfType<Tern.PreviewView.CodeBlockView>()
+            .Any(block => block.Code.Contains("      echo 'My first PHP script!';", StringComparison.Ordinal));
+        for (var i = 0; i < 250 && !ReadingUpdated(); i++)
+        {
+            Pump(fixture);
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+        Assert.True(ReadingUpdated());
+        using (var frame = fixture.Window.CaptureRenderedFrame())
+        using (var stream = File.Create(Path.Combine(Screenshots.Folder, "formatted-php-page.png")))
+        {
+            Assert.NotNull(frame);
+            frame.Save(stream, new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
+        }
+        await fixture.Window.RunCommandAsync(CommandIds.Undo);
+        Assert.Equal(source, tab.CurrentText);
     }
 
     [AvaloniaTheory]

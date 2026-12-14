@@ -401,12 +401,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     public async Task<DocumentTab?> OpenFileAsync(string path, TextEncodingKind? encoding = null, bool activate = true, bool recordRecent = true,
         DuplicateOpenBehavior duplicateBehavior = DuplicateOpenBehavior.Activate, CreatedFileReceipt? createdFile = null)
     {
-        var placeholder = activate && recordRecent && _startupDraft is { FilePath: null } initial
+        var placeholder = activate && recordRecent && _startupDraft is { FilePath: null, IsDirty: false, Session.Revision: 0 } initial
             && ReferenceEquals(ActiveTab, initial) && Tabs.Contains(initial) ? initial : null;
-        var beforeApproval = placeholder?.Session.Revision;
-        if (placeholder is not null && !await ConfirmCloseAsync([placeholder]).ConfigureAwait(true)) return null;
-        if (placeholder is not null && placeholder.Session.Revision != beforeApproval)
-        { StatusMessage = "Your note changed while deciding. It was kept; open the file again when ready."; return null; }
         var approvedRevision = placeholder?.Session.Revision;
         var opened = duplicateBehavior == DuplicateOpenBehavior.Activate
             ? await SerializeIdentityAsync(() => OpenFileCoreAsync(path, encoding, activate, recordRecent, createdFile: createdFile), DocumentOperation.Loading).ConfigureAwait(true)

@@ -58,7 +58,7 @@ public static class BeginnerLessons
                 "# Weekend plan\n\nRemember the **tickets**.\n\n- Pack a bag\n- Check the train",
                 "The preview shows a heading, bold word and a two-item list.",
                 "If you see the marks as plain text, choose Split and look at the preview. Put a space after # and -. Choose Edit → Undo if you apply formatting to the wrong text.",
-                [new("Make a heading", "Type Weekend plan on its own line, keep the caret there and choose Format → Heading → Heading 1 (Title). You can also type # followed by a space before the words. Leave a blank line after the heading.", "Weekend plan appears as a large heading in the preview."),
+                [new("Make a heading", "Type Weekend plan on its own line, keep the caret there and choose Format → Paragraph style → Heading 1 (Title). You can also type # followed by a space before the words. Leave a blank line after the heading.", "Weekend plan appears as a large heading in the preview."),
                  new("Emphasize a word", "Type Remember the tickets. Select tickets, then choose Format → Bold." + Key(CommandIds.Bold), "The writing contains **tickets** and the preview shows the word in bold."),
                  new("Add a short list", "Type Pack a bag and Check the train on separate lines. Select both lines and choose Format → Bullet List. You can also type - followed by a space at the beginning of each line.", "The preview shows two bullet points.")], CommandIds.ViewSplit),
             new("table-columns", "Add a column to a table", "Use this when an existing table needs another column.",

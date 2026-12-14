@@ -20,10 +20,9 @@ public sealed partial class AIWritingWorkflowTests
 
         var answer = await (Task<string>)callback.Invoke(f.Window, [question, CancellationToken.None])!;
 
-        var guide = Assert.Single(GuideQuestionPrompt.Relevant(f.Shell.Registry, question).Take(1));
-        Assert.Equal("The service's answer could not be checked. Closest installed guide:\n\n" +
-            GuideQuestionPrompt.Format([guide]), answer);
-        var prompt = Assert.Single(sent);
+        Assert.Contains("did not identify a verifiable guide", answer, StringComparison.Ordinal);
+        Assert.Equal(Tern.App.AI.AIConfig.Limit("structuredReply.attempts"), sent.Count);
+        var prompt = Assert.Single(sent.Distinct(StringComparer.Ordinal));
         Assert.InRange(prompt.Length, question.Length, limit);
         Assert.EndsWith(question, prompt);
     }

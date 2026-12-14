@@ -168,7 +168,7 @@ internal static class ParagraphParts
         TextNode text => text.Text,
         CodeSpanNode code => code.Code,
         ImageNode => "\uFFFC",
-        LineBreakNode line => line.IsHard ? "\n" : " ",
+        LineBreakNode => "\n",
         FootnoteRefNode footnote => footnote.Number.ToString(CultureInfo.InvariantCulture),
         MathSpanNode math => MathDisplay(math.Latex),
         _ => string.Empty,

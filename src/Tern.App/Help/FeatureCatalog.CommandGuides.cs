@@ -5,7 +5,7 @@ namespace Tern.App.Help;
 
 public static partial class FeatureCatalog
 {
-    private sealed record CommandGuide(IReadOnlyList<string> Steps, string Result, string Troubleshooting);
+    private sealed record CommandGuide(IReadOnlyList<string> Steps, string Result, string Troubleshooting, string? MarkdownExample = null);
 
     private static FeatureHelp CommandFeature(CommandDefinition command, CommandRegistry registry)
     {
@@ -17,6 +17,7 @@ public static partial class FeatureCatalog
             shortcut, command.Id, guide?.Steps, MenuPath: menuPath)
         {
             ExpectedResult = guide?.Result,
+            MarkdownExample = guide?.MarkdownExample,
             Troubleshooting = guide?.Troubleshooting,
         };
     }
@@ -113,7 +114,7 @@ public static partial class FeatureCatalog
             "The selected line endings are used on save. Character encoding is a separate choice.",
             "If the action is unavailable, check that the note is writable and no file operation is running."),
         CommandIds.Bold or CommandIds.Italic or CommandIds.InlineCode or CommandIds.Strikethrough => InlineCommandGuide(id, open),
-        CommandIds.Heading1 or CommandIds.Heading2 or CommandIds.Heading3 or CommandIds.HeadingUp or CommandIds.HeadingDown => HeadingCommandGuide(id, open),
+        CommandIds.Paragraph or CommandIds.Heading1 or CommandIds.Heading2 or CommandIds.Heading3 or CommandIds.Heading4 or CommandIds.Heading5 or CommandIds.Heading6 or CommandIds.HeadingUp or CommandIds.HeadingDown => HeadingCommandGuide(id, open),
         CommandIds.ToggleQuote or CommandIds.ToggleBullet or CommandIds.ToggleNumbered or CommandIds.ToggleTask => LineCommandGuide(id, open),
         CommandIds.Indent or CommandIds.Outdent => new(
             ["Open a writable note in Source or Split.",
@@ -122,14 +123,20 @@ public static partial class FeatureCatalog
              "Check the indentation. Use Edit → Undo if needed, then save."],
             id == CommandIds.Indent ? "One configured indentation level is added to the chosen lines." : "Up to one configured indentation level is removed from the chosen lines.",
             "Check the tab size and spaces settings if the result is not what you expected. List markers are kept."),
+        CommandIds.FormatCodeBlock => new(
+            ["Place the cursor inside a complete labelled code fence at the left margin.", open,
+             "JSON, simple HTML/PHP pages and complete multiline brace blocks in languages such as JavaScript and C# format in place. Other examples open Write with AI. Review the selected block and connection, then choose Generate.",
+             "Compare the proposed layout, especially whitespace in strings and indentation-sensitive code. Choose Apply changes to accept. Undo reverses the edit."],
+            "The active code block gets a new layout. Its language label and the surrounding note are preserved.",
+            "For a connection-assisted format, enable network access and select a saved writing connection. For invalid JSON, correct the reported line and retry."),
         CommandIds.InsertCodeBlock => new(
             ["Open a writable note in Source or Split.",
              "Select text to include, or place the cursor where the block should begin.",
              open,
-             "Type inside the fenced block if it is empty. Check it in Reading.",
+             "Replace the selected text label with a language such as PHP, Visual Basic .NET or JSON Schema. Move down into the block to type or paste code.",
              "Use Edit → Undo if needed, then save."],
-            "The chosen text is inside a fenced code block and is shown as literal code.",
-            "Check the opening and closing backtick fences if the preview does not show a code block."),
+            "Source and Reading apply syntax colours to the fenced code block while preserving indentation and line breaks. A php fence also colours surrounding HTML tags. For a short identifier in a sentence use Inline code.",
+            "Use mdx for Markdown JSX and mdx-query for Multidimensional Expressions. For binary formats enter their textual representation, and for visual languages enter a textual example. Accepted language labels include " + string.Join(", ", Tern.Markdown.FenceLanguages.Labels) + "."),
         CommandIds.InsertRule => new(
             ["Open a writable note in Source or Split and place the cursor.",
              open,
@@ -744,16 +751,20 @@ public static partial class FeatureCatalog
              open,
              "Check the result in Reading. Use Edit → Undo if needed, then save."],
             result + " For example: " + example + ". The edit is not saved until you save.",
-            limit);
+            limit, example);
     }
 
     private static CommandGuide HeadingCommandGuide(string id, string open)
     {
         var (instruction, result) = id switch
         {
+            CommandIds.Paragraph => ("Select the heading paragraphs to change.", "The heading markers are removed and the words remain."),
             CommandIds.Heading1 => ("Place the cursor on the line for the title.", "The line becomes a level 1 heading."),
             CommandIds.Heading2 => ("Place the cursor on the line for the section.", "The line becomes a level 2 heading."),
             CommandIds.Heading3 => ("Place the cursor on the line for the subsection.", "The line becomes a level 3 heading."),
+            CommandIds.Heading4 => ("Place the cursor on a paragraph or select several lines.", "The selected paragraphs become level 4 headings."),
+            CommandIds.Heading5 => ("Place the cursor on a paragraph or select several lines.", "The selected paragraphs become level 5 headings."),
+            CommandIds.Heading6 => ("Place the cursor on a paragraph or select several lines.", "The selected paragraphs become level 6 headings."),
             CommandIds.HeadingUp => ("Place the cursor on an existing heading line.", "The heading becomes one level larger; a level 1 heading becomes plain text."),
             CommandIds.HeadingDown => ("Place the cursor on a heading or plain line.", "The heading becomes one level smaller; a plain line becomes a level 1 heading."),
             _ => throw new ArgumentOutOfRangeException(nameof(id)),

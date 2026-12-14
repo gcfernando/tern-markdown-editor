@@ -29,10 +29,24 @@ public static partial class Formatting
     [GeneratedRegex(@"^(?<indent>[ \t]*)[-*+][ \t]+\[[ xX]\][ \t]+")]
     private static partial Regex TaskPrefix();
 
+    public static bool HasLinePrefix(string line, LinePrefix kind) => PatternFor(kind).IsMatch(line);
+
+    public static int HeadingLevel(string line) => AtxPrefix().Match(line).Groups["hashes"].Length;
+
     public static EditResult ToggleInline(string text, int start, int length, string open, string? close = null)
     {
         close ??= open;
         var end = start + length;
+        if (open is "*" or "**" or "~~" && text.AsSpan(start, length).ContainsAny('\r', '\n'))
+            return ToggleInlineLines(text, start, length, open);
+
+        // Emphasis delimiters next to whitespace do not open or close in Markdown.
+        if (open is "*" or "**" or "~~" && length > 0)
+        {
+            while (start < end && char.IsWhiteSpace(text[start])) start++;
+            while (end > start && char.IsWhiteSpace(text[end - 1])) end--;
+            length = end - start;
+        }
         var beforeStart = start - open.Length;
 
         if (beforeStart >= 0 && end + close.Length <= text.Length
@@ -46,9 +60,24 @@ public static partial class Formatting
                 length);
         }
 
+        // Typing into an empty pair leaves the caret just before the closing marker.
+        // Toggling again at that boundary finishes the styled run.
+        if (length == 0 && open == close && (open is "*" or "**" or "~~" or "`")
+            && text.AsSpan(start).StartsWith(close, StringComparison.Ordinal))
+        {
+            var lineStart = start == 0 ? 0 : text.LastIndexOfAny(['\r', '\n'], start - 1) + 1;
+            var left = text.AsSpan(lineStart, start - lineStart);
+            var markerAt = left.LastIndexOf(open, StringComparison.Ordinal);
+            if (markerAt >= 0 && markerAt + open.Length < left.Length
+                && !char.IsWhiteSpace(left[markerAt + open.Length])
+                && (open != "*" || CountStars(text.AsSpan(start)) % 2 == 1))
+                return new EditResult([], start + close.Length, 0);
+        }
+
         if (length >= open.Length + close.Length
             && string.CompareOrdinal(text, start, open, 0, open.Length) == 0
-            && string.CompareOrdinal(text, end - close.Length, close, 0, close.Length) == 0)
+            && string.CompareOrdinal(text, end - close.Length, close, 0, close.Length) == 0
+            && !(open == "*" && CountStars(text.AsSpan(start, length)) % 2 == 0))
         {
             return new EditResult(
                 [TextEdit.Delete(start, open.Length), TextEdit.Delete(end - close.Length, close.Length)],
@@ -62,6 +91,36 @@ public static partial class Formatting
             length);
     }
 
+    private static int CountStars(ReadOnlySpan<char> text)
+    {
+        var count = 0;
+        while (count < text.Length && text[count] == '*') count++;
+        return count;
+    }
+
+    private static EditResult ToggleInlineLines(string text, int start, int length, string marker)
+    {
+        var lines = new LineIndex(text);
+        var end = start + length;
+        var edits = new List<TextEdit>();
+        var removals = new List<TextEdit>();
+        var last = lines.LineOf(end - 1);
+        for (var line = lines.LineOf(start); line <= last; line++)
+        {
+            var from = Math.Max(start, lines.LineStart(line));
+            var to = Math.Min(end, lines.LineEnd(text, line));
+            if (from >= to || text.AsSpan(from, to - from).IsWhiteSpace()) continue;
+            var part = ToggleInline(text, from, to - from, marker);
+            if (part.Edits.All(edit => edit.NewText.Length == 0)) removals.AddRange(part.Edits);
+            else edits.AddRange(part.Edits);
+        }
+        // Mixed selections acquire the style on the paragraphs that still need it.
+        if (edits.Count == 0) edits = removals;
+        var selectedStart = start + edits.Where(e => e.End <= start && e.Start < start).Sum(e => e.NewText.Length - e.Length);
+        var selectedEnd = end + edits.Where(e => e.Start < end || e.Start == end && e.Length == 0).Sum(e => e.NewText.Length - e.Length);
+        return new EditResult(edits, selectedStart, selectedEnd - selectedStart);
+    }
+
     // "*x*" inside "**x**" must not be mistaken for emphasis markers of the shorter type.
     private static bool IsPartOfLongerRun(string text, int openStart, string open, int closeStart, string close)
     {
@@ -70,9 +129,11 @@ public static partial class Formatting
             return false;
         }
 
-        var before = openStart > 0 && text[openStart - 1] == open[0];
-        var after = closeStart + 1 < text.Length && text[closeStart + 1] == close[0];
-        return before && after;
+        var left = openStart;
+        var right = closeStart;
+        while (left > 0 && text[left - 1] == open[0]) left--;
+        while (right + 1 < text.Length && text[right + 1] == close[0]) right++;
+        return (openStart - left + 1) % 2 == 0 && (right - closeStart + 1) % 2 == 0;
     }
 
     public static EditResult InsertLink(string text, int start, int length, string url = "url")
@@ -104,31 +165,41 @@ public static partial class Formatting
     }
 
     /// <summary>Sets the ATX heading level of the line containing <paramref name="offset"/>; level 0 makes it a paragraph.</summary>
-    public static EditResult SetHeadingLevel(string text, int offset, int level)
-    {
-        level = Math.Clamp(level, 0, 6);
-        var lines = new LineIndex(text);
-        var line = lines.LineOf(offset);
-        var lineStart = lines.LineStart(line);
-        var lineEnd = lines.LineEnd(text, line);
-        var content = text[lineStart..lineEnd];
+    public static EditResult SetHeadingLevel(string text, int offset, int level) =>
+        StyleParagraphs(text, offset, 0, level);
 
-        var match = AtxPrefix().Match(content);
-        var existing = match.Success ? match.Length : 0;
-        var indent = match.Success ? match.Groups["indent"].Value : string.Empty;
-        var prefix = level == 0 ? indent : indent + new string('#', level) + " ";
-        var caret = lineStart + prefix.Length + (offset - lineStart - Math.Min(existing, offset - lineStart));
-        return new EditResult([new TextEdit(lineStart, existing, prefix)], Math.Clamp(caret, 0, int.MaxValue), 0);
-    }
+    public static EditResult ShiftHeadingLevel(string text, int offset, int delta) =>
+        StyleParagraphs(text, offset, 0, delta, relative: true);
 
-    public static EditResult ShiftHeadingLevel(string text, int offset, int delta)
+    public static EditResult StyleParagraphs(string text, int start, int length, int level, bool relative = false)
     {
         var lines = new LineIndex(text);
-        var line = lines.LineOf(offset);
-        var content = text[lines.LineStart(line)..lines.LineEnd(text, line)];
-        var match = AtxPrefix().Match(content);
-        var current = match.Success ? match.Groups["hashes"].Length : 0;
-        return SetHeadingLevel(text, offset, current + delta);
+        var first = lines.LineOf(start);
+        var last = lines.LineOf(start + Math.Max(0, length - 1));
+        TextEdit Style(int line)
+        {
+            var at = lines.LineStart(line);
+            var content = text[at..lines.LineEnd(text, line)];
+            var match = AtxPrefix().Match(content);
+            var existing = match.Success ? match.Length : LeadingWhitespace(content);
+            var indent = match.Success ? match.Groups["indent"].Value : content[..existing];
+            var target = Math.Clamp(level + (relative ? match.Groups["hashes"].Length : 0), 0, 6);
+            return new TextEdit(at, existing, target == 0 ? indent : indent + new string('#', target) + " ");
+        }
+        if (length == 0)
+        {
+            var edit = Style(first);
+            return new EditResult([edit], edit.Start + edit.NewText.Length + Math.Max(0, start - edit.End), 0);
+        }
+        var edits = new List<TextEdit>();
+        for (var line = first; line <= last; line++)
+        {
+            var at = lines.LineStart(line);
+            if (at != lines.LineEnd(text, line)) edits.Add(Style(line));
+        }
+        var from = lines.LineStart(first);
+        var end = lines.LineEnd(text, last) + edits.Sum(edit => edit.NewText.Length - edit.Length);
+        return new EditResult(edits, from, end - from);
     }
 
     public static EditResult ToggleLinePrefix(string text, int start, int length, LinePrefix kind)
@@ -143,7 +214,7 @@ public static partial class Formatting
             .ToList();
         if (targets.Count == 0)
         {
-            targets.Add((first, lines.LineStart(first), string.Empty));
+            targets.Add((first, lines.LineStart(first), text[lines.LineStart(first)..lines.LineEnd(text, first)]));
         }
 
         var pattern = PatternFor(kind);
@@ -161,6 +232,7 @@ public static partial class Formatting
             }
             else
             {
+                if (kind != LinePrefix.Numbered && match.Success) continue;
                 var indentLength = LeadingWhitespace(target.Content);
                 // Switching list types replaces the old marker rather than stacking markers.
                 var existing = kind != LinePrefix.Quote ? ExistingListPrefix(target.Content) : null;
@@ -172,12 +244,12 @@ public static partial class Formatting
                     LinePrefix.Numbered => $"{number++}. ",
                     _ => "- [ ] ",
                 };
-                var at = kind == LinePrefix.Quote ? target.Start : target.Start + indentLength;
+                var at = target.Start + indentLength;
                 edits.Add(new TextEdit(at, removeLength, prefix));
             }
         }
 
-        var selectionStart = edits.Min(e => e.Start);
+        var selectionStart = length == 0 ? edits.Min(e => e.Start) : lines.LineStart(first);
         var net = 0;
         foreach (var e in edits)
         {
@@ -242,23 +314,20 @@ public static partial class Formatting
 
     private static EditResult Shifted(List<TextEdit> edits, int start, int length)
     {
-        var newStart = start;
-        var newEnd = start + length;
-        foreach (var e in edits)
+        int MapOffset(int offset, bool afterInsertion)
         {
-            var delta = e.NewText.Length - e.Length;
-            if (e.Start < start || (e.Start == start && length == 0))
+            var delta = 0;
+            foreach (var edit in edits)
             {
-                newStart += delta;
-                newEnd += delta;
+                if (offset < edit.Start || offset == edit.Start && !afterInsertion) break;
+                if (offset < edit.End) return edit.Start + delta;
+                delta += edit.NewText.Length - edit.Length;
             }
-            else if (e.Start < start + length)
-            {
-                newEnd += delta;
-            }
+            return offset + delta;
         }
-
-        return new EditResult(edits, Math.Max(0, newStart), Math.Max(0, newEnd - newStart));
+        var newStart = MapOffset(start, length == 0);
+        var newEnd = MapOffset(start + length, length == 0);
+        return new EditResult(edits, newStart, newEnd - newStart);
     }
 
     private static Regex PatternFor(LinePrefix kind) => kind switch

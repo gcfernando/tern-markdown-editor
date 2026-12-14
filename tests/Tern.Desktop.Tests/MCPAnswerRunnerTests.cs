@@ -36,7 +36,7 @@ public sealed class MCPAnswerRunnerTests
         public string McpId { get; } = Guid.NewGuid().ToString("N");
         public string AiId { get; } = Guid.NewGuid().ToString("N");
 
-        public Setup(bool readOnly, Func<string, string> aiReply, string toolReply = "Order 4821 shipped on 3 Dec.", int? sendCharacters = null, string? serverLimits = null, string? writerLimits = null)
+        public Setup(bool? readOnly, Func<string, string> aiReply, string toolReply = "Order 4821 shipped on 3 Dec.", int? sendCharacters = null, string? serverLimits = null, string? writerLimits = null)
         {
             Directory.CreateDirectory(Folder);
             var vault = new Vault();
@@ -70,7 +70,9 @@ public sealed class MCPAnswerRunnerTests
                     {
                         tools = new object[]
                         {
-                            readOnly
+                            readOnly is null
+                                ? new { name = "get_order", description = "Look up an order", inputSchema = new { type = "object", properties = new { id = new { type = "integer" } }, required = RequiredFields } }
+                                : readOnly == true
                                 ? new { name = "get_order", description = "Look up an order", inputSchema = new { type = "object", properties = new { id = new { type = "integer" } }, required = RequiredFields }, annotations = new { readOnlyHint = true } }
                                 : new { name = "get_order", description = "Look up an order", inputSchema = new { type = "object", properties = new { id = new { type = "integer" } }, required = RequiredFields }, annotations = new { readOnlyHint = false } },
                         },
@@ -329,6 +331,31 @@ public sealed class MCPAnswerRunnerTests
             new Progress<int>(), TestContext.Current.CancellationToken);
         Assert.True(setup.ServerMethods.Count(m => m == "tools/call") >= 2);
         Assert.Contains("shipped", answer.Markdown, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Unclassified_named_method_requires_review_of_its_exact_arguments(bool allow)
+    {
+        using var setup = new Setup(null, input => Reply(input, "get_order"));
+        using var runner = new MCPAnswerRunner(setup.Service, setup.Client);
+        var token = TestContext.Current.CancellationToken;
+        var catalog = await runner.ListWizardMethodsAsync(setup.McpId, token);
+        Assert.True(Assert.Single(catalog.Tools).RequiresManualReview);
+        string? reviewed = null;
+        var run = runner.RunAsync(setup.McpId, setup.AiId, "status of order 4821", new Progress<int>(), token,
+            "get_order", reviewCall: (uri, choice) =>
+            {
+                Assert.Equal("https://tools.example/mcp", uri.AbsoluteUri);
+                Assert.Equal("get_order", choice.Tool.Name);
+                reviewed = choice.ArgumentsJson;
+                return Task.FromResult(allow);
+            });
+        if (allow) await run;
+        else await Assert.ThrowsAsync<OperationCanceledException>(() => run);
+        Assert.NotNull(reviewed);
+        Assert.Equal(allow ? reviewed : null, setup.CalledArguments);
     }
 
     [Fact]

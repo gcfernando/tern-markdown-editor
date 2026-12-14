@@ -20,15 +20,33 @@ internal sealed class ActivityPresenter : UserControl
     private bool _attached;
     private readonly Dictionary<Guid, (ActivityItem Item, StackPanel Row, LoadingState Loading)> _cache = [];
     private readonly HashSet<Guid> _cancelRequested = [];
-    public ActivityPresenter(ActivityFeed feed)
+    private readonly Control _navigation;
+    private readonly StackPanel _empty;
+    private readonly ComboBox _filter = new() { ItemsSource = new[] { "All operations", "Running", "Failed" }, SelectedIndex = 0 };
+
+    public ActivityPresenter(ActivityFeed feed, Func<string, Task>? open = null)
     {
         _feed = feed;
         _older.Click += (_, _) => { _page++; Refresh(); };
         _newer.Click += (_, _) => { _page = Math.Max(0, _page - 1); Refresh(); };
+        _empty = GuideParts.Vertical(GuideParts.Title("No activity yet"),
+            GuideParts.Body("Open a document or folder to get started. Return here to check progress, cancel a running operation, or review an error."));
+        if (open is not null)
+        {
+            var file = new Button { Content = "Open file" };
+            var folder = new Button { Content = "Open folder" };
+            file.Click += async (_, _) => await open(Tern.App.Commands.CommandIds.OpenFile);
+            folder.Click += async (_, _) => await open(Tern.App.Commands.CommandIds.OpenFolder);
+            _empty.Children.Add(GuideParts.ButtonRow(file, folder));
+        }
+        AutomationProperties.SetName(_filter, "Show operations");
         var navigation = GuideParts.ButtonRow(_newer, _older);
+        navigation.Children.Insert(0, _filter);
+        _navigation = navigation;
+        _filter.SelectionChanged += (_, _) => { _page = 0; Refresh(); };
         var rows = new ScrollViewer { Content = _rows, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         var content = new Grid { RowDefinitions = new("Auto,Auto,*"), [!Grid.RowSpacingProperty] = GuideParts.Space(8).ToBinding(),
-            Children = { navigation, _pageLabel, rows } };
+            Children = { _navigation, _pageLabel, rows } };
         Grid.SetRow(_pageLabel, 1);
         Grid.SetRow(rows, 2);
         Content = content;
@@ -47,21 +65,27 @@ internal sealed class ActivityPresenter : UserControl
     }
     private void Refresh()
     {
-        var items = _feed.Items;
+        var all = _feed.Items;
+        var items = all.Where(item => _filter.SelectedIndex switch
+        {
+            1 => item.IsActive,
+            2 => item.State == ActivityState.Failed,
+            _ => true
+        }).ToList();
+        _navigation.IsVisible = all.Count > 0;
         _page = Math.Min(_page, Math.Max(0, (items.Count - 1) / 50));
+        _older.IsVisible = _newer.IsVisible = items.Count > 50;
+        _pageLabel.IsVisible = items.Count > 0;
         _older.IsEnabled = (_page + 1) * 50 < items.Count; _newer.IsEnabled = _page > 0;
         _pageLabel.Text = items.Count == 0 ? "" : $"{items.Count} session items · showing {_page * 50 + 1}–{Math.Min(items.Count, (_page + 1) * 50)}";
-        var visible = items.Reverse().Skip(_page * 50).Take(50).ToArray();
+        var visible = items.AsEnumerable().Reverse().Skip(_page * 50).Take(50).ToArray();
         var desired = visible.Select(RowFor).ToArray();
         foreach (var id in _cache.Keys.Where(id => !visible.Any(item => item.Id == id)).ToArray()) _cache.Remove(id);
-        _cancelRequested.RemoveWhere(id => !items.Any(item => item.Id == id && item.IsActive));
+        _cancelRequested.RemoveWhere(id => !all.Any(item => item.Id == id && item.IsActive));
         if (items.Count == 0)
         {
-            if (_rows.Children.Count != 1 || _rows.Children[0] is not TextBlock)
-            {
-                _rows.Children.Clear();
-                _rows.Children.Add(new TextBlock { Text = "No activity in this session.", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
-            }
+            _rows.Children.Clear();
+            _rows.Children.Add(all.Count == 0 ? _empty : GuideParts.Body("No operations match this filter."));
             return;
         }
         for (var index = 0; index < desired.Length; index++)

@@ -8,6 +8,81 @@ namespace Tern.App.Tests;
 
 public sealed class BeginnerWorkflowTests
 {
+    [Fact]
+    public void Every_catalog_label_can_target_a_code_block_without_selecting_the_rest_of_the_note()
+    {
+        foreach (var label in Tern.Markdown.FenceLanguages.Labels)
+        {
+            var source = "Before\r\n\r\n~~~" + label + "\r\nexample\r\n~~~\r\n\r\nAfter";
+            var analysis = Tern.Markdown.MarkdownAnalyzer.Analyze(source, Tern.Markdown.MarkdownProfile.Gfm);
+            var block = CodeBlockFormatting.At(source, source.IndexOf("example", StringComparison.Ordinal), analysis);
+            Assert.NotNull(block);
+            Assert.Equal(label, block.Language);
+            Assert.Equal("example", source.Substring(block.Body.Start, block.Body.Length));
+        }
+    }
+    [Theory]
+    [InlineData("C#")]
+    [InlineData("C++/CLI")]
+    [InlineData("JavaScript")]
+    [InlineData("Dart")]
+    [InlineData("Rust")]
+    public void Complete_brace_statements_indent_locally_and_keep_literal_braces(string language)
+    {
+        const string input = "if (ready) {\nprint(\"}\");\n} else {\nreturn;\n}";
+        Assert.Equal("if (ready) {\n  print(\"}\");\n} else {\n  return;\n}", CodeBlockFormatting.Local(language, input, "  ", "\n"));
+        Assert.Null(CodeBlockFormatting.Local(language, "if (ready) { print(); }", "  ", "\n"));
+        Assert.Null(CodeBlockFormatting.Local(language, "if (ready) {\n/* comment\ncontinued */\n}", "  ", "\n"));
+    }
+    [Fact]
+    public void Formatting_the_reported_php_page_changes_only_the_fenced_body()
+    {
+        const string page = "<!DOCTYPE html>\n<html>\n<body>\n\n<?php\necho 'My first PHP script!';\n?>\n\n</body>\n</html>";
+        const string source = "Before\n\n```php\n" + page + "\n```\n\nAfter";
+        var analysis = Tern.Markdown.MarkdownAnalyzer.Analyze(source, Tern.Markdown.MarkdownProfile.Gfm);
+        var target = CodeBlockFormatting.At(source, source.IndexOf("echo", StringComparison.Ordinal), analysis)!;
+        Assert.Equal(page, source.Substring(target.Body.Start, target.Body.Length));
+        var formatted = CodeBlockFormatting.Local(target.Language, page, "  ", "\n");
+        Assert.Equal("<!DOCTYPE html>\n<html>\n  <body>\n\n    <?php\n      echo 'My first PHP script!';\n    ?>\n\n  </body>\n</html>", formatted);
+        Assert.Equal(formatted, CodeBlockFormatting.Local("php", formatted!, "  ", "\n"));
+        Assert.Null(CodeBlockFormatting.Local("php", "<pre>\n  preserve me\n</pre>", "  ", "\n"));
+    }
+
+    [Fact]
+    public void Json_layout_preserves_raw_strings_duplicate_keys_and_number_spelling()
+    {
+        const string compact = """{"x":"a\u0020b","x":[1e+02,{}]}""";
+        var formatted = CodeBlockFormatting.Local("json", compact, "\t", "\r\n");
+        Assert.Equal("{\r\n\t\"x\": \"a\\u0020b\",\r\n\t\"x\": [\r\n\t\t1e+02,\r\n\t\t{}\r\n\t]\r\n}", formatted);
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => CodeBlockFormatting.Local("json", "{oops", "  ", "\n"));
+    }
+    [Theory]
+    [InlineData(CommandIds.Bold, "**one two three**", 6, "**one** two **three**")]
+    [InlineData(CommandIds.Italic, "_one two three_", 5, "_one_ two _three_")]
+    [InlineData(CommandIds.Strikethrough, "~~one two three~~", 6, "~~one~~ two ~~three~~")]
+    public void Toggling_style_inside_a_phrase_preserves_neighbouring_words(string command, string source, int start, string expected)
+    {
+        var result = FormattingService.Execute(command, source, start, 3, null)!;
+        Assert.Equal(expected, result.ApplyTo(source));
+        Assert.Equal("two", expected.Substring(result.SelectionStart, result.SelectionLength));
+    }
+
+    [Fact]
+    public void Extending_a_checklist_preserves_completion_and_indentation()
+    {
+        const string source = "  - [x] Done\r\n  Next";
+        var result = FormattingService.Execute(CommandIds.ToggleTask, source, 0, source.Length, null)!;
+        Assert.Equal("  - [x] Done\r\n  - [ ] Next", result.ApplyTo(source));
+    }
+
+    [Fact]
+    public void Turning_off_bold_inside_a_phrase_places_the_caret_between_styled_runs()
+    {
+        const string text = "**one two**";
+        var result = FormattingService.Execute(CommandIds.Bold, text, 5, 0, null)!;
+        var typed = result.ApplyTo(text).Insert(result.SelectionStart, " more");
+        Assert.Equal("**one** more **two**", typed);
+    }
     [Theory]
     [InlineData(CommandIds.ExportHtml)]
     [InlineData(CommandIds.ExportPdf)]
@@ -42,22 +117,19 @@ public sealed class BeginnerWorkflowTests
         Assert.Equal(0, f.Dialogs.SavePrompts);
     }
 
-    [Theory]
-    [InlineData(SaveChoice.Cancel, false)]
-    [InlineData(SaveChoice.Discard, true)]
-    [InlineData(SaveChoice.Save, true)]
-    public async Task Edited_startup_note_obeys_save_discard_cancel(SaveChoice choice, bool succeeds)
+    [Fact]
+    public async Task Opening_another_file_preserves_the_edited_startup_note()
     {
         using var f = new ShellFixture();
         var initial = f.Shell.NewStartupDocument();
         initial.ApplyEdits([TextEdit.Insert(0, "My work")]);
-        f.Dialogs.SaveChoice = choice;
-        f.Dialogs.SavePath = Path.Combine(f.Docs, "saved-start.md");
-        var result = await f.Shell.OpenFileAsync(await f.WriteAsync("opened.md", "New file"));
-        Assert.Equal(succeeds, result is not null);
-        Assert.Equal(1, f.Dialogs.SavePrompts);
-        if (!succeeds) Assert.Equal("My work", Assert.Single(f.Shell.Tabs).CurrentText);
-        if (choice == SaveChoice.Save) Assert.Equal("My work", await File.ReadAllTextAsync(f.Dialogs.SavePath));
+        var opened = await f.Shell.OpenFileAsync(await f.WriteAsync("opened.md", "New file"));
+        Assert.NotNull(opened);
+        Assert.Same(opened, f.Shell.ActiveTab);
+        Assert.Contains(initial, f.Shell.Tabs);
+        Assert.True(initial.IsDirty);
+        Assert.Equal("My work", initial.CurrentText);
+        Assert.Equal(0, f.Dialogs.SavePrompts);
     }
 
     [Fact]
@@ -117,6 +189,17 @@ public sealed class BeginnerWorkflowTests
         var html = Markdig.Markdown.ToHtml(formatted);
         Assert.Contains("<code>", html);
         Assert.DoesNotContain("<em>", html);
+    }
+
+    [Fact]
+    public void Paragraph_styles_apply_to_each_selected_paragraph_and_normal_restores_the_text()
+    {
+        const string text = "first\r\n\r\n  second\r\nthird";
+        var heading = FormattingService.Execute(CommandIds.Heading2, text, 1, text.IndexOf("third", StringComparison.Ordinal) - 1, null)!;
+        var styled = heading.ApplyTo(text);
+        Assert.Equal("## first\r\n\r\n  ## second\r\nthird", styled);
+        var normal = FormattingService.Execute(CommandIds.Paragraph, styled, heading.SelectionStart, heading.SelectionLength, null)!;
+        Assert.Equal(text, normal.ApplyTo(styled));
     }
 
     [Fact]

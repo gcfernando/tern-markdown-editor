@@ -27,6 +27,19 @@ public sealed class ConnectionSendLimitTests
     private const int OllamaIndex = 2;
 
     [Theory]
+    [InlineData("", 32768)]
+    [InlineData("num_ctx 4096", 4096)]
+    public void Native_model_uses_its_own_architecture_and_configured_context(string parameters, int expected)
+    {
+        var metadata = JsonSerializer.SerializeToElement(new { model_info = new Dictionary<string, object>
+        {
+            ["general.architecture"] = "sample", ["sample.context_length"] = 32768, ["vision.context_length"] = 512
+        }, parameters });
+        var details = OllamaModelDetails.Read("sample:latest", metadata, AIProviders.Get("ollama-chat"), new Uri("http://localhost:11434/api/chat"));
+        Assert.Equal(expected, details.Capacity?.ContextTokens);
+    }
+
+    [Theory]
     [InlineData("{}")]
     [InlineData("{\"thinking\":{\"values\":[false]}}")]
     [InlineData("{\"thinking\":{\"values\":[123,null]}}")]

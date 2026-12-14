@@ -292,7 +292,7 @@ public sealed class LargeBlockPresentationTests
                 Click(pager, "Next paragraph part");
                 Harness.Pump(window);
             }
-            Assert.Equal(string.Join(" ", lines), rendered.ToString());
+            Assert.Equal(source, rendered.ToString());
         }
         finally { window.Close(); }
     }

@@ -4,23 +4,32 @@ namespace Tern.PreviewView;
 internal readonly record struct CodeLexicalState(string? End = null, CodeTokenKind Kind = CodeTokenKind.Plain,
     bool Escape = false, bool DoubledEnd = false, bool Multiline = false, string? NestedStart = null, int Depth = 0,
     CodeTokenKind ExpectedName = CodeTokenKind.Plain, bool InTag = false, char TagQuote = '\0', string? Embedded = null,
-    char EscapeCharacter = '\\');
+    char EscapeCharacter = '\\', bool PhpRegion = false, bool PhpDocument = false, bool HostTag = false, char HostQuote = '\0');
 
 internal static partial class CodeSyntaxHighlighter
 {
     internal static IReadOnlyList<CodeToken> TokenizeLine(string text, string? language, CodeLexicalState before, out CodeLexicalState after)
     {
         var name = NormalizeLanguage(language);
-        if (!IsKnownLanguage(name)) { after = default; return text.Length == 0 ? [] : [new(0, text.Length, CodeTokenKind.Plain)]; }
+        if (name == "php") return PhpMarkup(text, before, out after);
+        if (Tern.Markdown.FenceLanguages.Find(name) is { } profile && !profile.Syntax.StartsWith('='))
+            return Extended(text, profile, before, out after);
+        if (name is null) { after = default; return text.Length == 0 ? [] : [new(0, text.Length, CodeTokenKind.Plain)]; }
         return name is "html" or "xml" or "svg" ? TokenizeMarkupLine(text, name, before, out after)
             : Scan(text, name, before, out after);
     }
 
     private static List<CodeToken> Scan(string text, string? name, CodeLexicalState before, out CodeLexicalState after)
     {
+        return Scan(text, name, before, out after, stopAtPhpClose: false, out _);
+    }
+
+    private static List<CodeToken> Scan(string text, string? name, CodeLexicalState before, out CodeLexicalState after,
+        bool stopAtPhpClose, out int consumed, int offset = 0)
+    {
         var tokens = new List<CodeToken>();
         var state = before;
-        var index = 0;
+        var index = offset;
         var expectName = state.ExpectedName;
         state = state with { ExpectedName = CodeTokenKind.Plain };
         var data = name is "json" or "jsonc" or "yaml" or "toml" or "ini";
@@ -31,14 +40,16 @@ internal static partial class CodeSyntaxHighlighter
             if (state.End is not null)
             {
                 ReadDelimited(text, ref index, ref state);
-                Append(tokens, start, index - start, before.End is not null && start == 0 ? before.Kind : CodeTokenKind.String);
+                Append(tokens, start, index - start, before.End is not null && start == offset ? before.Kind : CodeTokenKind.String);
                 // Continuation kind can be Comment, Type or String; it is captured before clearing.
                 if (before.End is not null && start == 0) before = default;
                 continue;
             }
+            if (stopAtPhpClose && text.AsSpan(index).StartsWith("?>", StringComparison.Ordinal)) break;
             if (LineComment(text, index, name))
             {
-                while (index < text.Length && text[index] is not ('\r' or '\n')) index++;
+                while (index < text.Length && text[index] is not ('\r' or '\n')
+                    && !(stopAtPhpClose && text.AsSpan(index).StartsWith("?>", StringComparison.Ordinal))) index++;
                 Append(tokens, start, index - start, CodeTokenKind.Comment);
                 continue;
             }
@@ -106,12 +117,14 @@ internal static partial class CodeSyntaxHighlighter
             while (index < text.Length && char.IsWhiteSpace(text[index])) index++;
             Append(tokens, start, index - start, CodeTokenKind.Plain);
         }
-        if (index < text.Length)
+        if (tokens.Count >= MaxTokens && index < text.Length)
         {
             // Stop classification, preserve all text, and do not invent continuation beyond the budget.
             Append(tokens, index, text.Length - index, CodeTokenKind.Plain);
             state = default;
+            index = text.Length;
         }
+        consumed = index;
         after = state with { ExpectedName = expectName };
         return tokens;
     }

@@ -86,7 +86,12 @@ public static class MCPAnswerEngine
     public static AIRequest BuildChoiceRequest(string question, IReadOnlyList<MCPTool> readOnlyTools, IReadOnlyList<MCPStep>? gathered = null, bool retry = false,
         string? validationFeedback = null)
     {
-        readOnlyTools = ReadOnlyTools(readOnlyTools);
+        return BuildPlanForTools(question, ReadOnlyTools(readOnlyTools), gathered, retry, validationFeedback);
+    }
+
+    internal static AIRequest BuildPlanForTools(string question, IReadOnlyList<MCPTool> readOnlyTools,
+        IReadOnlyList<MCPStep>? gathered, bool retry, string? validationFeedback)
+    {
         if (readOnlyTools.Count > MaxTools)
             throw new MCPAnswerException(AIConfig.Message("err.mcpCatalogBudget"));
         var terms = Tern.App.Explore.ExploreEngine.ExtractTerms(question, max: int.MaxValue);
@@ -215,7 +220,7 @@ public static class MCPAnswerEngine
         if (string.IsNullOrWhiteSpace(name)) throw new MCPAnswerException(AIConfig.Message("err.mcpNoTool"));
         if (chosen is not null && chosen.Name != name)
             throw new MCPAnswerException(AIConfig.Message("err.mcpDifferentMethod", ("tool", chosen.Name)));
-        var tool = readOnlyTools.FirstOrDefault(t => t.Name == name && t.ReadOnly)
+        var tool = readOnlyTools.FirstOrDefault(t => t.Name == name && (t.ReadOnly || t.RequiresManualReview && ReferenceEquals(t, chosen)))
             ?? throw new MCPAnswerException(AIConfig.Message("err.mcpToolNotListed"));
         if (root["arguments"] is not JsonObject arguments)
             throw new MCPAnswerException(AIConfig.Message("err.mcpPickFormat"));
@@ -504,7 +509,7 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
     private static int MaxCalls => AIConfig.Limit("mcp.maxCalls");
 
     private sealed record Discovery(string Id, MCPTarget Target, MCPConnectionClient Client,
-        IReadOnlyList<MCPTool> Tools, int Hidden, long ExpiresAtTick);
+        IReadOnlyList<MCPTool> Tools, IReadOnlyList<MCPTool> Advertised, long ExpiresAtTick);
     private readonly object _discoveryLock = new();
     private Discovery? _prepared;
     private Timer? _expiryTimer;
@@ -575,12 +580,24 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
             await client.InitializeAsync(target.Endpoint, target.Key, target.Username, target.Password, token).ConfigureAwait(false);
             var all = await client.ListToolsAsync(token).ConfigureAwait(false);
             var tools = MCPAnswerEngine.ReadOnlyTools(all);
-            return new(id, target, client, tools, all.Count - tools.Count, Environment.TickCount64 + 1000L * AIConfig.Limit("mcp.discoverySeconds"));
+            return new(id, target, client, tools, all, Environment.TickCount64 + 1000L * AIConfig.Limit("mcp.discoverySeconds"));
         }
         catch { _ = ReleaseAsync(client); throw; }
     }
 
     public async Task<(IReadOnlyList<MCPTool> ReadOnly, int Hidden)> ListToolsAsync(string mcpId, CancellationToken token, bool prepareForRun = false)
+    {
+        var result = await LoadCatalogAsync(mcpId, token, prepareForRun).ConfigureAwait(false);
+        return (result.Tools, result.Advertised.Count - result.Tools.Count);
+    }
+
+    internal async Task<(IReadOnlyList<MCPTool> Tools, int Hidden)> ListWizardMethodsAsync(string mcpId, CancellationToken token)
+    {
+        var result = await LoadCatalogAsync(mcpId, token, true).ConfigureAwait(false);
+        return (result.Advertised, result.Advertised.Count(t => !t.ReadOnly && !t.RequiresManualReview));
+    }
+
+    private async Task<Discovery> LoadCatalogAsync(string mcpId, CancellationToken token, bool prepareForRun)
     {
         using var settings = ai.RequestSettings(mcpId);
         long generation;
@@ -607,11 +624,12 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
         }
         if (!retained) _ = ReleaseAsync(result.Client);
         token.ThrowIfCancellationRequested();
-        return (result.Tools, result.Hidden);
+        return result;
     }
 
     /// <summary>Reports stages 0 to 3 for understanding, planning, calling the server and writing. A named tool runs once.</summary>
-    public async Task<MCPAnswer> RunAsync(string mcpId, string aiId, string question, IProgress<int> stage, CancellationToken token, string? toolName = null, IProgress<string>? partial = null)
+    public async Task<MCPAnswer> RunAsync(string mcpId, string aiId, string question, IProgress<int> stage, CancellationToken token, string? toolName = null, IProgress<string>? partial = null,
+        Func<Uri, MCPToolChoice, Task<bool>>? reviewCall = null)
     {
         var target = ai.ReadMcp(mcpId) ?? throw new MCPAnswerException(AIConfig.Message("err.mcpRemoved"));
         using var settings = ai.RequestSettings(aiId);
@@ -639,11 +657,11 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
         {
             token.ThrowIfCancellationRequested();
             var tools = session.Tools;
-            if (tools.Count == 0)
+            if (tools.Count == 0 && string.IsNullOrEmpty(toolName))
                 throw new MCPAnswerException(AIConfig.Message("mcp.noReadOnlyTools", ("server", target.Name)));
             MCPTool? chosen = null;
             if (!string.IsNullOrEmpty(toolName))
-                chosen = tools.FirstOrDefault(t => t.Name == toolName)
+                chosen = session.Advertised.FirstOrDefault(t => t.Name == toolName && (t.ReadOnly || reviewCall is not null && t.RequiresManualReview))
                     ?? throw new MCPAnswerException(AIConfig.Message("mcp.toolUnavailable", ("tool", toolName), ("server", target.Name)));
 
             stage.Report(1);
@@ -665,7 +683,7 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
                     string? feedback = null;
                     for (var attempt = 0; ; attempt++)
                     {
-                        var ask = await AskAiAsync(MCPAnswerEngine.BuildChoiceRequest(safeQuestion, offered, steps,
+                        var ask = await AskAiAsync(MCPAnswerEngine.BuildPlanForTools(safeQuestion, offered, steps,
                             retry: attempt > 0, validationFeedback: feedback), token).ConfigureAwait(false);
                         if (round > 0 && !MCPAnswerEngine.WantsAnotherCall(ask) &&
                             (MCPAnswerEngine.DeclinesTool(ask) || MCPAnswerEngine.CompletedAnswer(ask) is not null))
@@ -688,6 +706,10 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
                 if (choice is null) break;
                 if (calls.Any(c => c.Tool.Name == choice.Tool.Name && Same(choice.Tool, c.Arguments, choice.ArgumentsJson))) break;
 
+                if (!choice.Tool.ReadOnly && (reviewCall is null || !ReferenceEquals(chosen, choice.Tool)
+                    || !await reviewCall(target.Endpoint, choice).ConfigureAwait(false)))
+                    throw new OperationCanceledException("Method call declined.");
+                token.ThrowIfCancellationRequested();
                 if (round == 0) stage.Report(2);
                 var raw = await client.CallToolAsync(choice.Tool, choice.ArgumentsJson, token).ConfigureAwait(false);
                 var reply = MCPAnswerEngine.ResultText(raw, out var isError);

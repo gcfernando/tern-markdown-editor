@@ -5,16 +5,8 @@ internal static partial class CodeSyntaxHighlighter
     // These are lexical documentation profiles, not compiler or semantic models.
     internal static string? NormalizeLanguage(string? language)
     {
-        if (string.IsNullOrWhiteSpace(language)) return null;
-        var name = language.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0].Split('{')[0].ToLowerInvariant();
-        return name switch
-        {
-            "cs" or "c#" => "csharp", "js" => "javascript", "ts" => "typescript",
-            "py" or "python3" => "python", "tsql" or "postgresql" or "mysql" => "sql",
-            "sh" or "shell" or "zsh" => "bash", "ps1" or "pwsh" => "powershell",
-            "c++" => "cpp", "golang" => "go", "rs" => "rust", "kt" or "kts" => "kotlin",
-            "yml" => "yaml", "kusto" => "kql", "xhtml" => "html", _ => name,
-        };
+        var profile = Tern.Markdown.FenceLanguages.Find(language);
+        return profile?.Syntax.StartsWith('=') == true ? profile.Syntax[1..] : profile?.Name;
     }
 
     private static readonly HashSet<string> JavaScriptKeywords = Words("as async await break case catch class const continue debugger default delete do else export extends finally for from function get if implements import in instanceof interface let new of package private protected public return set static super switch this throw try typeof var void while with yield null true false");

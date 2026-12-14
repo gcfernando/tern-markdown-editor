@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Tern.App.Commands;
 using Tern.Desktop.Themes;
+using Tern.Markdown;
 
 namespace Tern.Desktop.Views;
 
@@ -13,11 +14,62 @@ public partial class MainWindow
     private readonly List<Control> _formatControls = [];
     private readonly List<MenuItem> _formatOverflow = [];
     private bool _taskActivationBusy;
+    private string? _styleLine;
+    private IReadOnlyList<CharacterStyle> _characterStyles = [];
+
+    private void OnFormatOpened(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem format || !ReferenceEquals(e.Source, format)) return;
+        RefreshAuthoringState();
+        var lines = new List<string>();
+        if (HasValidAuthoringSelection())
+        {
+            var first = Editor.Document.GetLineByOffset(Editor.SelectionStart);
+            var last = Editor.Document.GetLineByOffset(Editor.SelectionStart + Math.Max(0, Editor.SelectionLength - 1));
+            for (var line = first; line is not null && line.LineNumber <= last.LineNumber; line = line.NextLine)
+                lines.Add(Editor.Document.GetText(line));
+        }
+        foreach (var item in format.Items.OfType<MenuItem>())
+        {
+            switch (item.Tag)
+            {
+                case CommandIds.Bold: item.IsChecked = AuthoringBold.IsChecked == true; break;
+                case CommandIds.Italic: item.IsChecked = AuthoringItalic.IsChecked == true; break;
+                case CommandIds.Strikethrough: item.IsChecked = MarkedSelection("~~"); break;
+                case CommandIds.InlineCode: item.IsChecked = MarkedSelection("`"); break;
+                case CommandIds.ToggleBullet: item.IsChecked = AllPrefix(LinePrefix.Bullet); break;
+                case CommandIds.ToggleNumbered: item.IsChecked = AllPrefix(LinePrefix.Numbered); break;
+                case CommandIds.ToggleTask: item.IsChecked = AllPrefix(LinePrefix.Task); break;
+                case CommandIds.ToggleQuote: item.IsChecked = AllPrefix(LinePrefix.Quote); break;
+            }
+            foreach (var style in item.Items.OfType<MenuItem>())
+            {
+                var level = style.Tag switch { CommandIds.Paragraph => 0, CommandIds.Heading1 => 1,
+                    CommandIds.Heading2 => 2, CommandIds.Heading3 => 3, CommandIds.Heading4 => 4, CommandIds.Heading5 => 5, CommandIds.Heading6 => 6, _ => -1 };
+                if (level >= 0) style.IsChecked = lines.Count > 0 && lines.All(line => Formatting.HeadingLevel(line) == level);
+            }
+        }
+        bool AllPrefix(LinePrefix kind) => lines.Count > 0 && lines.All(line => Formatting.HasLinePrefix(line, kind));
+    }
+
+    private async void OnStyledSourceClick(object? sender, RoutedEventArgs e)
+    {
+        _shell.Settings.HybridSourceEnabled = StyledSource.IsChecked == true;
+        RefreshHybridSource(force: true);
+        Editor.Focus();
+        await _shell.SaveSettingsAsync();
+    }
+
+    private void OnSourceWidthClick(object? sender, RoutedEventArgs e)
+    {
+        SetMode(_shell.ViewMode == Tern.App.Settings.ViewMode.Source ? Tern.App.Settings.ViewMode.Split : Tern.App.Settings.ViewMode.Source);
+        Editor.Focus();
+    }
 
     private void ConfigureAuthoringToolbar()
     {
         var headings = new MenuFlyout();
-        foreach (var (title, id) in new[] { ("Heading 1 · title", CommandIds.Heading1), ("Heading 2 · section", CommandIds.Heading2), ("Heading 3 · subsection", CommandIds.Heading3) })
+        foreach (var (title, id) in new[] { ("Normal text", CommandIds.Paragraph), ("Heading 1 · title", CommandIds.Heading1), ("Heading 2 · section", CommandIds.Heading2), ("Heading 3 · subsection", CommandIds.Heading3), ("Heading 4", CommandIds.Heading4), ("Heading 5", CommandIds.Heading5), ("Heading 6", CommandIds.Heading6) })
         {
             var item = FormatMenu(title, id); headings.Items.Add(item);
         }
@@ -25,7 +77,7 @@ public partial class MainWindow
         var more = new MenuFlyout();
         foreach (var (title, id) in new[]
         {
-            ("Heading 1 · title", CommandIds.Heading1), ("Heading 2 · section", CommandIds.Heading2), ("Heading 3 · subsection", CommandIds.Heading3),
+            ("Normal text", CommandIds.Paragraph), ("Heading 1 · title", CommandIds.Heading1), ("Heading 2 · section", CommandIds.Heading2), ("Heading 3 · subsection", CommandIds.Heading3), ("Heading 4", CommandIds.Heading4), ("Heading 5", CommandIds.Heading5), ("Heading 6", CommandIds.Heading6),
             ("Bullet list", CommandIds.ToggleBullet), ("Numbered list", CommandIds.ToggleNumbered), ("Checklist", CommandIds.ToggleTask),
             ("Insert link…", CommandIds.InsertLink), ("Insert image…", CommandIds.InsertImage), ("Insert table…", CommandIds.InsertTable),
             ("Code block", CommandIds.InsertCodeBlock), ("Strikethrough", CommandIds.Strikethrough), ("Horizontal rule", CommandIds.InsertRule), ("Write with AI…", CommandIds.AskAI)
@@ -60,6 +112,7 @@ public partial class MainWindow
         ReadingPaneLabel.IsVisible = !_shortScreen && PreviewHost.Bounds.Width >= 700 * _shell.Settings.UiScale * DensityMetrics.BreakpointFactor;
         AuthoringExtras.IsVisible = !_shortScreen && width >= 700 * _shell.Settings.UiScale * DensityMetrics.BreakpointFactor;
         HeadingAction.IsVisible = width >= 360 * _shell.Settings.UiScale * DensityMetrics.BreakpointFactor;
+        SourceWidthButton.Content = _shell.ViewMode == Tern.App.Settings.ViewMode.Source ? "Show split" : "Expand Source";
         var context = CurrentCommandContext();
         foreach (var control in _formatControls)
         {
@@ -74,30 +127,40 @@ public partial class MainWindow
             item.IsVisible = id switch
             {
                 CommandIds.Strikethrough or CommandIds.InsertRule or CommandIds.AskAI => true,
-                CommandIds.Heading1 or CommandIds.Heading2 or CommandIds.Heading3 => !HeadingAction.IsVisible,
+                CommandIds.Paragraph or CommandIds.Heading1 or CommandIds.Heading2 or CommandIds.Heading3 or CommandIds.Heading4 or CommandIds.Heading5 or CommandIds.Heading6 => !HeadingAction.IsVisible,
                 _ => !AuthoringExtras.IsVisible
             };
         }
         SourceReadOnlyBadge.IsVisible = _shown?.IsReadOnly == true;
         AuthoringBold.IsChecked = MarkedSelection("**");
-        AuthoringItalic.IsChecked = MarkedSelection("*") && !MarkedSelection("**");
-        HeadingAction.Content = "Heading";
+        AuthoringItalic.IsChecked = MarkedSelection("*");
+        HeadingAction.Content = "Normal text";
+        StyledSource.IsChecked = _shell.Settings.HybridSourceEnabled;
         TableActions.IsVisible = CurrentTable() is not null;
         if (HasValidAuthoringSelection() && !Editor.SelectedText.Contains('\n'))
         {
-            var heading = CurrentDocumentAnalysis(_shown)?.Headings.FirstOrDefault(h => h.Line == Editor.TextArea.Caret.Line);
-            if (heading is not null) HeadingAction.Content = "Heading " + heading.Level;
+            var line = Editor.Document.GetLineByOffset(Editor.SelectionStart);
+            var level = Formatting.HeadingLevel(Editor.Document.GetText(line));
+            if (level > 0) HeadingAction.Content = "Heading " + level;
         }
     }
 
     private bool MarkedSelection(string marker)
     {
-        if (!HasValidAuthoringSelection() || Editor.SelectionLength == 0 || Editor.SelectedText.Contains('\n')) return false;
+        if (!HasValidAuthoringSelection() || Editor.SelectedText.Contains('\n')) return false;
         var selected = Editor.SelectedText;
         if (selected.Length > marker.Length * 2 && selected.StartsWith(marker, StringComparison.Ordinal) && selected.EndsWith(marker, StringComparison.Ordinal)) return true;
         var start = Editor.SelectionStart;
         var end = start + Editor.SelectionLength;
         var document = Editor.Document;
+        var line = document.GetLineByOffset(start);
+        if (line.Length <= 8192)
+        {
+            var text = document.GetText(line);
+            if (_styleLine != text) { _styleLine = text; _characterStyles = CharacterStyle.ReadLine(text); }
+            if (_characterStyles.Any(style => style.Covers(start - line.Offset, end - line.Offset)))
+                return _characterStyles.Any(style => style.Marker == marker && style.Covers(start - line.Offset, end - line.Offset));
+        }
         return start >= marker.Length && end + marker.Length <= document.TextLength
             && document.GetText(start - marker.Length, marker.Length) == marker
             && document.GetText(end, marker.Length) == marker;

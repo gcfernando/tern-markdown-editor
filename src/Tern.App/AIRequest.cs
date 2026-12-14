@@ -42,13 +42,15 @@ public sealed record AIRequest
     /// <summary>Includes all instruction, task, data and section-label characters sent to any transport.</summary>
     public int CharacterCount => Instructions.Length + UserInput.Length;
 
-    public static AIRequest Create(AIPurpose purpose, string instructions, string userInput)
+    public static AIRequest Create(AIPurpose purpose, string instructions, string userInput) => Create(purpose, instructions, userInput, null);
+
+    public static AIRequest Create(AIPurpose purpose, string instructions, string userInput, AIOutputSchema? schema)
     {
         ArgumentNullException.ThrowIfNull(instructions);
         ArgumentNullException.ThrowIfNull(userInput);
         if (!Enum.IsDefined(purpose) || string.IsNullOrWhiteSpace(instructions))
             throw new ArgumentException(AIConfig.Message("err.instructionsMissing"), nameof(instructions));
-        return new(purpose, instructions, userInput);
+        return new(purpose, instructions, userInput) { Schema = schema };
     }
 
     /// <summary>Compatibility input is always user content. Never infer trusted instructions from its text.</summary>

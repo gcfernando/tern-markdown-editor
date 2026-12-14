@@ -261,6 +261,17 @@ public partial class MainWindow
             _shell.SetStatus(CommandDisabledReason(id) ?? "This action is unavailable in the current context.", Tern.App.Shell.StatusSeverity.Info);
             return;
         }
+        if (!EditorHost.IsVisible && (id.StartsWith("format.", StringComparison.Ordinal)
+            || id.StartsWith("insert.", StringComparison.Ordinal) || id == CommandIds.ToggleTaskAtCaret))
+        {
+            var line = Math.Clamp(Preview.TopSourceLine, 1, Editor.Document.LineCount);
+            var start = Editor.SelectionLength > 0 ? Editor.SelectionStart : Editor.Document.GetLineByNumber(line).Offset;
+            var length = Editor.SelectionLength;
+            SetMode(ViewMode.Source);
+            Editor.Select(start, length);
+            Editor.Focus();
+        }
+        if (id == CommandIds.FormatCodeBlock) { await FormatCurrentCodeBlockAsync(); return; }
         if (TableEditingService.Handles(id)) { await EditTableAsync(id); return; }
         if (id is CommandIds.OpenUrl or CommandIds.AskAI && !RequireNetwork()) return;
         if (id is CommandIds.NewFile or CommandIds.OpenFile or CommandIds.OpenFolder or CommandIds.OpenUrl) _welcomeIsOpen = false;
@@ -413,6 +424,50 @@ public partial class MainWindow
         }
     }
 
+    private async Task FormatCurrentCodeBlockAsync()
+    {
+        if (_shown is not { IsReadOnly: false } tab) return;
+        var snapshot = tab.Session.GetSnapshot();
+        var source = snapshot.Text;
+        var caret = Editor.SelectionStart;
+        var profile = tab.Profile;
+        bool Current() => !_windowClosed && ReferenceEquals(tab, _shown) && !tab.IsReadOnly &&
+            tab.Session.IsCurrent(snapshot.Revision) && tab.Profile == profile && Editor.SelectionStart == caret;
+        var analysis = CurrentDocumentAnalysis(tab);
+        if (analysis is null && source.Length <= Tern.App.Documents.DocumentTab.AutomaticAnalysisCharacterLimit)
+            analysis = await Task.Run(() => MarkdownAnalyzer.Analyze(source, profile));
+        if (!Current()) return;
+        if (analysis is null || CodeBlockFormatting.At(source, caret, analysis) is not { } target)
+        {
+            _shell.StatusMessage = analysis is null ? "Run full analysis for this large note, then choose Format Code Block."
+                : "Place the cursor in a complete, language-labelled code block on its own lines.";
+            return;
+        }
+        var code = source.Substring(target.Body.Start, target.Body.Length);
+        var indent = _shell.Settings.InsertSpacesForTab ? new string(' ', _shell.Settings.TabSize) : "\t";
+        string? formatted;
+        var newline = tab.Session.Format.NewLineText;
+        try { formatted = await Task.Run(() => CodeBlockFormatting.Local(target.Language, code, indent, newline)); }
+        catch (System.Text.Json.JsonException error)
+        {
+            if (Current()) _shell.StatusMessage = $"Check the JSON on code line {(error.LineNumber ?? 0) + 1} before formatting.";
+            return;
+        }
+        if (!Current()) return;
+        if (formatted is null)
+        {
+            if (!RequireNetwork()) return;
+            Editor.Select(target.Body.Start, target.Body.Length);
+            ShowAIWritingPrompt(instruction: $"Format this {target.Language} code using conventional indentation and line breaks. Preserve identifiers, comments, literals, token order and meaning. Return the formatted code alone without surrounding Markdown fences.",
+                preferredScope: "Selected text", codeLanguage: target.Language);
+            return;
+        }
+        if (!string.Equals(code, formatted, StringComparison.Ordinal))
+            ApplyEdit(new EditResult([new Tern.Domain.Text.TextEdit(target.Body.Start, target.Body.Length, formatted)], target.Body.Start, formatted.Length));
+        Editor.Focus();
+        _shell.StatusMessage = code == formatted ? "This code block is already formatted." : "Code block formatted. Undo restores its previous layout.";
+    }
+
     private void RunFormatting(string id)
     {
         if (_shown is null || _shown.IsReadOnly)
@@ -427,13 +482,17 @@ public partial class MainWindow
             _shell.StatusMessage = "Task analysis is unavailable or updating. Wait for analysis, or run it for this large note.";
             return;
         }
-        var result = FormattingService.Execute(id, text, Editor.SelectionStart, Editor.SelectionLength, analysis, _shown.Session.Format.NewLineText,
+        var result = id == CommandIds.InsertCodeBlock
+            ? FormattingService.InsertBlock(text, Editor.SelectionStart, Editor.SelectionLength, _shown.Session.Format.NewLineText, code: true, selectLanguage: true)
+            : FormattingService.Execute(id, text, Editor.SelectionStart, Editor.SelectionLength, analysis, _shown.Session.Format.NewLineText,
             _shell.Settings.TabSize, _shell.Settings.InsertSpacesForTab);
         if (result is not null)
         {
             ApplyEdit(result);
             Editor.Focus();
-            if (_shell.Registry.TryGet(id, out var command)) _shell.StatusMessage = command.Title + " applied.";
+            if (_shell.Registry.TryGet(id, out var command)) _shell.StatusMessage = id == CommandIds.InsertCodeBlock
+                ? "Type the language over the selected label (for example, java), then move down to enter code."
+                : command.Title + " applied.";
         }
     }
 

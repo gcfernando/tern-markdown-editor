@@ -9,6 +9,70 @@ namespace Tern.PreviewView.Tests;
 public sealed class CodeLanguageTests
 {
     [Theory]
+    [InlineData("  echo 'a b';", true)]
+    [InlineData("echo 'ab';", false)]
+    [InlineData("echo 'a  b';", false)]
+    [InlineData("echo 'a c';", false)]
+    public void Reviewed_formatting_preserves_literal_contents(string candidate, bool accepted) =>
+        Assert.Equal(accepted, CodeSyntaxHighlighter.PreservesCode("echo 'a b';", candidate, "php"));
+    [Theory]
+    [InlineData("zig", "allowzero", "Keyword")]
+    [InlineData("zig", "comptime_int", "Type")]
+    [InlineData("ruby", "ensure", "Keyword")]
+    [InlineData("ada", "overriding", "Keyword")]
+    public void Dialect_vocabulary_has_matching_editor_and_preview_colours(string language, string word, string expected)
+    {
+        var kind = Enum.Parse<CodeTokenKind>(expected);
+        Assert.Equal(kind, Assert.Single(CodeSyntaxHighlighter.Tokenize(word, language)).Kind);
+        Assert.Equal(kind, Assert.Single(CodeSyntaxHighlighter.TokenizeLine(word, language, default, out _)).Kind);
+    }
+    [Theory]
+    [InlineData("A#|A+|ABAP|ABC|ActionScript|Ada|Agda|ALGOL|Alice|Apex|APL|AppleScript|Arc|Arduino|AspectJ|Assembly|AutoHotkey|AutoIt|AWK|B|Ballerina|Bash|BASIC|Batch|BCPL|BeanShell|Boo|Bourne Shell|Brainfuck|C|C#|C++|C++/CLI|C Shell|Carbon|Ceylon|Chapel|ChucK|Clarion|Clean|CLIPS|Clojure|CMake|COBOL|CoffeeScript|ColdFusion Markup Language (CFML)|Common Lisp|Crystal|CUDA C++|Curry")]
+    [InlineData("D|Dart|Delphi|Dhall|Dylan|Eiffel|Elixir|Elm|Emacs Lisp|Erlang|Euphoria|F#|Factor|Fantom|Fish|Forth|Fortran|FoxPro|FreeBASIC|GDScript|Genie|Gleam|GLSL|Go|Golo|Gosu|Groovy|Hack|Harbour|Haskell|Haxe|HCL|HLSL|HolyC|Hy|Icon|IDL|Idris|Inform|Io|J|J#|Janet|Java|JavaScript|JScript|Julia|Jython|K|KornShell|Kotlin|LabVIEW|Ladder Logic|Lasso|Lean|Lisp|LiveCode|LiveScript|Logo|Lua|Luau")]
+    [InlineData("M|M4|Maple|Mathematica|MATLAB|MaxScript|Mercury|ML|Modula-2|Modula-3|Mojo|MQL4|MQL5|MUMPS|Nemerle|Nim|Nix|NSIS|Nu|Nushell|Oberon|Object Pascal|Objective-C|Objective-C++|OCaml|Octave|Odin|OpenCL C|OpenEdge ABL|OpenSCAD|Oz|Pascal|Perl|PHP|Pike|PL/I|PL/pgSQL|PL/SQL|Pony|PostScript|PowerBuilder|PowerShell|Processing|Prolog|PureBasic|PureScript|Python|Q|Q#|QBasic|QML|R|Racket|Raku|ReasonML|Rebol|Red|ReScript|Rexx|Ring|RPG|Ruby|Rust")]
+    [InlineData("S|S-Lang|SAS|Scala|Scheme|Scilab|Scratch|sed|Simula|Smalltalk|Solidity|SPARK|SQL|Squirrel|Standard ML|Stata|Structured Text|SuperCollider|Swift|SystemVerilog|Tcl|tcsh|T-SQL|Turing|TypeScript|V|Vala|VBA|VBScript|Verilog|VHDL|Visual Basic|Visual Basic .NET|Visual FoxPro|Vyper|WebAssembly|WGSL|Wolfram Language|X++|XBase|Xojo|XQuery|XSLT|Xtend|Yorick|Zig|Zsh")]
+    [InlineData("JSON|JSON5|JSONC|JSONL|JSON-LD|NDJSON|YAML / YML|XML|BSON|CSV|TSV|TOML|MessagePack|Protocol Buffers (Protobuf)|Apache Avro|Apache Thrift|CBOR|EDN|Ion|HJSON|JSONnet")]
+    [InlineData("HTML|XHTML|XML|SGML|Markdown|MDX|AsciiDoc|reStructuredText|LaTeX|TeX|MathML|SVG|XAML|WML|KML|GML|RSS|Atom|RDF|DocBook|DITA|CSS|SCSS|Sass|Less|Stylus|PostCSS")]
+    [InlineData("INI|ENV|Properties|HCL|HOCON|CUE|Dhall|Nix|INF|Kconfig|plist|EditorConfig|Dockerfile|Makefile|CMake|Bicep|Puppet DSL|Starlark")]
+    [InlineData("SQL|GraphQL|SPARQL|XPath|XQuery|XSLT|JSONPath|JMESPath|jq|Cypher|Gremlin|KQL|PromQL|LogQL|DAX|MDX-query|OData|Flux|SOQL|SOSL")]
+    [InlineData("JSON Schema|XML Schema (XSD)|DTD|RELAX NG|Schematron|OpenAPI|AsyncAPI|RAML|WSDL|IDL|WebIDL|ASN.1|CDDL|GraphQL SDL|Smithy|TypeSpec")]
+    [InlineData("Jinja2|Handlebars|Mustache|Razor|Liquid|Twig|EJS|Pug|Haml|FreeMarker|Velocity|Thymeleaf|Blade|ERB|Go Templates|Tera|Smarty")]
+    [InlineData("UML|SysML|BPMN|DMN|Mermaid|PlantUML|Graphviz DOT|D2|C4-PlantUML|ArchiMate|Modelica|YANG")]
+    [InlineData("Regex|BNF|EBNF|ABNF|ANTLR|Gherkin|Rego|CEL|JEXL|SpEL|OGNL|VTL|GLSL|HLSL|WGSL|Verilog|SystemVerilog|VHDL|G-code|OpenSCAD|PostScript|WebAssembly Text (WAT)")]
+    public void Requested_labels_resolve_in_source_and_renderers(string labels)
+    {
+        const string example = "<item id=\"1\"> { # 32 + }";
+        foreach (var label in labels.Split('|'))
+        {
+            Assert.True(CodeSyntaxHighlighter.IsKnownLanguage(label), label);
+            var whole = CodeSyntaxHighlighter.Tokenize(example, label);
+            Assert.Contains(whole, token => token.Kind != CodeTokenKind.Plain);
+            var line = CodeSyntaxHighlighter.TokenizeLine(example, label, default, out _);
+            Assert.Equal(example, string.Concat(line.Select(token => example.Substring(token.Start, token.Length))));
+        }
+    }
+
+    [Fact]
+    public void Php_document_colours_host_tags_and_embedded_php_across_lines()
+    {
+        const string source = "<!DOCTYPE html>\n<html>\n<body>\n\n<?php\necho 'My first PHP script! ?>';\n?>\n\n</body>\n</html>";
+        var all = CodeSyntaxHighlighter.Tokenize(source, "php");
+        Assert.Equal(source, string.Concat(all.Select(t => source.Substring(t.Start, t.Length))));
+        var state = default(CodeLexicalState);
+        var offset = 0;
+        foreach (var row in source.Split('\n'))
+        {
+            var local = CodeSyntaxHighlighter.TokenizeLine(row, "php", state, out state);
+            for (var i = 0; i < row.Length; i++)
+                Assert.Equal(all.Single(t => t.Start <= offset + i && offset + i < t.Start + t.Length).Kind,
+                    local.Single(t => t.Start <= i && i < t.Start + t.Length).Kind);
+            offset += row.Length + 1;
+        }
+        Assert.Contains(all, t => t.Kind == CodeTokenKind.Type && source.Substring(t.Start, t.Length) == "body");
+        Assert.Contains(all, t => t.Kind == CodeTokenKind.Keyword && source.Substring(t.Start, t.Length) == "echo");
+        Assert.Contains(all, t => t.Kind == CodeTokenKind.String && source.Substring(t.Start, t.Length) == "'My first PHP script! ?>'");
+    }
+    [Theory]
     [InlineData("csharp", "SELECT function Return", false)]
     [InlineData("javascript", "namespace sealed Class", false)]
     [InlineData("c", "var namespace function", false)]

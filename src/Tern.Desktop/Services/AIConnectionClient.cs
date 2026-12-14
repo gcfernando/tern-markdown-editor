@@ -291,7 +291,33 @@ public sealed class AIConnectionClient : IDisposable
         {
             using var response = await (_injectedHttp ?? leased!).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             using var document = await ReadJsonAsync(response, input.Credential, input.Preset, timeout.Token).ConfigureAwait(false);
-            return OllamaModelDetails.Read(input.Model, document.RootElement, AIProviders.Create(input.Preset), new Uri(input.Endpoint));
+            var details = OllamaModelDetails.Read(input.Model, document.RootElement, AIProviders.Create(input.Preset), new Uri(input.Endpoint));
+            // An already-loaded model can have a smaller allocation than its published maximum.
+            using var running = new HttpRequestMessage(HttpMethod.Get, new UriBuilder(endpoint) { Path = endpoint.AbsolutePath[..^4] + "ps" }.Uri);
+            AddAuthentication(running, input.Preset, input.Credential, input.WorkspaceId);
+            EnsureNetworkAllowed();
+            try
+            {
+                using var live = await (_injectedHttp ?? leased!).SendAsync(running, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                if (!live.IsSuccessStatusCode) return details;
+                using var state = await ReadJsonAsync(live, input.Credential, input.Preset, timeout.Token).ConfigureAwait(false);
+                if (state.RootElement.ValueKind == JsonValueKind.Object && state.RootElement.TryGetProperty("models", out var models) && models.ValueKind == JsonValueKind.Array)
+                    foreach (var active in models.EnumerateArray())
+                        if (active.ValueKind == JsonValueKind.Object && active.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.ValueEquals(input.Model)
+                            && active.TryGetProperty("context_length", out var length) && length.ValueKind == JsonValueKind.Number && length.TryGetInt32(out var allocated) && allocated > 0)
+                            return details with { Capacity = new AIModelCapacity(null, Math.Min(details.Capacity?.ContextTokens ?? allocated, allocated)) };
+            }
+            catch (HttpRequestException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return details;
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is (IOException or JsonException or InvalidOperationException or OperationCanceledException))
+            {
+                // Older servers and proxies may only support model inspection.
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return details;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         { throw new InvalidOperationException(AIConfig.Message("err.checkTimedOut")); }

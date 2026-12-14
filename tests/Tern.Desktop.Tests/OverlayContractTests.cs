@@ -13,6 +13,34 @@ namespace Tern.Desktop.Tests;
 
 public sealed class OverlayContractTests
 {
+    [AvaloniaFact]
+    public void Activity_empty_actions_and_filters_work_in_the_open_panel()
+    {
+        using var f = new DesktopFixture();
+        var feed = new Tern.App.Shell.ActivityFeed();
+        string? invoked = null;
+        var activity = new ActivityPresenter(feed, id => { invoked = id; return Task.CompletedTask; });
+        var window = new Window { Content = activity, Width = 600, Height = 400 };
+        window.Show(f.Window);
+        try
+        {
+            Button Button(string label) => activity.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, label));
+            Button("Open folder").RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Assert.Equal(CommandIds.OpenFolder, invoked);
+            Assert.False(Button("Older activity").IsEffectivelyVisible);
+            using var running = feed.Begin("Export", cancel: () => { });
+            feed.Post("Unable to read file", Tern.App.Shell.ActivitySeverity.Error);
+            Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
+            var filter = activity.GetVisualDescendants().OfType<ComboBox>().Single();
+            filter.SelectedIndex = 1;
+            Assert.True(Button("Cancel").IsEffectivelyVisible);
+            filter.SelectedIndex = 2;
+            Assert.True(Button("Dismiss").IsEffectivelyVisible);
+            Assert.DoesNotContain(activity.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Cancel"));
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]

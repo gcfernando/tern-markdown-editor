@@ -11,11 +11,15 @@ internal readonly record struct CodeToken(int Start, int Length, CodeTokenKind K
 /// </summary>
 internal static partial class CodeSyntaxHighlighter
 {
-    internal static bool IsKnownLanguage(string? language) => NormalizeLanguage(language) is
-        "html" or "xml" or "svg" or "xhtml" or "python" or "py" or "python3" or "sql" or "tsql" or "postgresql" or "mysql"
-        or "bash" or "sh" or "shell" or "zsh" or "powershell" or "ps1" or "pwsh" or "dockerfile" or "csharp" or "cs" or "c#"
-        or "javascript" or "js" or "typescript" or "ts" or "java" or "c" or "cpp" or "c++" or "php" or "go" or "golang" or "rust" or "rs"
-        or "kotlin" or "kt" or "kts" or "swift" or "css" or "json" or "jsonc" or "yaml" or "yml" or "toml" or "ini" or "kusto" or "kql";
+    internal static bool IsKnownLanguage(string? language) => Tern.Markdown.FenceLanguages.Find(language) is not null;
+    internal static bool PreservesCode(string original, string formatted, string language)
+    {
+        if (!original.Where(c => !char.IsWhiteSpace(c)).SequenceEqual(formatted.Where(c => !char.IsWhiteSpace(c)))) return false;
+        IEnumerable<string> Literals(string code) => Tokenize(code, language)
+            .Where(token => token.Kind is CodeTokenKind.String or CodeTokenKind.Comment)
+            .Select(token => code.Substring(token.Start, token.Length).ReplaceLineEndings("\n"));
+        return Literals(original).SequenceEqual(Literals(formatted), StringComparer.Ordinal);
+    }
     private const int MaxTokens = 6000;
     private static readonly HashSet<string> PythonKeywords = Words("and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield");
     private static readonly HashSet<string> CStyleKeywords = Words("abstract add alias and args as ascending async await base bool break by byte case catch char checked class const continue decimal default delegate descending do double dynamic else enum equals event explicit extern false field file finally fixed float for foreach from get global goto group if implicit in init int interface internal into is join let lock long managed nameof namespace new not notnull null object on operator or orderby out override params partial private protected public readonly record ref remove required return sbyte scoped sealed select set short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unmanaged unsafe ushort using value var virtual void volatile when where while with yield");
@@ -29,7 +33,10 @@ internal static partial class CodeSyntaxHighlighter
     public static IReadOnlyList<CodeToken> Tokenize(string text, string? language)
     {
         var name = NormalizeLanguage(language);
-        if (!IsKnownLanguage(name)) return text.Length == 0 ? [] : [new(0, text.Length, CodeTokenKind.Plain)];
+        if (name == "php") return PhpMarkup(text, default, out _);
+        if (Tern.Markdown.FenceLanguages.Find(name) is { } profile && !profile.Syntax.StartsWith('='))
+            return Extended(text, profile, default, out _);
+        if (name is null) return text.Length == 0 ? [] : [new(0, text.Length, CodeTokenKind.Plain)];
         var tokens = name is "html" or "xml" or "svg" ? TokenizeMarkup(text, name == "html") : Scan(text, name, default, out _);
         if (tokens.Count <= MaxTokens + 1) return tokens;
         var bounded = tokens.Take(MaxTokens).ToList();

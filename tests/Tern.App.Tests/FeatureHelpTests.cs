@@ -58,7 +58,7 @@ public class FeatureHelpTests
     public void Image_output_and_format_reference_match_the_implemented_workflow()
     {
         var help = FeatureCatalog.Search(CommandRegistry.CreateDefault(), null);
-        Assert.Equal("Format → Heading → Heading 1 (Title)", help.Single(f => f.Id == CommandIds.Heading1).MenuPath);
+        Assert.Equal("Format → Paragraph style → Heading 1 (Title)", help.Single(f => f.Id == CommandIds.Heading1).MenuPath);
         Assert.Equal("Format → Insert Code Block", help.Single(f => f.Id == CommandIds.InsertCodeBlock).MenuPath);
         Assert.Equal("Format → Checklist", help.Single(f => f.Id == CommandIds.ToggleTask).MenuPath);
         var imagePrerequisite = help.Single(f => f.Id == CommandIds.InsertImage).Prerequisite;

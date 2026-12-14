@@ -12,6 +12,7 @@
     <Compile Include="../Tern.PreviewView/CodeSyntaxHighlighter.Markup.cs" Link="Syntax/CodeSyntaxHighlighter.Markup.cs" />
     <Compile Include="../Tern.PreviewView/CodeSyntaxHighlighter.Languages.cs" Link="Syntax/CodeSyntaxHighlighter.Languages.cs" />
     <Compile Include="../Tern.PreviewView/CodeSyntaxHighlighter.Scanner.cs" Link="Syntax/CodeSyntaxHighlighter.Scanner.cs" />
+    <Compile Include="../Tern.PreviewView/CodeSyntaxHighlighter.Extended.cs" Link="Syntax/CodeSyntaxHighlighter.Extended.cs" />
     <Compile Include="../Tern.PreviewView/CodeDisplay.cs" Link="Syntax/CodeDisplay.cs" />
     <ProjectReference Include="..\Tern.Domain\Tern.Domain.csproj" />
     <ProjectReference Include="..\Tern.Filesystem\Tern.Filesystem.csproj" />

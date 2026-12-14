@@ -70,6 +70,20 @@ public sealed class KeyboardAndSizingTests
         Assert.Equal(720, fit.MinWidth);
     }
 
+    [AvaloniaFact]
+    public void Reapplying_startup_placement_keeps_the_maximized_client_dimensions()
+    {
+        using var fixture = new DesktopFixture();
+        var window = fixture.Window;
+        window.WindowState = WindowState.Maximized;
+        Pump(fixture);
+        var client = new Size(window.Width, window.Height);
+        var saved = new WindowLayoutHint(0, 0, 800, 500, true, 280, true);
+        Assert.True(client.Width > saved.Width && client.Height > saved.Height);
+        WindowSizing.ApplyInitial(window, 1, saved);
+        Assert.Equal(client, new Size(window.Width, window.Height));
+    }
+
     [Theory]
     [InlineData(3840, 2112, 1)]
     [InlineData(3072, 1689, 1.25)]

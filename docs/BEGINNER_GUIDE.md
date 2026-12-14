@@ -41,6 +41,14 @@ Select words and use `Ctrl+B` for bold or `Ctrl+I` for italic. Format also inser
 - [ ] A task I can finish
 ```
 
+Place the cursor on a paragraph and choose **Format → Paragraph style → Heading 2** to make it a section heading. Choose **Normal text** to turn it back into a paragraph. Select several lines to change them together. The Format menu shows a check beside the style that applies across the selection.
+
+Use **Inline code** for a name inside a sentence. For a whole example select the lines and choose **Code block** on the toolbar. Type the language over the selected label and press Down to reach your code. For the HTML page containing a PHP script, type `php`. The HTML tags, PHP keywords and quoted text have different colours. **F1 → Learn Tern** has the accepted labels in the Code block guide.
+
+To tidy an existing example, click inside its code and choose **Format → Format Code Block**. Try the HTML page containing the PHP greeting first. Tern indents that example in place. If **Write with AI** opens for another language, choose a connection and review the proposed whitespace changes before applying them. **Edit → Undo** restores the previous layout.
+
+The paragraph-style menu and toolbar offer **Heading 1** through **Heading 6**. Select **Normal text** to remove a heading from the selected paragraphs.
+
 ## 6. Find words
 
 `Ctrl+F` searches the active note; `Ctrl+H` replaces. Review options before replacing many matches. `Ctrl+Shift+F` searches the indexed workspace, a different scope. Find matches are highlighted in Source, Split and Reading.
@@ -96,7 +104,7 @@ For the current controls, both themes, recovery and conflict review, see the [GU
 
 ### Help, export and guidance improvements
 
-- **Ask & learn:** AI connection and conversation actions sit above the larger question box. Answers render Markdown headings, emphasis, lists, code and tables in one reading area, with the newest answer revealed first. Copy conversation and Start new conversation become available when an answer is visible. What is shared? explains the submitted data. Without a writing connection, Tern answers from installed guides; provider failures also recover to an explicitly labelled offline answer.
+- **Ask & learn:** AI connection and question actions sit above the larger question box. Answers render Markdown headings, emphasis, lists, code and tables in one reading area, showing only the current answer. Copy answer and New question become available when an answer is visible. What is shared? explains the submitted data. Without a writing connection, Tern answers from installed guides; provider failures also recover to an explicitly labelled offline answer.
 - **Export state:** Export opens the file picker automatically when no output is selected. Changing Choose a format retains the folder and filename stem, changes the extension, resets format options and clears completion status and notes. Open file and Show in folder appear only for the current complete successful result. Editing the destination or options, starting another export, or an export failure hides them. Actions share an aligned footer; Export notes start collapsed and only appear when needed.
 - **Readable TXT:** paragraphs wrap to a preferred 80-character width. Compact tables stay aligned; wide tables become labelled records. Numbered link references keep long URLs out of prose and retain relative and section destinations. Code indentation, nested lists and Unicode remain intact. Text files cannot display fonts, colours or actual images.
 - **PDF badges:** supported inert SVG images use the same bounded native renderer as preview and are embedded as PNG images. Unsupported SVG features still produce an export note instead of silently dropping content. HTML retains permitted SVG images.

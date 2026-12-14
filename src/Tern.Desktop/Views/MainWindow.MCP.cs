@@ -36,7 +36,7 @@ public partial class MainWindow
 
         using var runner = new MCPAnswerRunner(_aiWorkspace);
         var host = new MCPConnectHost(_aiWorkspace, servers, preferred, tab.DisplayName, line, selectionLength > 0, isPrivate, _shell.Settings.OfflineMode, Apply,
-            (id, token) => Task.Run(() => runner.ListToolsAsync(id, token, prepareForRun: true), token), runner);
+            (id, token) => Task.Run(() => runner.ListWizardMethodsAsync(id, token), token), runner);
         await new MCPConnectWindow(host).ShowDialog(this);
     }
 }

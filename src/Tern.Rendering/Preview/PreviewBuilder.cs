@@ -663,6 +663,7 @@ public static class PreviewBuilder
         {
             var info = fenced.Info?.Trim() ?? string.Empty;
             var language = info.Split([' ', '\t', '{'], 2, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            language = Tern.Markdown.FenceLanguages.Match(info + " " + fenced.Arguments) ?? language;
             var code = fenced.Lines.ToString();
             if (string.Equals(language, "mermaid", StringComparison.OrdinalIgnoreCase))
             {

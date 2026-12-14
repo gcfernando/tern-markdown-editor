@@ -17,6 +17,20 @@ internal static class OllamaModelDetails
     {
         if (document.ValueKind != JsonValueKind.Object) throw new InvalidOperationException(AIConfig.Message("err.modelDetailsFormat"));
         var result = new AIModelCapabilities(model, adapter.SupportsTextGeneration(document, generationEndpoint), null);
+        if (document.TryGetProperty("model_info", out var info) && info.ValueKind == JsonValueKind.Object
+            && info.TryGetProperty("general.architecture", out var architecture) && architecture.ValueKind == JsonValueKind.String
+            && info.TryGetProperty(architecture.GetString() + ".context_length", out var length)
+            && length.ValueKind == JsonValueKind.Number && length.TryGetInt32(out var context) && context > 0)
+            result = result with { Capacity = new AIModelCapacity(null, context) };
+        if (document.TryGetProperty("parameters", out var parameters) && parameters.ValueKind == JsonValueKind.String)
+        {
+            foreach (var line in (parameters.GetString() ?? "").Split('\n'))
+            {
+                var fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (fields is ["num_ctx", var size] && int.TryParse(size, out var configured) && configured > 0)
+                    result = result with { Capacity = new AIModelCapacity(null, Math.Min(configured, result.Capacity?.ContextTokens ?? configured)) };
+            }
+        }
         if (!document.TryGetProperty("thinking", out var thinking) || thinking.ValueKind != JsonValueKind.Object ||
             !thinking.TryGetProperty("values", out var values) || values.ValueKind != JsonValueKind.Array) return result;
         var levels = new List<string>();

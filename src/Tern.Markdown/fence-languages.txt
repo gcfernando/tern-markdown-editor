@@ -1,0 +1,257 @@
+// Names and aliases | lexical convention | language-specific vocabulary.
+// A leading '=' selects an existing specialized scanner. The -i suffix denotes case-insensitive words.
+html;htm;xhtml|=html
+xml;svg;sgml;mathml;xaml;wml;kml;gml;rss;atom;rdf;docbook;dita;xml schema (xsd);xml schema;xsd;schematron;wsdl;xslt;xsl;relax ng;rng;plist;bpmn;dmn;archimate|=xml
+python;py;python3;jython|=python
+sql;t-sql;tsql;postgresql;mysql;pl/sql;plsql;pl/pgsql;plpgsql|=sql
+bash;sh;shell;zsh;bourne shell;kornshell;ksh|=bash
+powershell;ps1;pwsh|=powershell
+dockerfile|=dockerfile
+csharp;cs;c#|=csharp
+javascript;js;jscript|=javascript
+typescript;ts|=typescript
+java;beanshell;bsh|=java
+c;c language|=c
+cpp;c++;c++/cli;cppcli;arduino;cuda c++;cuda|=cpp
+php|=php
+go;golang|=go
+rust;rs|=rust
+kotlin;kt;kts|=kotlin
+swift|=swift
+css;postcss|=css
+json;jsonl;ndjson;json-ld;jsonld;json schema;json-schema;jsonschema;asyncapi-json;openapi-json;avro;apache avro;bson;messagepack;msgpack|=json
+jsonc|=jsonc
+json5|c-like|true false null Infinity NaN
+yaml;yml;yaml / yml;raml;openapi;asyncapi|=yaml
+toml|=toml
+ini;inf;editorconfig|=ini
+kql;kusto|=kql
+a#;asharp|ada-i|procedure begin end is type record return package with use
+a+;aplus|apl|each if else while do
+abap|abap-i|REPORT WRITE DATA TYPE SELECT ENDSELECT CLASS METHOD ENDMETHOD IF ENDIF LOOP ENDLOOP
+abc|hash|HOW TO PUT IN IF ELSE CHECK WRITE FOR RETURN
+actionscript;as3|c-like|package class extends function var const public private override import return trace
+ada;spark|ada-i|with use procedure begin end is type record function return package integer if then else loop pragma
+agda|hs|module where data Set open import postulate record field let in
+algol|algol-i|begin end real integer procedure if then else for do while own array
+alice;alice ml|ml|fun val structure datatype case of end signature import
+apex|c-like-i|public private class trigger on before after insert update select from where return void
+apl|apl|each
+applescript|ada-i|tell application end set to display dialog repeat if then else return
+arc|lisp|def fn let if do each macro
+aspectj|c-like|aspect pointcut before after around declare class execution call
+assembly;asm;nasm|asm-i|mov add sub push pop call jmp ret section global lea cmp jne int
+autohotkey;ahk|semi-i|Send MsgBox Return If Else Loop SetTimer Hotkey
+autoit|semi-i|Func EndFunc Local Global If Then EndIf ConsoleWrite MsgBox
+awk|hash|BEGIN END print printf if else for while function next
+b|c-like|auto extrn if else while switch case return goto
+ballerina|c-like|import public function returns error isolated service resource listener
+basic;qbasic;freebasic;purebasic;visual basic;vb;visual basic .net;vbnet;vb.net;vba;vbscript;vbs|basic-i|REM DIM AS INTEGER STRING SUB END FUNCTION IF THEN ELSE FOR NEXT PRINT RETURN MODULE CLASS PUBLIC PRIVATE IMPORTS SELECT CASE CONSOLE DECLARE PROCEDURE ENDPROCEDURE DEBUG
+batch;bat;cmd|batch-i|echo set if else goto for do call exit rem shift
+bcpl|c-like-i|LET AND BE VALOF RESULTIS MANIFEST GET IF THEN ELSE TEST
+boo|hash|def class as import print if elif for return
+brainfuck;bf|brainfuck|
+c shell;csh;tcsh|hash|set setenv if then else endif foreach end echo alias
+carbon|c-like|package fn var let i32 String return impl interface
+ceylon|c-like|shared actual formal class value function satisfies extends
+chapel|c-like|proc var const forall coforall module use writeln
+chuck|c-like|fun public class extends now spork dur SinOsc dac
+clarion|bang-i|PROGRAM MAP END CODE PROCEDURE STRING LONG IF THEN
+clean|c-like|module definition implementation import where case of Start
+clips|lisp-i|defrule deftemplate deffacts assert retract bind printout
+clojure;clj|lisp|ns def defn let fn if do require println
+cmake|hash-i|cmake_minimum_required project set add_executable add_library target_link_libraries if endif function endfunction
+cobol|cobol-i|IDENTIFICATION DIVISION PROGRAM-ID ENVIRONMENT DATA PROCEDURE SECTION DISPLAY MOVE TO PIC PERFORM STOP RUN
+coffeescript;coffee|hash|class extends if then else unless for in is isnt return
+cfml;coldfusion markup language (cfml);coldfusion markup language;coldfusion|=html
+common lisp;lisp;elisp;emacs lisp|lisp-i|defun defvar defmacro lambda let if progn format setq car cdr
+crystal|hash|def end class module require puts if unless yield struct
+curry|hs|module where import data type case of let in
+d|c-like|module import void auto immutable struct class foreach return
+dart|c-like|import class extends final const void async await late return
+delphi;pascal;object pascal|pascal-i|program unit interface implementation uses var begin end procedure function type record class if then else
+dhall|hs|let in if then else merge Some None Natural Text Type assert
+dylan|c-like-i|define method class end module library let if else
+eiffel|ada-i|class feature inherit create do end require ensure Result
+elixir;ex|hash|def defp defmodule do end fn alias import case
+elm|hs|module exposing import type alias case of let in
+erlang;erl|percent|module export fun case of end receive after when
+euphoria|ada|procedure function end if then else sequence atom integer
+f#;fsharp;fs|ml|let rec type member match with module namespace open fun
+factor|bang|USING IN SYMBOL TUPLE GENERIC METHOD
+fantom|c-like|using class mixin override Void Str Int static
+fish|hash|function end set if else for in echo switch case
+forth|forth-i|DUP SWAP DROP OVER IF ELSE THEN BEGIN UNTIL VARIABLE CONSTANT
+fortran;f90|bang-i|program implicit none integer real parameter subroutine function do end print write
+foxpro;visual foxpro;xbase;harbour|xbase-i|FUNCTION PROCEDURE LOCAL RETURN USE SELECT REPLACE IF ENDIF ENDFUNC
+gdscript;gd|hash|extends class_name func var const signal return await
+genie|hash|init class def var print if else return
+gleam|c-like|pub fn let type case import assert
+glsl|c-like|uniform varying attribute in out vec2 vec3 vec4 mat4 void float sampler2D
+golo|hash|module function let var return import augment
+gosu|c-like|uses class function var property get set return
+groovy|c-like|def class extends import println closure return
+hack;hh|c-like|namespace function async await class shape type newtype return
+haskell;hs|hs|module where import qualified data type class instance case of let in do
+haxe|c-like|package class extends function var public static macro return
+hcl;terraform;tf|hash-c|resource variable output provider terraform locals module data
+hlsl|c-like|cbuffer float float2 float3 float4 Texture2D SamplerState struct return
+holyc|c-like|U0 U8 I64 F64 class if else return public
+hy|lisp|defn defclass setv import require fn if do
+icon|hash|procedure local global end every suspend write return
+idl;idl astronomy|semi-i|PRO FUNCTION END BEGIN IF THEN ELSE PRINT COMPILE_OPT interface module attribute readonly inout
+corba idl;corba-idl|c-like|interface module attribute readonly in out inout raises typedef sequence struct enum
+idris|hs|module import data where total partial Type implementation
+inform;inform7|inform-i|is a room when play begins say instead rule
+io|c-like|Object clone method slotNames if then else writeln
+j|j|verb noun define end if do while for
+j#;jsharp|=java
+janet|hash|def defn var fn let if do print
+julia;jl|hash|function end struct mutable abstract module using import begin return
+k;q|k|select from where by update delete exec enlist
+labview;g|c-like|Formula Node while for double float int
+ladder logic;ladder;ld|ladder-i|LD LDI AND OR OUT XIC XIO OTE TON END
+lasso|c-like|define local var if else return type
+lean;lean4|hs|theorem by import def inductive structure namespace end simp
+livecode|ada-i|on end put into if then repeat function answer
+livescript;ls|hash|class extends if then else unless for in return
+logo|semi-i|to end forward fd right rt repeat print make
+lua;luau|lua|local function end then elseif else if do while return type export
+m;mumps|semi-i|SET WRITE QUIT KILL IF ELSE FOR DO NEW
+m4|m4|define undefine ifdef ifelse include dnl changequote
+maple|hash|proc end local option if then else fi do od
+mathematica;wolfram language;wolfram;wl|ml|Module Block Table Plot With Set SetDelayed Function Map
+matlab;octave|percent|function end if elseif else for while return classdef properties
+maxscript|ada-i|fn function local global rollout on do then else
+mercury|percent|module interface implementation pred func det semidet mode
+ml;standard ml;sml|ml|fun fn val datatype structure signature let in end case of
+modula-2;modula2;modula-3;modula3;oberon|ml|MODULE IMPORT VAR CONST TYPE PROCEDURE BEGIN END IF THEN
+mojo|hash|fn def struct var let raises return import
+mql4;mql5|c-like|input extern double int void OnInit OnTick OnCalculate return
+nemerle|c-like|def mutable class namespace macro match using
+nim|hash|proc func var let const type object when import echo
+nix|hash-c|let in rec inherit with if then else assert builtins
+nsis|semi-i|Section SectionEnd Function FunctionEnd OutFile Name File InstallDir
+nu|lisp|class is def function set if unless
+nushell|hash|def let mut use export each where match
+objective-c;objc;objective-c++;objcpp|c-like|interface implementation end property synthesize import NSString id self void return
+ocaml|ml|let rec in match with type module open fun function
+odin|c-like|package import proc struct enum when defer return
+opencl c;opencl|c-like|kernel __kernel __global __local global local float4 get_global_id
+openedge abl;abl|c-like-i|DEFINE VARIABLE AS NO-UNDO PROCEDURE END DISPLAY FOR EACH
+openscad|c-like|module function cube sphere cylinder translate rotate difference union
+oz|percent|declare fun proc local in end thread case of
+perl|hash|use my our sub if elsif else foreach print return
+pike|c-like|inherit int string mixed mapping array class return
+pl/i;pli|c-like-i|PROC PROCEDURE OPTIONS MAIN DCL DECLARE BEGIN END PUT SKIP
+pony|c-like|actor class primitive fun be let var new iso val ref
+postscript;ps|percent|def bind dict begin end moveto lineto stroke show showpage
+powerbuilder|c-like-i|function subroutine return if then end long string
+processing|c-like|void setup draw size background fill ellipse float int
+prolog|percent|is mod not dynamic module use_module true fail
+purescript;purs|hs|module where import data type class instance do case of
+q#;qsharp|c-like|namespace operation function Qubit Unit use mutable within apply
+qml|c-like|import property signal readonly Item Rectangle anchors
+r;s|hash|function if else repeat while for in next break library TRUE FALSE NULL
+racket;scheme|lisp|define lambda let if cond begin require provide display
+raku|hash|use my sub class role method say given when
+reasonml;reason|c-like|let type module switch open rec
+rebol;red|semi-i|func function does if either foreach print make
+rescript|c-like|let type module switch open external
+rexx|c-like-i|say parse arg do end if then else call return
+ring|hash|see give func class new if ok end
+rpg|c-like-i|dcl-s dcl-proc end-proc if endif return ctl-opt
+ruby;rb|hash|def end class module require puts if elsif else unless yield
+sas|c-like-i|data set run proc quit input output format
+scala|c-like|object trait class def val var match case extends given
+scilab|c-like|function endfunction if then else for end
+scratch|scratch-i|when repeat forever move say wait broadcast if then
+sed|hash|s p d n g h a i c q
+simula|algol-i|begin end class procedure integer real ref inspect
+smalltalk|smalltalk|self super nil true false new subclass ifTrue ifFalse
+solidity|c-like|pragma solidity contract function public view returns address mapping
+s-lang;slang|percent|define variable if else while foreach return
+squirrel|c-like|function local class extends constructor foreach return
+stata|c-like-i|generate replace regress summarize use clear local foreach
+structured text;iecst;st|pascal-i|PROGRAM END_PROGRAM VAR END_VAR BOOL IF THEN END_IF FUNCTION_BLOCK END_FUNCTION_BLOCK
+supercollider|c-like|var arg this super SynthDef Synth SinOsc play
+systemverilog;sv;verilog|c-like|module endmodule input output wire reg logic always always_ff assign begin end
+tcl|hash|proc set puts expr if else foreach return namespace
+turing|percent-i|put get var loop end if then else procedure
+v;vlang|c-like|module import fn mut struct pub return
+vala|c-like|using namespace class public void signal delegate return
+vhdl|ada-i|entity architecture is begin end signal process port map library use
+vyper|hash|def external internal view pure payable event struct return
+webassembly;webassembly text (wat);webassembly text;wat;wasm|wat|module func param result local export import memory i32 i64
+wgsl|c-like|fn var let struct override vertex fragment compute return vec4f
+x++;xpp|c-like-i|class extends public static void select while ttsBegin ttsCommit
+xojo|basic-i|Dim Var As Sub End Function If Then Else Return
+xquery;xpath|xquery|for let where order by return declare function element attribute
+xtend|c-like|package import class def override extension val var
+yorick|c-like|func local extern if else return
+zig|c-like|const var pub fn struct enum comptime defer try catch return
+csv|csv|
+tsv|tsv|
+protocol buffers (protobuf);protocol buffers;protobuf;proto|c-like|syntax message enum service rpc returns repeated optional required oneof package import
+apache thrift;thrift|c-like|namespace struct union exception enum service required optional list map set
+cbor;cbor diagnostic|data|true false null undefined
+edn|lisp|nil true false
+ion;amazon ion|c-like|null true false nan
+hjson|hash-c|true false null
+jsonnet|hash-c|local self super function if then else import assert true false null
+markdown;md;mdx;mdx-markup|markup-text|
+asciidoc;adoc|markup-text|
+restructuredtext;rst|markup-text|
+latex;tex|tex|
+scss;sass;less;stylus|style|import include mixin extend media supports color background display
+env;dotenv|hash|export
+properties|hash-i|true false
+hocon|hash-c|include required file url classpath true false null
+cue|c-like|package import let for in if string int bool
+kconfig|hash|config menuconfig menu endmenu depends select bool tristate default
+makefile;make|hash|include ifeq ifneq endif define endef export override
+bicep|c-like|param var resource module output targetScope existing for in if
+puppet dsl;puppet|hash|class define node include require package file service ensure
+starlark|=python
+graphql;graphql sdl;graphql-sdl|hash|query mutation subscription fragment on type input enum interface scalar schema implements directive
+sparql|hash-i|PREFIX SELECT DISTINCT WHERE FILTER OPTIONAL CONSTRUCT ASK BIND
+jsonpath;jmespath;jq|query|select map if then else end as length keys sort_by true false null
+cypher|c-like-i|MATCH WHERE RETURN CREATE MERGE WITH UNWIND OPTIONAL
+gremlin|c-like|g V E has out in values select property addV
+promql;logql|hash|sum by without rate count_over_time unwrap json logfmt
+dax|c-like-i|EVALUATE VAR RETURN DEFINE MEASURE CALCULATE FILTER
+mdx-query;multidimensional expressions|c-like-i|SELECT FROM WHERE ON COLUMNS ROWS WITH MEMBER SET
+odata|query-i|filter select expand orderby eq ne gt lt and or
+flux|c-like|from range filter yield import option
+soql;sosl|sql-i|SELECT FROM WHERE FIND RETURNING IN ALL FIELDS LIMIT
+dtd|=xml
+webidl|c-like|interface dictionary readonly attribute required enum callback
+asn.1;asn1|ada|DEFINITIONS BEGIN END SEQUENCE OF INTEGER BOOLEAN OPTIONAL CHOICE
+cddl|semi|uint int tstr bstr bool null
+smithy|c-like|namespace use structure service operation resource string
+typespec;tsp|c-like|model namespace op interface enum union scalar extends
+jinja2;jinja;twig;tera|template|if endif for endfor in block endblock extends include set
+handlebars;hbs;mustache|template|each if else unless with
+razor;cshtml|template|model using foreach if section
+liquid|template|assign capture endcapture if endif for endfor include
+ejs;erb|template|if else end each
+pug;haml|template|doctype html body div if else each
+freemarker;ftl|template|assign if else list macro include
+velocity;vtl|template|set foreach end if else macro
+thymeleaf|=html
+blade|template|extends section endsection if endif foreach endforeach
+go templates;gotemplate|template|define template range if else end with
+smarty|template|assign foreach if else include
+uml;plantuml;c4-plantuml;sysml|uml-i|startuml enduml class interface package actor participant component block requirement System Person Container Rel
+graphviz dot;graphviz;dot|c-like|graph digraph subgraph node edge strict
+d2|hash|shape label direction style classes
+mermaid|mermaid|graph flowchart sequenceDiagram participant classDiagram stateDiagram gantt subgraph end
+modelica|c-like|model equation end parameter connector Real package algorithm
+yang|c-like|module namespace prefix container leaf type list
+regex;regexp|regex|
+bnf;ebnf;abnf|grammar|
+antlr;antlr4|c-like|grammar lexer parser fragment returns options tokens
+gherkin|hash-i|Feature Background Scenario Outline Examples Given When Then And But
+rego|hash|package import default allow deny if contains some every
+cel;jexl;spel;ognl|c-like|true false null in matches contains
+g-code;gcode|gcode-i|

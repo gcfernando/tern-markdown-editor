@@ -165,6 +165,10 @@ public static class WindowSizing
             fallback, uiScale, layout);
         window.MinWidth = plan.Size.MinWidth;
         window.MinHeight = plan.Size.MinHeight;
+        // Opened runs again after Windows has sized the maximized client. Reassigning
+        // the saved normal dimensions here constrains measure to the smaller window
+        // even though arrange and the native surface use the full client area.
+        if (plan.Size.Maximize && window.WindowState == WindowState.Maximized) return;
         if (plan.Position is { } position) window.Position = position;
         window.Width = plan.Size.Width;
         window.Height = plan.Size.Height;

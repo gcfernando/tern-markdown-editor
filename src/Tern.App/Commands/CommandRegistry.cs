@@ -118,10 +118,15 @@ public static class CommandIds
     public const string TableSortDescending = "format.table.sortDescending";
     public const string TableFormat = "format.table.format";
     public const string InsertImage = "insert.image";
+    public const string Paragraph = "format.paragraph";
     public const string Heading1 = "format.heading1";
     public const string Heading2 = "format.heading2";
     public const string Heading3 = "format.heading3";
+    public const string Heading4 = "format.heading4";
+    public const string Heading5 = "format.heading5";
+    public const string Heading6 = "format.heading6";
     public const string InsertCodeBlock = "insert.codeBlock";
+    public const string FormatCodeBlock = "format.codeBlock";
     public const string InsertRule = "insert.rule";
     public const string PasteImage = "insert.pasteImage";
     public const string ToggleTaskAtCaret = "task.toggleAtCaret";
@@ -752,9 +757,13 @@ public sealed class CommandRegistry
         new(CommandIds.InlineCode, "Inline Code", "Format", "Ctrl+E"),
         new(CommandIds.Strikethrough, "Strikethrough", "Format", "Ctrl+Shift+X"),
         new(CommandIds.InsertLink, "Insert Link…", "Format", "Ctrl+Shift+K"),
+        new(CommandIds.Paragraph, "Normal text", "Format"),
         new(CommandIds.Heading1, "Heading 1 (Title)", "Format"),
         new(CommandIds.Heading2, "Heading 2 (Section)", "Format"),
         new(CommandIds.Heading3, "Heading 3 (Subsection)", "Format"),
+        new(CommandIds.Heading4, "Heading 4", "Format"),
+        new(CommandIds.Heading5, "Heading 5", "Format"),
+        new(CommandIds.Heading6, "Heading 6", "Format"),
         new(CommandIds.HeadingUp, "Larger Heading", "Format"),
         new(CommandIds.HeadingDown, "Smaller Heading", "Format"),
         new(CommandIds.ToggleQuote, "Quote", "Format", "Ctrl+Shift+Q"),
@@ -780,6 +789,7 @@ public sealed class CommandRegistry
         new(CommandIds.TableSortDescending, "Sort Rows Descending", "Format"),
         new(CommandIds.TableFormat, "Format Table", "Format"),
         new(CommandIds.InsertCodeBlock, "Insert Code Block", "Insert"),
+        new(CommandIds.FormatCodeBlock, "Format Code Block", "Format"),
         new(CommandIds.InsertRule, "Insert Horizontal Rule", "Insert"),
         new(CommandIds.InsertTable, "Insert Table…", "Insert"),
         new(CommandIds.InsertImage, "Insert Local Image…", "Insert"),

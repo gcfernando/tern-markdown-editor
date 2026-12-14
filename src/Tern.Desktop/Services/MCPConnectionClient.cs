@@ -12,6 +12,7 @@ public sealed record MCPTool(string Name, string Description, string InputSchema
 {
     /// <summary>True only when the server declares annotations.readOnlyHint = true (and not destructive). Missing means unknown, so false.</summary>
     public bool ReadOnly { get; init; }
+    public bool RequiresManualReview { get; init; }
     public override string ToString() => Name;
 }
 
@@ -146,10 +147,13 @@ public sealed class MCPConnectionClient : IDisposable
                     var readOnly = tool.TryGetProperty(_m.W("annotationsField"), out var notes) && notes.ValueKind == JsonValueKind.Object
                         && notes.TryGetProperty(_m.W("readOnlyHintField"), out var hint) && hint.ValueKind == JsonValueKind.True
                         && (!notes.TryGetProperty(_m.W("destructiveHintField"), out var destructive) || destructive.ValueKind == JsonValueKind.False);
-                    tools.Add(new MCPTool(name, OptionalString(tool, _m.W("descriptionField"), _m.Limit("mcp.descriptionLength")), schema.GetRawText()) { ReadOnly = readOnly });
+                    tools.Add(new MCPTool(name, OptionalString(tool, _m.W("descriptionField"), _m.Limit("mcp.descriptionLength")), schema.GetRawText()) { ReadOnly = readOnly, RequiresManualReview = notes.ValueKind == JsonValueKind.Undefined ||
+                        notes.ValueKind == JsonValueKind.Object && !notes.TryGetProperty(_m.W("readOnlyHintField"), out _)
+                            && (!notes.TryGetProperty(_m.W("destructiveHintField"), out var effect) || effect.ValueKind == JsonValueKind.False) });
                     if (tools.Count > _m.Limit("mcp.discoveryTools")) throw new InvalidOperationException(AIConfig.Message("err.mcpTooManyTools", ("max", _m.Limit("mcp.discoveryTools").ToString(System.Globalization.CultureInfo.CurrentCulture))));
                 }
-                cursor = OptionalString(result, _m.W("nextCursorField"), _m.Limit("mcp.cursorLength"));
+                cursor = result.TryGetProperty(_m.W("nextCursorField"), out var next) && next.ValueKind == JsonValueKind.Null
+                    ? "" : OptionalString(result, _m.W("nextCursorField"), _m.Limit("mcp.cursorLength"));
                 if (cursor.Length == 0)
                 {
                     _knownTools.Clear(); foreach (var tool in tools) _knownTools[tool.Name] = tool;

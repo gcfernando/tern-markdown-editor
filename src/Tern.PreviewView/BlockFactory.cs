@@ -250,16 +250,8 @@ internal sealed class BlockFactory
                 case ImageNode image:
                     builder.AddControl(CreateImage(image.Resolution, image.Alt, image.Title));
                     break;
-                case LineBreakNode lineBreak:
-                    if (lineBreak.IsHard)
-                    {
-                        builder.AddLineBreak();
-                    }
-                    else
-                    {
-                        builder.AddText(" ", format);
-                    }
-
+                case LineBreakNode:
+                    builder.AddLineBreak();
                     break;
                 case FootnoteRefNode footnote:
                     builder.BeginLink(new LinkTarget(null, footnote.Label, footnote.Number, $"Footnote {footnote.Number}"), broken: false);
