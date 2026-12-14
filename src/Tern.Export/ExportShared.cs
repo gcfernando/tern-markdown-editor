@@ -88,7 +88,7 @@ internal static class ImageSniffer
 }
 
 /// <summary>Reads images that the resolver allowed, enforcing per-image and total size budgets.</summary>
-internal sealed class ImageEmbedder(long maxImageBytes, long maxTotalBytes, List<string> warnings, Func<string, byte[]?>? remoteImageBytes = null,
+public sealed class ImageEmbedder(long maxImageBytes, long maxTotalBytes, List<string> warnings, Func<string, byte[]?>? remoteImageBytes = null,
     CancellationToken cancellationToken = default)
 {
     private readonly Dictionary<string, EmbeddedImage?> _cache = new(StringComparer.Ordinal);

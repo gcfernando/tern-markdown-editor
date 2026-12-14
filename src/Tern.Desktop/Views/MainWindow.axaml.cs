@@ -138,6 +138,7 @@ public sealed partial class MainWindow : Window, IDisposable
         }
 
         InitializeComponent();
+        ConfigureBrowserReading();
         ConfigureSurfaceMotion();
         ConfigureGitAwareness();
         VersionLabel.Text = "v" + ProductVersion.Current;
@@ -659,7 +660,7 @@ public sealed partial class MainWindow : Window, IDisposable
             previous.SelectionStart = Editor.SelectionStart;
             previous.SelectionLength = Editor.SelectionLength;
             previous.ScrollY = Editor.VerticalOffset;
-            if (_shell.ViewMode == ViewMode.Reading) previous.ReadingLine = Math.Max(1, Preview.TopSourceLine);
+            if (_shell.ViewMode == ViewMode.Reading) previous.ReadingLine = Math.Max(1, CurrentReadingLine);
             _shell.RememberViewState(_shown, previous.Caret, previous.ScrollY);
         }
 
@@ -742,7 +743,7 @@ public sealed partial class MainWindow : Window, IDisposable
         Editor.TextArea.TextView.BackgroundRenderers.Add(_findHighlight);
         Editor.TextArea.TextView.BackgroundRenderers.Add(_spelling);
         Editor.TextArea.TextView.ScrollOffsetChanged += (_, _) => ScheduleSpelling();
-        Editor.TextArea.Caret.PositionChanged += (_, _) => { UpdateCaretStatus(); RefreshHybridCaret(); };
+        Editor.TextArea.Caret.PositionChanged += (_, _) => { UpdateCaretStatus(); RefreshHybridCaret(); MarkSourceAnchor(); };
         Editor.TextArea.TextView.ScrollOffsetChanged += OnEditorScrolled;
         Editor.TextArea.SelectionChanged += (_, _) => { UpdateCaretStatus(); UpdateFindSelectionColors(); };
         Editor.AddHandler(KeyDownEvent, OnEditorKeyDown, RoutingStrategies.Tunnel);
@@ -836,6 +837,7 @@ public sealed partial class MainWindow : Window, IDisposable
         Preview.FontFamily = new Avalonia.Media.FontFamily(s.PreviewFontFamily);
         Preview.ReadingWidth = s.ReadingWidth;
         Preview.UseFullWidth = s.PreviewFullWidth;
+        UpdateBrowserAppearance();
         if (Application.Current is { } application)
         {
             ThemeMetrics.Apply(application, s.UiScale);
@@ -1018,6 +1020,8 @@ public sealed partial class MainWindow : Window, IDisposable
             var tab = _shown;
             var options = new PreviewOptions
             {
+                ShowEmptyAnchorNames = AnchorNamesCheck.IsChecked == true,
+                PrepareBrowserLayout = BrowserLayoutCheck.IsChecked == true && TryGetPlatformHandle()?.HandleDescriptor == "HWND",
                 Profile = tab.Profile,
                 DocumentPath = tab.FilePath ?? tab.ResourceDocumentPath,
                 WorkspaceRoot = WorkspaceRootFor(tab),
@@ -1044,6 +1048,7 @@ public sealed partial class MainWindow : Window, IDisposable
             var restoreLine = _shell.ViewMode == ViewMode.Reading ? context.ReadingLine : topLine;
             BindRemoteImages(tab, document, options);
             Preview.Document = document;
+            ShowBrowserReading(document, options);
             PreviewProblem.IsVisible = false;
             if (_previewFailureMessage is { } failure)
             {
@@ -1096,6 +1101,7 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         Preview.SuppressNotifications = true;
         Preview.ScrollToSourceLine(line);
+        if (BrowserReading.IsVisible) BrowserReading.GoToLine(line);
         Dispatcher.UIThread.Post(() => Preview.SuppressNotifications = false, DispatcherPriority.Background);
     }
 
@@ -1121,8 +1127,7 @@ public sealed partial class MainWindow : Window, IDisposable
         };
         Preview.AnchorRequested += (_, e) =>
         {
-            if (!Preview.ScrollToAnchor(e.Fragment))
-                _shell.StatusMessage = "The linked heading or anchor was not found: #" + e.Fragment;
+            GoToAnchor(e.Fragment);
             e.Handled = true;
         };
         Preview.SourceLineActivated += (_, e) =>
@@ -1284,21 +1289,13 @@ public sealed partial class MainWindow : Window, IDisposable
         context.PendingAnchor = anchor;
         if (!ReferenceEquals(_renderedPreviewTab, tab) || !tab.Session.IsCurrent(_renderedPreviewRevision)) return;
         context.PendingAnchor = null;
-        if (!Preview.ScrollToAnchor(anchor))
+        if (BrowserReading.IsVisible)
         {
-            _shell.StatusMessage = "The linked heading or anchor was not found: #" + anchor.TrimStart('#');
+            BrowserReading.GoToAnchor(anchor);
             return;
         }
-
-        var wanted = anchor.TrimStart('#');
-        try { wanted = Uri.UnescapeDataString(wanted); }
-        catch (UriFormatException) { }
-        var line = Preview.Document!.FindAnchorSourceLine(wanted)
-            ?? Preview.Document.Outline.First(o => string.Equals(o.Anchor, wanted, StringComparison.OrdinalIgnoreCase)).Line;
-        context.ReadingLine = Math.Max(1, line);
-        GoToLine(line, 1);
-        ScrollEditorTo(line);
-        Preview.ScrollToAnchor(anchor);
+        var found = Preview.ScrollToAnchor(anchor);
+        ReportFragment(Uri.UnescapeDataString(anchor.TrimStart('#')), found);
     }
 
     private void ApplyViewMode()
@@ -1308,7 +1305,7 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             if (mode == ViewMode.Reading && EditorHost.IsVisible) context.ReadingLine = EditorTopLine();
             else if (mode != ViewMode.Reading && !EditorHost.IsVisible && PreviewHost.IsVisible)
-                ScrollEditorTo(Math.Max(1, Preview.TopSourceLine));
+                ScrollEditorTo(Math.Max(1, CurrentReadingLine));
         }
         SourceButton.IsChecked = mode == ViewMode.Source;
         SplitButton.IsChecked = mode == ViewMode.Split;

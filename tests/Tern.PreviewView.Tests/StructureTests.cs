@@ -80,6 +80,26 @@ public class StructureTests
     }
 
     [AvaloniaFact]
+    public void Html_table_keeps_empty_cells_nested_tables_and_multiple_paragraphs_in_their_cells()
+    {
+        const string markdown = "<table><tr><td></td><td><p>First</p><p>Second</p></td></tr>"
+            + "<tr><td><table><tr><td>Nested</td></tr></table></td><td>Last</td></tr></table>";
+        var (window, view) = Harness.Show(Harness.Build(markdown));
+        try
+        {
+            var tables = Harness.All<TablePanel>(view);
+            var outer = Assert.Single(tables, t => t.ColumnCount == 2);
+            Assert.Equal(4, outer.CellCount);
+            var cells = outer.Children.OfType<Border>().ToList();
+            Assert.Empty(Harness.All<RichTextBlock>(cells[0]));
+            Assert.Equal("FirstSecond", string.Concat(Harness.All<RichTextBlock>(cells[1]).Select(b => b.DisplayText)));
+            Assert.Equal("Nested", Assert.Single(Harness.All<RichTextBlock>(cells[2])).DisplayText);
+            Assert.Equal("Last", Assert.Single(Harness.All<RichTextBlock>(cells[3])).DisplayText);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void Table_headings_keep_words_intact_in_a_narrow_preview()
     {
         var (window, view) = Harness.Show(Harness.Build("| Component | Responsibility | Key Technologies |\n|---|---|---|\n| Workspace | File management and indexing | .NET, SQLite |\n"), 500, 500);

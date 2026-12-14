@@ -10,7 +10,7 @@ Write notes, maintain project documentation and organize folders of ordinary Mar
 ## Features
 
 - Source, Split and Reading modes, document tabs, a reference pane, fourteen contrast-checked themes (see [themes](docs/user-guide.md#appearance-and-readable-interface-text)) and focus mode.
-- Native preview without a browser engine: tables, task lists, footnotes, code, images, front matter, bounded math and supported Mermaid diagrams.
+- Reading preview uses native Markdown layout and Windows WebView2 for notes containing HTML. Markdown features include tables, task lists, footnotes, code, images, front matter, bounded math and supported Mermaid diagrams.
 - Library folders and workspaces, outline, backlinks, broken-link repair, statistics, Quick Open and SQLite full-text workspace search.
 - Encoding and line-ending preservation, atomic saves, external-change comparison and merge, local saved-text history and recovery checkpoints.
 - HTML, PDF and text export, formatted print preview with direct Windows printing, image insertion and portable local attachment copies on Save As.

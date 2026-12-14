@@ -12,6 +12,11 @@ public partial class MainWindow
     private void OnReadingNavigationClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not Avalonia.Controls.Control { Tag: string action }) return;
+        if (BrowserReading.IsVisible)
+        {
+            if (action == "top") BrowserReading.GoToLine(1); else BrowserReading.PageBy(action == "up" ? -1 : 1);
+            return;
+        }
         if (action == "top") Preview.ScrollToTop();
         else Preview.ScrollByPage(action == "up" ? -1 : 1);
         Preview.Focus();

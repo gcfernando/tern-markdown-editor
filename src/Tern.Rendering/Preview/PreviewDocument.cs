@@ -62,6 +62,9 @@ public sealed class PreviewDocument
     /// <summary>Top-level blocks in source order.</summary>
     public IReadOnlyList<BlockNode> Blocks { get; }
 
+    /// <summary>Untrusted markup for the restricted browser only. Never use as export HTML.</summary>
+    public string? BrowserMarkup { get; internal init; }
+
     /// <summary>Content and relative-source identities prepared alongside the model, in block order.</summary>
     public IReadOnlyList<PreviewFingerprint> BlockFingerprints { get; }
 

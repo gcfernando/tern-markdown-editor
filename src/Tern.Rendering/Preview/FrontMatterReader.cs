@@ -5,8 +5,9 @@ namespace Tern.Rendering.Preview;
 /// <summary>A deliberately small reader for the top level of YAML front matter: enough to show "key: value" properties.</summary>
 internal static partial class FrontMatterReader
 {
-    public static IReadOnlyList<FrontMatterProperty> Read(string yaml)
+    public static IReadOnlyList<FrontMatterProperty> Read(string yaml, out bool requiresSourceView)
     {
+        requiresSourceView = false;
         var lines = yaml.Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
         var properties = new List<FrontMatterProperty>();
         var i = 0;
@@ -17,6 +18,7 @@ internal static partial class FrontMatterReader
             i++;
             if (!match.Success)
             {
+                requiresSourceView |= !string.IsNullOrWhiteSpace(line);
                 continue;
             }
 
@@ -35,6 +37,8 @@ internal static partial class FrontMatterReader
             }
 
             var items = continuation.Select(c => c.Trim()).Where(c => c.Length > 0).ToList();
+            // A flat property table cannot preserve nesting, significant line breaks or indentation.
+            requiresSourceView |= continuation.Count > 0;
             if (value.Length == 0 && items.Count > 0 && items.All(c => c == "-" || c.StartsWith("- ", StringComparison.Ordinal)))
             {
                 value = string.Join(", ", items.Select(c => Unquote(c.TrimStart('-').Trim())));

@@ -7,6 +7,12 @@ namespace Tern.Rendering.Preview;
 /// <summary>Settings for <see cref="PreviewBuilder"/>.</summary>
 public sealed record PreviewOptions
 {
+    /// <summary>Display empty HTML anchor names as reading annotations.</summary>
+    public bool ShowEmptyAnchorNames { get; init; }
+
+    /// <summary>Prepare raw author HTML for the isolated desktop browser surface.</summary>
+    public bool PrepareBrowserLayout { get; init; }
+
     /// <summary>Which Markdown syntax is recognised.</summary>
     public MarkdownProfile Profile { get; init; } = MarkdownProfile.Extended;
 

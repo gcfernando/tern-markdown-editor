@@ -1307,6 +1307,7 @@ internal sealed class PdfRenderer : IDisposable
                         InlineStyle.Subscript => style with { Script = -1 },
                         InlineStyle.Superscript => style with { Script = 1 },
                         InlineStyle.Mark => style with { Highlight = true },
+                        InlineStyle.Small => style,
                         _ => style with { Underline = true },
                     };
                     AddInlines(sink, styled.Children, inner);

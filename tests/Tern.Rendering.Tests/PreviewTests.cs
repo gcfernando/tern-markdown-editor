@@ -356,6 +356,41 @@ public sealed class PreviewTests : IDisposable
     }
 
     [Fact]
+    public void Details_preserves_surrounding_content_summary_formatting_and_rich_body()
+    {
+        const string markdown = "<div>Before</div><details open><summary><em>Read</em> <code>this</code></summary>"
+            + "<table><tr><td><a href=\"#section\">Section</a></td><td><img src=\"diagram.png\" alt=\"Plan\"></td></tr></table>"
+            + "<script>hidden</script></details><div>After</div>";
+        var document = Build(markdown);
+        Assert.Collection(document.Blocks,
+            before => Assert.Contains("Before", Assert.IsType<HtmlSafeBlockNode>(before).Html, StringComparison.Ordinal),
+            block =>
+            {
+                var details = Assert.IsType<DetailsNode>(block);
+                Assert.True(details.IsOpen);
+                Assert.Single(details.Summary.OfType<EmphasisNode>());
+                Assert.Equal("this", Assert.Single(details.Summary.OfType<CodeSpanNode>()).Code);
+                var table = Assert.IsType<HtmlSafeBlockNode>(Assert.Single(details.Blocks));
+                Assert.Contains("<table>", table.Html, StringComparison.Ordinal);
+                Assert.Contains("#section", table.Links.Keys);
+                Assert.Contains("alt=\"Plan\"", table.Html, StringComparison.Ordinal);
+                Assert.DoesNotContain("hidden", table.Html, StringComparison.Ordinal);
+            },
+            after => Assert.Contains("After", Assert.IsType<HtmlSafeBlockNode>(after).Html, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("title: Release\n# Keep this note")]
+    [InlineData("title: Release\n  candidate")]
+    [InlineData("team:\n  editor:\n    name: Lea")]
+    public void Complex_front_matter_preserves_the_complete_yaml_for_display(string yaml)
+    {
+        var front = Assert.IsType<FrontMatterNode>(Assert.Single(Build($"---\n{yaml}\n---\n").Blocks));
+        Assert.True(front.RequiresSourceView);
+        Assert.Equal(yaml, front.Raw);
+    }
+
+    [Fact]
     public void Front_matter_becomes_a_properties_block()
     {
         var document = Build("---\ntitle: My Doc\ntags: [a, b]\nauthor: \"Jane\"\n---\n\n# Body\n");

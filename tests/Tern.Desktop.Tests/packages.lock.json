@@ -400,30 +400,31 @@
           "Avalonia.Fonts.Inter": "[12.1.4, )",
           "Avalonia.Themes.Fluent": "[12.1.4, )",
           "CommunityToolkit.Mvvm": "[8.4.2, )",
-          "Tern.App": "[1.0.5, )",
-          "Tern.Domain": "[1.0.5, )",
-          "Tern.Export": "[1.0.5, )",
-          "Tern.Filesystem": "[1.0.5, )",
-          "Tern.Markdown": "[1.0.5, )",
-          "Tern.PreviewView": "[1.0.5, )",
-          "Tern.Recovery": "[1.0.5, )",
-          "Tern.Rendering": "[1.0.5, )",
-          "Tern.Search": "[1.0.5, )",
-          "Tern.Workspaces": "[1.0.5, )"
+          "Microsoft.Web.WebView2": "[1.0.3179.45, )",
+          "Tern.App": "[1.0.7, )",
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Export": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )",
+          "Tern.PreviewView": "[1.0.7, )",
+          "Tern.Recovery": "[1.0.7, )",
+          "Tern.Rendering": "[1.0.7, )",
+          "Tern.Search": "[1.0.7, )",
+          "Tern.Workspaces": "[1.0.7, )"
         }
       },
       "tern.app": {
         "type": "Project",
         "dependencies": {
           "CommunityToolkit.Mvvm": "[8.4.2, )",
-          "Tern.Domain": "[1.0.5, )",
-          "Tern.Export": "[1.0.5, )",
-          "Tern.Filesystem": "[1.0.5, )",
-          "Tern.Markdown": "[1.0.5, )",
-          "Tern.Recovery": "[1.0.5, )",
-          "Tern.Rendering": "[1.0.5, )",
-          "Tern.Search": "[1.0.5, )",
-          "Tern.Workspaces": "[1.0.5, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Export": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )",
+          "Tern.Recovery": "[1.0.7, )",
+          "Tern.Rendering": "[1.0.7, )",
+          "Tern.Search": "[1.0.7, )",
+          "Tern.Workspaces": "[1.0.7, )"
         }
       },
       "tern.domain": {
@@ -434,61 +435,61 @@
         "dependencies": {
           "PDFsharp": "[6.2.4, )",
           "System.Security.Cryptography.Pkcs": "[10.0.14, )",
-          "Tern.Domain": "[1.0.5, )",
-          "Tern.Filesystem": "[1.0.5, )",
-          "Tern.Markdown": "[1.0.5, )",
-          "Tern.Rendering": "[1.0.5, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )",
+          "Tern.Rendering": "[1.0.7, )"
         }
       },
       "tern.filesystem": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.5, )"
+          "Tern.Domain": "[1.0.7, )"
         }
       },
       "tern.markdown": {
         "type": "Project",
         "dependencies": {
           "Markdig": "[1.5.0, )",
-          "Tern.Domain": "[1.0.5, )"
+          "Tern.Domain": "[1.0.7, )"
         }
       },
       "tern.previewview": {
         "type": "Project",
         "dependencies": {
           "Avalonia": "[12.1.4, )",
-          "Tern.Rendering": "[1.0.5, )"
+          "Tern.Rendering": "[1.0.7, )"
         }
       },
       "tern.recovery": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.5, )",
-          "Tern.Filesystem": "[1.0.5, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )"
         }
       },
       "tern.rendering": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.5, )",
-          "Tern.Markdown": "[1.0.5, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )"
         }
       },
       "tern.search": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.Sqlite": "[10.0.14, )",
-          "Tern.Domain": "[1.0.5, )",
-          "Tern.Markdown": "[1.0.5, )",
-          "Tern.Workspaces": "[1.0.5, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )",
+          "Tern.Workspaces": "[1.0.7, )"
         }
       },
       "tern.workspaces": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.5, )",
-          "Tern.Filesystem": "[1.0.5, )",
-          "Tern.Markdown": "[1.0.5, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )"
         }
       },
       "Avalonia": {
@@ -547,6 +548,12 @@
           "SQLitePCLRaw.bundle_e_sqlite3": "2.1.13",
           "SQLitePCLRaw.core": "2.1.13"
         }
+      },
+      "Microsoft.Web.WebView2": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.3179.45, )",
+        "resolved": "1.0.3179.45",
+        "contentHash": "3pokSH5CnN0G6rGhGFo1y87inxYhNxBQ2Vdf0wlvBj99KHxQJormjDACmqRnFeUsmuNFIhWwfAL1ztq7wD5qRA=="
       },
       "PDFsharp": {
         "type": "CentralTransitive",
@@ -608,6 +615,12 @@
         "type": "Transitive",
         "resolved": "2.1.13",
         "contentHash": "D2UAuiGxFYBqeRXjjjGgvJ5UQifzn6wefmSqeKU7XcNGKLbJRP6X7kcPZ6opOBJGdCIlgbSxTvDpBbLvsN594A=="
+      },
+      "Microsoft.Web.WebView2": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.3179.45, )",
+        "resolved": "1.0.3179.45",
+        "contentHash": "3pokSH5CnN0G6rGhGFo1y87inxYhNxBQ2Vdf0wlvBj99KHxQJormjDACmqRnFeUsmuNFIhWwfAL1ztq7wD5qRA=="
       },
       "System.Security.Cryptography.Pkcs": {
         "type": "CentralTransitive",

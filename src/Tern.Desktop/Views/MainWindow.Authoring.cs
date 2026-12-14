@@ -175,7 +175,7 @@ public partial class MainWindow
     private void UpdateCurrentSection(int? readingLine = null)
     {
         if (OutlineCurrent is null) return;
-        var line = readingLine ?? (_shell.ViewMode == Tern.App.Settings.ViewMode.Reading ? Preview.TopSourceLine : Editor.TextArea.Caret.Line);
+        var line = readingLine ?? (_shell.ViewMode == Tern.App.Settings.ViewMode.Reading ? CurrentReadingLine : Editor.TextArea.Caret.Line);
         var section = _shown is { } tab ? CurrentDocumentAnalysis(tab)?.Headings.LastOrDefault(h => h.Line <= line) : null;
         OutlineCurrent.Text = _shown is { } shown && CurrentDocumentAnalysis(shown) is null ? "Outline unavailable"
             : section is null ? "Beginning of document" : "Current section · " + section.Text;
@@ -191,6 +191,7 @@ public partial class MainWindow
     {
         _shell.Settings.PreviewFullWidth = FullReadingWidthCheck.IsChecked == true;
         Preview.UseFullWidth = _shell.Settings.PreviewFullWidth;
+        UpdateBrowserAppearance();
         await _shell.SaveSettingsAsync();
     }
 }

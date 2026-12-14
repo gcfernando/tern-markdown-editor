@@ -410,6 +410,7 @@ internal sealed partial class HtmlRenderer(SafeResourceResolver resolver, ImageE
                     InlineStyle.Subscript => "sub",
                     InlineStyle.Superscript => "sup",
                     InlineStyle.Mark => "mark",
+                    InlineStyle.Small => "small",
                     _ => "u",
                 };
                 Wrap(tag, styled.Children);

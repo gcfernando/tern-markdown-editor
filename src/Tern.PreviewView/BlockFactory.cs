@@ -285,6 +285,7 @@ internal sealed class BlockFactory
         InlineStyle.Superscript => format.With(superscript: true),
         InlineStyle.Mark => format.With(mark: true),
         InlineStyle.Underline => format.With(underline: true),
+        InlineStyle.Small => format.With(small: true),
         _ => format,
     };
 
@@ -719,7 +720,7 @@ internal sealed class BlockFactory
 
     private Control FrontMatter(FrontMatterNode front)
     {
-        if (front.Properties.Count == 0)
+        if (front.RequiresSourceView || front.Properties.Count == 0)
         {
             return new CodeBlockView(front.Raw, "yaml", _fontSize, _mono);
         }

@@ -29,4 +29,11 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
   </PropertyGroup>
+  <!-- Avalonia hosts the WebView2 Core controller directly. The SDK also imports two framework-specific wrappers. -->
+  <Target Name="RemoveUnusedWebView2Controls" BeforeTargets="ResolveAssemblyReferences"
+          Condition="'$(MSBuildProjectName)' == 'Tern.Desktop' Or '$(MSBuildProjectName)' == 'Tern.Desktop.Tests' Or '$(MSBuildProjectName)' == 'Tern.BrowserReading.Check'">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf' Or '%(Reference.Filename)' == 'Microsoft.Web.WebView2.WinForms'" />
+    </ItemGroup>
+  </Target>
 </Project>

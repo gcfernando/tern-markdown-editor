@@ -9,6 +9,48 @@ public sealed class AnchorTests
     private static readonly string[] ExpectedAnchors = ["a-safe-title", "how-to-play"];
 
     [Fact]
+    public void Consecutive_empty_anchors_share_the_following_paragraph_without_adding_visible_rows()
+    {
+        const string markdown = "License text\n\n<a id=\"highlights\"></a>\n<a name=\"build-test-run\"></a>\n\nNext paragraph";
+        var document = PreviewBuilder.Build(markdown, new PreviewOptions());
+        Assert.Collection(document.Blocks,
+            before => Assert.Equal("License text", PreviewWalker.PlainText(Assert.IsType<ParagraphNode>(before).Inlines)),
+            after => Assert.Equal("Next paragraph", PreviewWalker.PlainText(Assert.IsType<ParagraphNode>(after).Inlines)));
+        Assert.Equal(6, document.FindAnchorSourceLine("highlights"));
+        Assert.Equal(6, document.FindAnchorSourceLine("build-test-run"));
+    }
+
+    [Fact]
+    public void Anchor_annotations_show_empty_targets_and_keep_authored_link_text()
+    {
+        const string markdown = """
+            <a id="highlights"></a>
+            <a name="build-test-run"></a>
+
+            <section><a id="more"></a><a href="#more">Read more</a></section>
+            """;
+        var document = PreviewBuilder.Build(markdown, new PreviewOptions { ShowEmptyAnchorNames = true });
+        var labels = PreviewWalker.PlainText(Assert.IsType<ParagraphNode>(document.Blocks[0]).Inlines);
+        Assert.Contains("#highlights", labels);
+        Assert.Contains("#build-test-run", labels);
+        var block = Assert.IsType<HtmlSafeBlockNode>(document.Blocks[1]);
+        Assert.Contains(">#more</a>", block.Html);
+        Assert.Contains(">Read more</a>", block.Html);
+        Assert.True(document.Anchors.ContainsKey("more"));
+    }
+
+    [Theory]
+    [InlineData("<img alt=\"Floor plan\">")]
+    [InlineData("<img src=\"javascript:void(0)\" alt=\"Floor plan\">")]
+    public void Inline_html_image_retains_its_alternative_text_without_a_usable_source(string image)
+    {
+        var document = PreviewBuilder.Build($"See {image} below.", new PreviewOptions());
+        var paragraph = Assert.IsType<ParagraphNode>(Assert.Single(document.Blocks));
+        Assert.Equal("See Floor plan below.", PreviewWalker.PlainText(paragraph.Inlines));
+        Assert.DoesNotContain(paragraph.Inlines, node => node is ImageNode);
+    }
+
+    [Fact]
     public void Standalone_id_and_legacy_name_aliases_target_the_following_content_without_blank_blocks()
     {
         const string markdown = "<a id=\"toc\"></a>\n\n## Contents\n\n[a section](#s1)\n\n<a name=\"s1\"></a>\n\n## First section\n\nBody";

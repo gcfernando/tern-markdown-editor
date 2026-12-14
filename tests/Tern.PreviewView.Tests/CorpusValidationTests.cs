@@ -42,6 +42,9 @@ public sealed class CorpusValidationTests
             var bundled = Path.Combine(root.FullName, "tests", "Fixtures", "MarkdownSamples");
             foreach (var path in Directory.EnumerateFiles(bundled, "*.md", SearchOption.AllDirectories))
                 files.Add(("bundled:" + Path.GetRelativePath(bundled, path), path, bundled));
+            var guides = Directory.EnumerateFiles(Path.Combine(root.FullName, "docs"), "*.md", SearchOption.AllDirectories);
+            foreach (var path in guides.Prepend(Path.Combine(root.FullName, "README.md")))
+                files.Add(("project:" + Path.GetRelativePath(root.FullName, path), path, root.FullName));
         }
         Assert.NotEmpty(files);
         var reports = new List<object>(); var failures = new List<string>();

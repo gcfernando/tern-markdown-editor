@@ -973,7 +973,12 @@ public sealed class PreviewView : Decorator
         }
     }
 
-    private void Flash(int blockIndex, IBrush? highlight = null)
+    public void MarkAnchor(string id)
+    {
+        if (Document?.FindAnchorSourceLine(id) is { } line) Flash(Document.FindBlockIndexAtLine(line), marginOnly: true);
+    }
+
+    private void Flash(int blockIndex, IBrush? highlight = null, bool marginOnly = false)
     {
         Dispatcher.UIThread.Post(
             () =>
@@ -985,13 +990,17 @@ public sealed class PreviewView : Decorator
 
                 _flashTimer?.Stop();
                 _flashed?.ClearValue(Border.BackgroundProperty);
-                host.Background = highlight ?? PreviewTheme.Resolve(this, PreviewKeys.Selection);
+                _flashed?.ClearValue(Border.BoxShadowProperty);
+                if (marginOnly && PreviewTheme.Resolve(this, PreviewKeys.Accent) is ISolidColorBrush accent)
+                    host.BoxShadow = new BoxShadows(new BoxShadow { Color = accent.Color, OffsetX = 3, IsInset = true });
+                else host.Background = highlight ?? PreviewTheme.Resolve(this, PreviewKeys.Selection);
                 _flashed = host;
                 var timer = _flashTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
                 timer.Tick += (_, _) =>
                 {
                     timer.Stop();
                     host.ClearValue(Border.BackgroundProperty);
+                    host.ClearValue(Border.BoxShadowProperty);
                     _flashed = null;
                     _flashTimer = null;
                 };

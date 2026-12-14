@@ -432,3 +432,7 @@ Online-only files keep their filenames in the Library and name search, with an *
 Caret feedback uses a polite status region. Source automation provides the canonical editable Value, with full-value change notifications coalesced after 500 ms of idle rather than every keystroke. Picker fields identify their purpose, wizard actions say Next step / Previous step / Save connection, and first-note checklist names include done/not done; broken links also have text independent of colour.
 
 `{{answer}}` is required in every template. Email placeholders are valid only in Email templates, and `{{page}}` and `{{pages}}` only in PDF headers and footers.
+
+### HTML in Reading preview
+
+On Windows, **Use browser layout for HTML** in Reading Options uses the installed Edge WebView2 Runtime for notes containing raw HTML. Empty anchors mark scroll destinations. Reading Preview leaves empty targets invisible. Fragment links jump to their destination and briefly mark it. In Split view, synchronized scrolling follows the jump while preserving the editing selection. Enable **Show empty HTML anchor names** in Reading Options to inspect names. CSS, table spans and inline formatting use browser layout. Note scripts, form submissions, external frames and embedded objects are blocked. Image loading follows the resource settings in Tern. Turn off the option to use the native Markdown layout. Tern also uses native layout when the runtime is unavailable or the preview reaches its document limits.

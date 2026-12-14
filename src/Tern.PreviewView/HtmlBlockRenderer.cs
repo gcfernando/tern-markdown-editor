@@ -16,7 +16,7 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
 {
     private readonly Stack<(string Tag, InlineFormat Previous)> _formats = new();
     private readonly Stack<Container> _containers = new();
-    private readonly List<List<Control>> _tableRows = [];
+    private readonly Stack<List<List<Control>>> _tables = new();
     private readonly StringBuilder _pre = new();
     private readonly Stack<(bool Ordered, int Counter)> _lists = new();
     private InlineFormat _format;
@@ -26,7 +26,6 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
     private int _headingLevel;
     private TextAlignment _alignment = TextAlignment.Left;
     private bool _inPre;
-    private bool _inCell;
     private bool _pendingMarker;
     private string _marker = string.Empty;
 
@@ -130,7 +129,7 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
             _text.BindBrush(_text, TextBlock.ForegroundProperty, PreviewKeys.Heading);
         }
 
-        _text.TextWrapping = _inCell ? TextWrapping.WrapWithOverflow : TextWrapping.Wrap;
+        _text.TextWrapping = _tables.Count > 0 ? TextWrapping.WrapWithOverflow : TextWrapping.Wrap;
         _builder = new InlineBuilder(_text, baseSize, monoFamily);
         if (_pendingMarker)
         {
@@ -153,12 +152,6 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
         var text = _text;
         _text = null;
         _builder = null;
-        if (_inCell)
-        {
-            _tableRows[^1].Add(TablePanel.Cell(text));
-            return;
-        }
-
         text.Margin = new Thickness(_lists.Count * 22, 0, 0, 0);
         if (_headingLevel is 1 or 2)
         {
@@ -174,6 +167,7 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
         var tag = piece.Tag;
         if (_inPre)
         {
+            if (tag == "br") _pre.Append('\n');
             return;
         }
 
@@ -206,7 +200,14 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
             case "small":
                 Push(tag, _format.With(small: true));
                 break;
-            case "span" or "abbr" or "q" or "figcaption" or "thead" or "tbody" or "tfoot" or "summary":
+            case "q":
+                Ensure().AddText("“", _format);
+                break;
+            case "caption" or "figcaption":
+                Flush();
+                Push(tag, _format.With(italic: true));
+                break;
+            case "span" or "abbr" or "thead" or "tbody" or "tfoot" or "summary":
                 if (tag == "summary")
                 {
                     Flush();
@@ -220,7 +221,11 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
                 break;
             case "a":
                 Push(tag, _format);
-                BeginAnchor(piece);
+                // A sanitized link whose destination was blocked keeps its broken-link feedback.
+                // A named fragment by itself is a destination for other links.
+                if (piece.GetAttribute("href") is not null ||
+                    (piece.GetAttribute("id") is null && piece.GetAttribute("name") is null))
+                    BeginAnchor(piece);
                 break;
             case "br":
                 Ensure().AddLineBreak();
@@ -244,7 +249,8 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
                 break;
             case "ul" or "ol":
                 Flush();
-                _lists.Push((tag == "ol", 0));
+                var start = int.TryParse(piece.GetAttribute("start"), System.Globalization.CultureInfo.InvariantCulture, out var first) ? first : 1;
+                _lists.Push((tag == "ol", start - 1));
                 break;
             case "li":
                 Flush();
@@ -272,18 +278,20 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
                 break;
             case "table":
                 Flush();
-                _tableRows.Clear();
+                _tables.Push([]);
                 break;
             case "tr":
                 Flush();
-                _tableRows.Add([]);
+                if (_tables.TryPeek(out var rows)) rows.Add([]);
                 break;
             case "td" or "th":
                 Flush();
-                _inCell = true;
-                if (_tableRows.Count == 0)
+                if (_tables.TryPeek(out var cellRows))
                 {
-                    _tableRows.Add([]);
+                    if (cellRows.Count == 0) cellRows.Add([]);
+                    var cell = new StackPanel { Spacing = 4 };
+                    cellRows[^1].Add(TablePanel.Cell(cell));
+                    _containers.Push(new Container(cell, null));
                 }
 
                 Push(tag, tag == "th" ? _format.With(bold: true) : _format);
@@ -301,7 +309,7 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
             if (tag == "pre")
             {
                 _inPre = false;
-                var code = _pre.ToString().Trim('\r', '\n');
+                var code = _pre.ToString();
                 _containers.Peek().Panel.Children.Add(new CodeBlockView(code, null, baseSize, monoFamily));
             }
 
@@ -310,7 +318,10 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
 
         switch (tag)
         {
-            case "p" or "div" or "figure" or "figcaption" or "summary" or "dt" or "details":
+            case "q":
+                Ensure().AddText("”", _format);
+                break;
+            case "p" or "div" or "figure" or "caption" or "figcaption" or "summary" or "dt" or "details":
                 Flush();
                 Pop(tag);
                 _alignment = TextAlignment.Left;
@@ -350,7 +361,7 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
                 break;
             case "td" or "th":
                 Flush();
-                _inCell = false;
+                if (_tables.Count > 0 && _containers.Count > 1) PopContainer();
                 Pop(tag);
                 break;
             case "table":
@@ -463,8 +474,8 @@ internal sealed class HtmlBlockRenderer(Func<RichTextBlock> newText, double base
 
     private void FinishTable()
     {
-        var rows = _tableRows.Where(r => r.Count > 0).ToList();
-        _tableRows.Clear();
+        if (!_tables.TryPop(out var tableRows)) return;
+        var rows = tableRows.Where(r => r.Count > 0).ToList();
         if (rows.Count == 0)
         {
             return;

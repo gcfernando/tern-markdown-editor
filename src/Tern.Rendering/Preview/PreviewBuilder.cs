@@ -75,7 +75,11 @@ public static class PreviewBuilder
             worker.LineCount,
             worker.Anchors,
             worker.DetachedAnchors,
-            cancellationToken);
+            cancellationToken)
+        {
+            BrowserMarkup = options.PrepareBrowserLayout && truncation == TruncationReason.None && worker.Truncation == TruncationReason.None
+                ? BrowserMarkupWriter.Write(text, document, options.Profile, worker.Outline, cancellationToken) : null,
+        };
     }
 
     /// <summary>Creates the resolver a build would use for <paramref name="options"/>.</summary>
@@ -419,119 +423,130 @@ public static class PreviewBuilder
                     return;
                 }
             }
-            var tokens = HtmlTokenizer.Tokenize(raw);
-            var structural = tokens.Any(t => t.Name == "details" && t.Kind != HtmlTokenKind.Text);
-            if (!structural)
+            var structural = raw.Contains("<details", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("</details", StringComparison.OrdinalIgnoreCase) || open.Count > 0;
+            var pieces = _sanitizer.Parse(raw, preserveDetailsBoundaries: structural);
+            if (!pieces.Any(p => p.Tag is "details" or "summary") || !structural)
             {
-                var pieces = _sanitizer.Parse(raw).ToList();
-                var anchorOnly = pieces.All(p => p.Kind == HtmlPieceKind.Text ? string.IsNullOrWhiteSpace(p.Text)
-                    : p.Tag == "a" && p.GetAttribute("href") is null);
-                for (var i = 0; i < pieces.Count; i++)
-                {
-                    var piece = pieces[i];
-                    if (piece.Kind != HtmlPieceKind.Open && piece.Kind != HtmlPieceKind.Void) continue;
-                    RegisterHtmlAnchors(piece.Tag, piece.Attributes, location, anchorOnly);
-                    if (piece.Tag.Length == 2 && piece.Tag[0] == 'h' && piece.Tag[1] is >= '1' and <= '6')
-                    {
-                        var end = pieces.FindIndex(i + 1, p => p.Kind == HtmlPieceKind.Close && p.Tag == piece.Tag);
-                        if (end < 0) continue;
-                        var plain = HtmlSanitizer.ToPlainText(pieces.Skip(i + 1).Take(end - i - 1).ToList()).Trim();
-                        var generated = _anchors.Next(plain);
-                        var id = piece.GetAttribute("id") ?? generated;
-                        RegisterAnchor(id, location, detached: false);
-                        Outline.Add(new OutlineEntry(piece.Tag[1] - '0', plain, id, location.StartLine));
-                        if (piece.GetAttribute("id") is null && HtmlSanitizer.IsValidAnchorName(id))
-                            pieces[i] = piece with { Attributes = [.. piece.Attributes, new HtmlAttr("id", id)] };
-                    }
-                }
-                if (anchorOnly) return;
-                if (pieces.Count > 0)
-                {
-                    target.Add(new HtmlSafeBlockNode(location, pieces, HtmlSanitizer.Serialize(pieces))
-                    {
-                        Alignment = pieces.FirstOrDefault(p => p.Kind == HtmlPieceKind.Open) is { } first
-                            ? ReadAlignment(first.Attributes) : BlockAlignment.None,
-                        Links = ResolveAttributes(pieces, "href", false),
-                        Images = ResolveAttributes(pieces, "src", true),
-                    });
-                }
-
+                AddSafeHtml(pieces, location, target);
                 return;
             }
 
-            // details/summary arrive as separate HTML blocks with Markdown in between, so they are stitched back together here.
-            var text = new System.Text.StringBuilder();
-            List<InlineNode>? summary = null;
-            var summaryText = new System.Text.StringBuilder();
+            var fragment = new List<HtmlPiece>();
             var inSummary = false;
-            DetailsFrame? pendingFrame = null;
 
-            void FlushText()
+            void Flush()
             {
-                var content = System.Text.RegularExpressions.Regex.Replace(text.ToString(), @"\s+", " ").Trim();
-                text.Clear();
-                if (content.Length > 0 && open.Count > 0)
+                if (fragment.Count == 0) return;
+                var body = open.Count > 0 ? open.Peek().Blocks : root;
+                if (inSummary && open.Count > 0)
                 {
-                    open.Peek().Blocks.Add(new ParagraphNode(location, [new TextNode(location, content)]));
+                    var summary = open.Peek().Summary;
+                    var frames = new List<InlineFrame>();
+                    foreach (var piece in fragment)
+                    {
+                        var current = frames.Count == 0 ? summary : frames[^1].Children;
+                        if (piece.Kind == HtmlPieceKind.Text)
+                            current.Add(new TextNode(location, piece.Text));
+                        else
+                            AddHtmlTag(new HtmlTag(piece.Kind == HtmlPieceKind.Close, piece.Tag, piece.Attributes),
+                                current, summary, frames, location, depth + open.Count);
+                    }
                 }
+                else if (fragment.All(p => p.Kind == HtmlPieceKind.Text))
+                {
+                    var content = HtmlSanitizer.ToPlainText(fragment).Trim();
+                    if (content.Length > 0) body.Add(new ParagraphNode(location, [new TextNode(location, content)]));
+                }
+                else AddSafeHtml(fragment, location, body);
+                fragment = [];
             }
 
-            foreach (var token in tokens)
+            foreach (var piece in pieces)
             {
-                if (!Spend())
+                if (!Spend()) break;
+                if (piece.Tag is not ("details" or "summary"))
                 {
-                    break;
+                    fragment.Add(piece);
+                    continue;
                 }
 
-                switch (token.Kind)
+                Flush();
+                if (piece.Kind == HtmlPieceKind.Open)
+                    RegisterHtmlAnchors(piece.Tag, piece.Attributes, location, detached: true);
+                if (piece.Tag == "summary")
                 {
-                    case HtmlTokenKind.Text when inSummary:
-                        summaryText.Append(token.Text);
-                        break;
-                    case HtmlTokenKind.Text:
-                        text.Append(token.Text);
-                        break;
-                    case HtmlTokenKind.StartTag when token.Name == "details":
-                        FlushText();
-                        RegisterHtmlAnchors(token.Name, token.Attributes, location, detached: true);
-                        if (depth + open.Count >= _options.MaxDepth || suppressedDetails > 0)
-                        {
-                            suppressedDetails++;
-                            SetTruncation(TruncationReason.DepthLimit);
-                            break;
-                        }
-
-                        pendingFrame = new DetailsFrame(location, token.Attributes.Any(a => a.Name == "open"), []) { Alignment = _alignment };
-                        open.Push(pendingFrame);
-                        summary = null;
-                        break;
-                    case HtmlTokenKind.StartTag when token.Name == "summary" && open.Count > 0:
-                        RegisterHtmlAnchors(token.Name, token.Attributes, location, detached: true);
-                        inSummary = true;
-                        summaryText.Clear();
-                        break;
-                    case HtmlTokenKind.EndTag when token.Name == "summary" && inSummary:
-                        inSummary = false;
-                        summary = [new TextNode(location, System.Text.RegularExpressions.Regex.Replace(summaryText.ToString(), @"\s+", " ").Trim())];
-                        open.Peek().Summary.Clear();
-                        open.Peek().Summary.AddRange(summary);
-                        break;
-                    case HtmlTokenKind.EndTag when token.Name == "details" && open.Count > 0:
-                        if (suppressedDetails > 0)
-                        {
-                            suppressedDetails--;
-                            break;
-                        }
-
-                        FlushText();
-                        var frame = open.Pop();
-                        frame.End = Cover(frame.End, [new TextNode(location, string.Empty)]);
-                        (open.Count > 0 ? open.Peek().Blocks : root).Add(CompleteDetails(frame));
-                        break;
+                    inSummary = piece.Kind == HtmlPieceKind.Open && open.Count > 0;
+                }
+                else if (piece.Kind == HtmlPieceKind.Open)
+                {
+                    if (depth + open.Count >= _options.MaxDepth || suppressedDetails > 0)
+                    {
+                        suppressedDetails++;
+                        SetTruncation(TruncationReason.DepthLimit);
+                    }
+                    else open.Push(new DetailsFrame(location, piece.GetAttribute("open") is not null, []) { Alignment = _alignment });
+                }
+                else if (suppressedDetails > 0) suppressedDetails--;
+                else if (open.TryPop(out var frame))
+                {
+                    frame.End = Cover(frame.End, [new TextNode(location, string.Empty)]);
+                    (open.Count > 0 ? open.Peek().Blocks : root).Add(CompleteDetails(frame));
                 }
             }
+            Flush();
+        }
 
-            FlushText();
+        private void AddSafeHtml(List<HtmlPiece> pieces, SourceLocation location, List<BlockNode> target)
+        {
+            var anchorOnly = pieces.All(p => p.Kind == HtmlPieceKind.Text ? string.IsNullOrWhiteSpace(p.Text)
+                : p.Tag == "a" && p.GetAttribute("href") is null);
+            for (var i = 0; i < pieces.Count; i++)
+            {
+                var piece = pieces[i];
+                if (piece.Kind != HtmlPieceKind.Open && piece.Kind != HtmlPieceKind.Void) continue;
+                RegisterHtmlAnchors(piece.Tag, piece.Attributes, location, anchorOnly);
+                if (piece.Tag.Length == 2 && piece.Tag[0] == 'h' && piece.Tag[1] is >= '1' and <= '6')
+                {
+                    var end = pieces.FindIndex(i + 1, p => p.Kind == HtmlPieceKind.Close && p.Tag == piece.Tag);
+                    if (end < 0) continue;
+                    var plain = HtmlSanitizer.ToPlainText(pieces.Skip(i + 1).Take(end - i - 1).ToList()).Trim();
+                    var generated = _anchors.Next(plain);
+                    var id = piece.GetAttribute("id") ?? generated;
+                    RegisterAnchor(id, location, detached: false);
+                    Outline.Add(new OutlineEntry(piece.Tag[1] - '0', plain, id, location.StartLine));
+                    if (piece.GetAttribute("id") is null && HtmlSanitizer.IsValidAnchorName(id))
+                        pieces[i] = piece with { Attributes = [.. piece.Attributes, new HtmlAttr("id", id)] };
+                }
+            }
+            if (_options.ShowEmptyAnchorNames)
+            {
+                List<HtmlPiece>? annotated = null;
+                for (var i = 0; i < pieces.Count; i++)
+                {
+                    var anchor = pieces[i];
+                    annotated?.Add(anchor);
+                    if (anchor is not { Kind: HtmlPieceKind.Open, Tag: "a" } || anchor.GetAttribute("href") is not null
+                        || (anchor.GetAttribute("id") ?? anchor.GetAttribute("name")) is not { Length: > 0 } name
+                        || i + 1 >= pieces.Count || pieces[i + 1] is not { Kind: HtmlPieceKind.Close, Tag: "a" }) continue;
+                    annotated ??= pieces.GetRange(0, i + 1);
+                    annotated.Add(new HtmlPiece(HtmlPieceKind.Text, string.Empty, [], "#" + name));
+                    anchorOnly = false;
+                }
+                pieces = annotated ?? pieces;
+            }
+            if (anchorOnly) return;
+            if (pieces.Count > 0)
+            {
+                target.Add(new HtmlSafeBlockNode(location, pieces, HtmlSanitizer.Serialize(pieces))
+                {
+                    Alignment = pieces.FirstOrDefault(p => p.Kind == HtmlPieceKind.Open) is { } first
+                        ? ReadAlignment(first.Attributes) : BlockAlignment.None,
+                    Links = ResolveAttributes(pieces, "href", false),
+                    Images = ResolveAttributes(pieces, "src", true),
+                });
+            }
+
         }
 
         private Dictionary<string, ResourceDecision> ResolveAttributes(IReadOnlyList<HtmlPiece> pieces, string attribute, bool image)
@@ -588,7 +603,7 @@ public static class PreviewBuilder
                     break;
                 case ParagraphBlock paragraph:
                     var paragraphInlines = BuildInlines(paragraph.Inline, location, depth);
-                    if (paragraphInlines.Count > 0)
+                    if (paragraphInlines.Any(node => node is not LineBreakNode { IsHard: false }))
                     {
                         target.Add(new ParagraphNode(location, paragraphInlines)
                         {
@@ -638,6 +653,10 @@ public static class PreviewBuilder
                 case ContainerBlock container:
                     target.AddRange(BuildBlockList(container, depth + 1));
                     break;
+                default:
+                    if (!block.Span.IsEmpty)
+                        target.Add(new CodeBlockNode(location, null, _text[location.StartOffset..location.EndOffset], false));
+                    break;
             }
         }
 
@@ -656,7 +675,8 @@ public static class PreviewBuilder
             }
 
             var yaml = string.Join('\n', lines);
-            return new FrontMatterNode(location, FrontMatterReader.Read(yaml), yaml);
+            var properties = FrontMatterReader.Read(yaml, out var requiresSourceView);
+            return new FrontMatterNode(location, properties, yaml) { RequiresSourceView = requiresSourceView };
         }
 
         private static BlockNode BuildFence(FencedCodeBlock fenced, SourceLocation location)
@@ -868,6 +888,7 @@ public static class PreviewBuilder
             if (depth > _options.MaxDepth)
             {
                 SetTruncation(TruncationReason.DepthLimit);
+                if (!inline.Span.IsEmpty) into.Add(new TextNode(location, _text[location.StartOffset..location.EndOffset]));
                 return;
             }
 
@@ -910,6 +931,9 @@ public static class PreviewBuilder
                 case ContainerInline container:
                     AddChildren(container, into, frames, location, depth + 1);
                     break;
+                default:
+                    if (!inline.Span.IsEmpty) into.Add(new TextNode(location, _text[location.StartOffset..location.EndOffset]));
+                    break;
             }
         }
 
@@ -945,12 +969,25 @@ public static class PreviewBuilder
                 return;
             }
 
+            if (_options.ShowEmptyAnchorNames && tag.Name == "a" && !tag.IsClosing && tag.GetAttribute("href") is null
+                && (tag.GetAttribute("id") ?? tag.GetAttribute("name")) is { Length: > 0 } name
+                && html.NextSibling is HtmlInline close && close.Tag.Trim().Equals("</a>", StringComparison.OrdinalIgnoreCase))
+                current.Add(new CodeSpanNode(location, "#" + name));
+            AddHtmlTag(tag, current, root, frames, location, depth);
+        }
+
+        private void AddHtmlTag(HtmlTag tag, List<InlineNode> current, List<InlineNode> root,
+            List<InlineFrame> frames, SourceLocation location, int depth)
+        {
             if (!tag.IsClosing) RegisterHtmlAnchors(tag.Name, tag.Attributes, location, detached: true);
 
             if (!tag.IsClosing)
             {
                 switch (tag.Name)
                 {
+                    case "q":
+                        current.Add(new TextNode(location, "“"));
+                        break;
                     case "br":
                         current.Add(new LineBreakNode(location, true));
                         break;
@@ -960,9 +997,14 @@ public static class PreviewBuilder
                         {
                             current.Add(new ImageNode(location, source, tag.GetAttribute("title"), tag.GetAttribute("alt") ?? string.Empty, Decide(true, source)));
                         }
+                        else if (tag.GetAttribute("alt") is { Length: > 0 } alt)
+                        {
+                            current.Add(new TextNode(location, alt));
+                        }
 
                         break;
                     case "kbd" or "sub" or "sup" or "mark" or "u" or "ins" or "b" or "strong" or "i" or "em" or "s" or "del" or "code":
+                    case "cite" or "var" or "samp" or "small":
                     case "a" when tag.GetAttribute("href") is not null:
                         if (depth + frames.Count >= _options.MaxDepth)
                         {
@@ -977,6 +1019,11 @@ public static class PreviewBuilder
                 return;
             }
 
+            if (tag.Name == "q")
+            {
+                current.Add(new TextNode(location, "”"));
+                return;
+            }
             var index = frames.FindLastIndex(f => f.Tag == tag.Name);
             if (index < 0)
             {
@@ -1006,9 +1053,10 @@ public static class PreviewBuilder
             "mark" => new StyledNode(span, InlineStyle.Mark, frame.Children),
             "u" or "ins" => new StyledNode(span, InlineStyle.Underline, frame.Children),
             "b" or "strong" => new StrongNode(span, frame.Children),
-            "i" or "em" => new EmphasisNode(span, frame.Children),
+            "i" or "em" or "cite" or "var" => new EmphasisNode(span, frame.Children),
+            "small" => new StyledNode(span, InlineStyle.Small, frame.Children),
             "s" or "del" => new StrikethroughNode(span, frame.Children),
-            "code" => new CodeSpanNode(span, string.Concat(frame.Children.Select(PlainOf))),
+            "code" or "samp" => new CodeSpanNode(span, string.Concat(frame.Children.Select(PlainOf))),
             _ => BuildHtmlLink(frame, span),
         };
 

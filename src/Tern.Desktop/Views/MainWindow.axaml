@@ -820,6 +820,8 @@
                         <TextBlock Classes="caps" Text="READING OPTIONS" />
                         <CheckBox x:Name="SyncScrollingCheck" Content="Sync Source and Reading scrolling" Click="OnSyncScrollingClick" />
                         <CheckBox x:Name="FullReadingWidthCheck" Content="Use full reading width" Click="OnReadingWidthClick" />
+                        <CheckBox x:Name="AnchorNamesCheck" Content="Show empty HTML anchor names" IsChecked="False" Click="OnBrowserLayoutClick" />
+                        <CheckBox x:Name="BrowserLayoutCheck" Content="Use browser layout for HTML" IsChecked="True" Click="OnBrowserLayoutClick" />
                         <Separator />
                         <WrapPanel x:Name="ReadingFlyoutNav" ItemSpacing="{DynamicResource Tern.Space.8}" LineSpacing="{DynamicResource Tern.Space.8}"><Button Content="Go to top" Tag="top" Click="OnReadingNavigationClick" /><Button Content="Page up" Tag="up" Click="OnReadingNavigationClick" /><Button Content="Page down" Tag="down" Click="OnReadingNavigationClick" /></WrapPanel>
                         <Button Content="Edit source" Tag="view.source" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnMenuCommandClick" />
@@ -836,6 +838,9 @@
                 </Grid>
               </Border>
               <pv:PreviewView x:Name="Preview" Grid.Row="1" AutomationProperties.Name="Document preview" />
+              <Grid x:Name="BrowserReadingLayer" Grid.Row="1">
+                <views:BrowserReadingView x:Name="BrowserReading" IsVisible="False" AutomationProperties.Name="HTML document preview" />
+              </Grid>
               <Border x:Name="PreviewProblem" Grid.Row="1" IsVisible="False" Background="{DynamicResource Tern.Preview.Background}" Padding="20">
                 <StackPanel Spacing="{DynamicResource Tern.Space.12}" VerticalAlignment="Center">
                   <TextBlock x:Name="PreviewProblemText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />

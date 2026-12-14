@@ -101,6 +101,9 @@ public enum InlineStyle
 
     /// <summary><c>&lt;u&gt;</c> or <c>&lt;ins&gt;</c></summary>
     Underline,
+
+    /// <summary>Smaller side comments.</summary>
+    Small,
 }
 
 /// <summary>A heading. <paramref name="Anchor"/> follows GitHub's slug rules, with duplicate suffixes.</summary>
@@ -176,7 +179,10 @@ public sealed record DetailsNode(SourceLocation Source, IReadOnlyList<InlineNode
 public sealed record FrontMatterProperty(string Key, string Value);
 
 /// <summary>YAML front matter summarised as top-level properties, for display as a collapsible properties block.</summary>
-public sealed record FrontMatterNode(SourceLocation Source, IReadOnlyList<FrontMatterProperty> Properties, string Raw) : BlockNode(Source);
+public sealed record FrontMatterNode(SourceLocation Source, IReadOnlyList<FrontMatterProperty> Properties, string Raw) : BlockNode(Source)
+{
+    public bool RequiresSourceView { get; init; }
+}
 
 /// <summary>A term with its definitions.</summary>
 public sealed record DefinitionItemNode(SourceLocation Source, IReadOnlyList<IReadOnlyList<InlineNode>> Terms, IReadOnlyList<BlockNode> Definitions) : PreviewNode(Source);

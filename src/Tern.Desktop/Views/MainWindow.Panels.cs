@@ -1148,6 +1148,7 @@ public partial class MainWindow
         {
             GoToLine(row.Line, 1, focusEditor: false);
             Preview.ScrollToAnchor(row.Anchor);
+            if (BrowserReading.IsVisible) BrowserReading.GoToAnchor(row.Anchor);
         }
     }
 

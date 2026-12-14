@@ -264,7 +264,7 @@ public partial class MainWindow
         if (!EditorHost.IsVisible && (id.StartsWith("format.", StringComparison.Ordinal)
             || id.StartsWith("insert.", StringComparison.Ordinal) || id == CommandIds.ToggleTaskAtCaret))
         {
-            var line = Math.Clamp(Preview.TopSourceLine, 1, Editor.Document.LineCount);
+            var line = Math.Clamp(CurrentReadingLine, 1, Editor.Document.LineCount);
             var start = Editor.SelectionLength > 0 ? Editor.SelectionStart : Editor.Document.GetLineByNumber(line).Offset;
             var length = Editor.SelectionLength;
             SetMode(ViewMode.Source);
@@ -1256,7 +1256,7 @@ public partial class MainWindow
         var snapshot = tab.Session.GetSnapshot();
         var options = CurrentFindOptions();
         var anchor = _shell.ViewMode == ViewMode.Reading
-            ? Editor.Document.GetLineByNumber(Math.Clamp(Preview.TopSourceLine, 1, Editor.Document.LineCount)).Offset
+            ? Editor.Document.GetLineByNumber(Math.Clamp(CurrentReadingLine, 1, Editor.Document.LineCount)).Offset
             : Editor.SelectionStart;
         _requestedFindOptions = options;
         _requestedFindTab = tab;

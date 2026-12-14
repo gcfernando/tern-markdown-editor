@@ -39,6 +39,7 @@
     <PackageReference Include="Avalonia.Fonts.Inter" />
     <PackageReference Include="Avalonia.AvaloniaEdit" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
+    <PackageReference Include="Microsoft.Web.WebView2" />
   </ItemGroup>
 
   <ItemGroup>
@@ -60,6 +61,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Tern.Desktop.Tests" />
+    <InternalsVisibleTo Include="Tern.BrowserReading.Check" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TernBundledContent)' != ''">

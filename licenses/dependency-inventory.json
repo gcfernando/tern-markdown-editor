@@ -20,6 +20,25 @@
   },
   "packages": [
     {
+      "id": "Microsoft.Web.WebView2",
+      "version": "1.0.3179.45",
+      "license": "LICENSE.txt",
+      "licenseType": "file",
+      "copyright": "\u00a9 Microsoft Corporation. All rights reserved.",
+      "projectUrl": "https://aka.ms/webview",
+      "repository": {},
+      "notices": [
+        {
+          "path": "licenses/packages/Microsoft.Web.WebView2/1.0.3179.45/LICENSE.txt",
+          "sha256": "0af8f1b807512aae39c2ac1aa4d0cae65cabecb6fd554b8439a5162a0d6eca55"
+        },
+        {
+          "path": "licenses/packages/Microsoft.Web.WebView2/1.0.3179.45/NOTICE.txt",
+          "sha256": "106423785c5b7eba0a8e61d1837f2132e9c828e20ad530f565d981c1df60dd90"
+        }
+      ]
+    },
+    {
       "id": "Avalonia.Angle.Windows.Natives",
       "version": "2.1.27548.20260419",
       "license": "LICENSE",

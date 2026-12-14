@@ -243,7 +243,7 @@ public partial class MainWindow
         _ = writingWindow.ShowDialog(this);
     }
 
-    private void ShowWritingReview(AIEditReview review, DocumentTab target)
+    internal void ShowWritingReview(AIEditReview review, DocumentTab target)
     {
         HideOverlay();
         review.Activities = _shell.Activities;

@@ -15,6 +15,37 @@ public sealed class PreviewLinkTests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Clicking_each_fragment_scrolls_its_declared_target_into_view(bool reading)
+    {
+        string[] ids = ["highlights", "build-test-run", "publish-self-contained-win-x64", "benchmarks", "layout",
+            "documentation", "closing-documents-and-workspaces", "known-limitations-summary"];
+        var index = string.Join("\n\n", ids.Select(id => $"[Jump to {id}](#{id})"));
+        var spacer = string.Join("\n\n", Enumerable.Range(1, 25).Select(n => $"Paragraph {n}"));
+        var source = index + "\n\n" + spacer + "\n\n" + string.Join("\n", ids.Select(id => $"<a id=\"{id}\"></a>")) + "\n\nDestination paragraph\n\n" + spacer;
+        using var f = new DesktopFixture();
+        f.Window.AnchorNamesCheck.IsChecked = false; // Invisible targets resolve to the following paragraph.
+        await f.Shell.OpenFileAsync(await f.WriteAsync("fragments.md", source));
+        await f.Window.RunCommandAsync(reading ? CommandIds.ViewReading : CommandIds.ViewSplit);
+        await f.Window.RebuildPreviewAsync();
+        var preview = f.Window.PreviewControl;
+        string? activated = null;
+        preview.AnchorRequested += (_, e) => activated = e.Fragment;
+        foreach (var id in ids)
+        {
+            await ClickReadmeLink(f, source, "#" + id, "Jump to " + id);
+            Assert.Equal(id, activated);
+            var targetLine = source[..source.IndexOf("Destination paragraph", StringComparison.Ordinal)].Count(c => c == '\n') + 1;
+            Assert.Equal(targetLine, preview.Document!.FindAnchorSourceLine(id));
+            f.Window.UpdateLayout();
+            var target = Assert.Single(preview.GetVisualDescendants().OfType<SelectableTextBlock>(),
+                b => b.Inlines is { } inlines && PlainText(inlines) == "Destination paragraph");
+            Assert.True(new Rect(preview.Bounds.Size).Contains(target.TranslatePoint(new Rect(target.Bounds.Size).Center, preview)!.Value), id);
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Repository_readme_links_reach_the_browser_or_the_requested_document(bool reading)
     {
         using var f = new DesktopFixture();
@@ -27,6 +58,29 @@ public sealed class PreviewLinkTests
         await f.Shell.OpenFileAsync(readme);
         await f.Window.RunCommandAsync(reading ? CommandIds.ViewReading : CommandIds.ViewSplit);
         await f.Window.RebuildPreviewAsync();
+        Assert.True(f.Window.PreviewControl.ScrollToAnchor("license"));
+        f.Window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        var preview = f.Window.PreviewControl;
+        var paragraphs = preview.GetVisualDescendants().OfType<SelectableTextBlock>()
+            .Where(block => block.Inlines is not null).ToList();
+        Rect BoundsOf(string prefix)
+        {
+            var block = Assert.Single(paragraphs, b => PlainText(b.Inlines!).StartsWith(prefix, StringComparison.Ordinal));
+            return new Rect(block.TranslatePoint(default, preview)!.Value, block.Bounds.Size);
+        }
+        var license = BoundsOf("Developed by");
+        var following = BoundsOf("The previous README");
+        var next = BoundsOf("The current GUI");
+        Assert.Equal(next.Top - following.Bottom, following.Top - license.Bottom, precision: 1);
+        Assert.DoesNotContain(paragraphs, b => PlainText(b.Inlines!).Contains("#benchmarks", StringComparison.Ordinal));
+        if (!reading && Environment.GetEnvironmentVariable("TERN_PARITY_SCREENSHOTS") is { Length: > 0 } output)
+        {
+            Directory.CreateDirectory(output);
+            using var frame = f.Window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+            frame.Save(Path.Combine(output, "readme-license-preview.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
+        }
         await ClickReadmeLink(f, source, "https://sourceforge.net/projects/tern/files/latest/download", null);
         Assert.Equal("https://sourceforge.net/projects/tern/files/latest/download", Assert.Single(f.Launcher.Opened).AbsoluteUri);
         await ClickReadmeLink(f, source, "https://github.com/gcfernando/tern-markdown-editor/releases", "GitHub Releases");
@@ -45,8 +99,7 @@ public sealed class PreviewLinkTests
         await WaitFor(() => f.Window.PreviewControl.Document?.FindAnchorSourceLine("known-limits") is not null);
         for (var i = 0; i < 6; i++) { f.Window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); await Task.Delay(30); }
         await WaitFor(() => f.Window.PreviewControl.TopSourceLine > 100);
-        var expectedLine = f.Window.PreviewControl.Document!.FindAnchorSourceLine("known-limits")!.Value;
-        Assert.Equal(expectedLine, f.Window.EditorControl.Document.GetLineByOffset(f.Window.EditorControl.CaretOffset).LineNumber);
+        Assert.Equal(0, f.Window.EditorControl.CaretOffset);
         f.Window.UpdateLayout();
         var heading = Assert.Single(f.Window.PreviewControl.GetVisualDescendants().OfType<SelectableTextBlock>(), b => PlainText(b.Inlines!) == "Known limits");
         var headingBounds = new Rect(heading.TranslatePoint(default, f.Window.PreviewControl)!.Value, heading.Bounds.Size);

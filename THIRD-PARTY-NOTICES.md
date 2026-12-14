@@ -47,6 +47,7 @@ The Windows PDF preview additionally uses the Windows SDK .NET projection pack *
 | Microsoft.Data.Sqlite | 10.0.14 | MIT | © Microsoft Corporation. All rights reserved. |
 | Microsoft.Extensions.DependencyInjection.Abstractions | 8.0.2 | MIT | © Microsoft Corporation. All rights reserved. |
 | Microsoft.Extensions.Logging.Abstractions | 8.0.3 | MIT | © Microsoft Corporation. All rights reserved. |
+| Microsoft.Web.WebView2 | 1.0.3179.45 | [License and notices](licenses/packages/Microsoft.Web.WebView2/1.0.3179.45/) | Microsoft Corporation |
 | PDFsharp | 6.2.4 | MIT | © 2026 empira |
 | SkiaSharp.NativeAssets.Linux | 3.119.4 | MIT | © Microsoft Corporation. All rights reserved. |
 | SkiaSharp.NativeAssets.macOS | 3.119.4 | MIT | © Microsoft Corporation. All rights reserved. |

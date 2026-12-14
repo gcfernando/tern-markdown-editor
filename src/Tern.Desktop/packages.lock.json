@@ -60,6 +60,12 @@
         "resolved": "8.4.2",
         "contentHash": "WadCzGEc2U+3e20avRLng4qNtt4zoOGWrdUISqJWrHe3/FSnrYjuM5Sb4yQb09LhkBXrrI4Zt3dLKgRMbItsrg=="
       },
+      "Microsoft.Web.WebView2": {
+        "type": "Direct",
+        "requested": "[1.0.3179.45, )",
+        "resolved": "1.0.3179.45",
+        "contentHash": "3pokSH5CnN0G6rGhGFo1y87inxYhNxBQ2Vdf0wlvBj99KHxQJormjDACmqRnFeUsmuNFIhWwfAL1ztq7wD5qRA=="
+      },
       "Avalonia.Angle.Windows.Natives": {
         "type": "Transitive",
         "resolved": "2.1.27548.20260419",
@@ -239,14 +245,14 @@
         "type": "Project",
         "dependencies": {
           "CommunityToolkit.Mvvm": "[8.4.2, )",
-          "Tern.Domain": "[1.0.6, )",
-          "Tern.Export": "[1.0.6, )",
-          "Tern.Filesystem": "[1.0.6, )",
-          "Tern.Markdown": "[1.0.6, )",
-          "Tern.Recovery": "[1.0.6, )",
-          "Tern.Rendering": "[1.0.6, )",
-          "Tern.Search": "[1.0.6, )",
-          "Tern.Workspaces": "[1.0.6, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Export": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )",
+          "Tern.Recovery": "[1.0.7, )",
+          "Tern.Rendering": "[1.0.7, )",
+          "Tern.Search": "[1.0.7, )",
+          "Tern.Workspaces": "[1.0.7, )"
         }
       },
       "tern.domain": {
@@ -257,61 +263,61 @@
         "dependencies": {
           "PDFsharp": "[6.2.4, )",
           "System.Security.Cryptography.Pkcs": "[10.0.14, )",
-          "Tern.Domain": "[1.0.6, )",
-          "Tern.Filesystem": "[1.0.6, )",
-          "Tern.Markdown": "[1.0.6, )",
-          "Tern.Rendering": "[1.0.6, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )",
+          "Tern.Rendering": "[1.0.7, )"
         }
       },
       "tern.filesystem": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.6, )"
+          "Tern.Domain": "[1.0.7, )"
         }
       },
       "tern.markdown": {
         "type": "Project",
         "dependencies": {
           "Markdig": "[1.5.0, )",
-          "Tern.Domain": "[1.0.6, )"
+          "Tern.Domain": "[1.0.7, )"
         }
       },
       "tern.previewview": {
         "type": "Project",
         "dependencies": {
           "Avalonia": "[12.1.4, )",
-          "Tern.Rendering": "[1.0.6, )"
+          "Tern.Rendering": "[1.0.7, )"
         }
       },
       "tern.recovery": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.6, )",
-          "Tern.Filesystem": "[1.0.6, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )"
         }
       },
       "tern.rendering": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.6, )",
-          "Tern.Markdown": "[1.0.6, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )"
         }
       },
       "tern.search": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.Sqlite": "[10.0.14, )",
-          "Tern.Domain": "[1.0.6, )",
-          "Tern.Markdown": "[1.0.6, )",
-          "Tern.Workspaces": "[1.0.6, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )",
+          "Tern.Workspaces": "[1.0.7, )"
         }
       },
       "tern.workspaces": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.6, )",
-          "Tern.Filesystem": "[1.0.6, )",
-          "Tern.Markdown": "[1.0.6, )"
+          "Tern.Domain": "[1.0.7, )",
+          "Tern.Filesystem": "[1.0.7, )",
+          "Tern.Markdown": "[1.0.7, )"
         }
       },
       "Avalonia.Skia": {
@@ -364,6 +370,12 @@
       }
     },
     "net10.0-windows10.0.19041/win-x64": {
+      "Microsoft.Web.WebView2": {
+        "type": "Direct",
+        "requested": "[1.0.3179.45, )",
+        "resolved": "1.0.3179.45",
+        "contentHash": "3pokSH5CnN0G6rGhGFo1y87inxYhNxBQ2Vdf0wlvBj99KHxQJormjDACmqRnFeUsmuNFIhWwfAL1ztq7wD5qRA=="
+      },
       "Avalonia.Angle.Windows.Natives": {
         "type": "Transitive",
         "resolved": "2.1.27548.20260419",

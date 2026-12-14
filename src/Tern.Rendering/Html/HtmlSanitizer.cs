@@ -170,7 +170,11 @@ public sealed partial class HtmlSanitizer
     public string Sanitize(string html) => Serialize(Parse(html));
 
     /// <summary>Sanitises <paramref name="html"/> into a correctly nested list of pieces.</summary>
-    public IReadOnlyList<HtmlPiece> Parse(string html)
+    public IReadOnlyList<HtmlPiece> Parse(string html) => Parse(html, preserveDetailsBoundaries: false);
+
+    // Markdown can split a disclosure across HTML and Markdown blocks. Keep its explicit
+    // boundaries for the preview builder while balancing and filtering each HTML fragment.
+    internal List<HtmlPiece> Parse(string html, bool preserveDetailsBoundaries)
     {
         if (_options.RejectTruncation && html.Length > _options.MaxInputLength)
             throw new InvalidDataException("The HTML is too large to convert. Use Paste Plain Text instead.");
@@ -200,6 +204,15 @@ public sealed partial class HtmlSanitizer
                     }
                 }
 
+                continue;
+            }
+
+            if (preserveDetailsBoundaries && token.Name is ("details" or "summary"))
+            {
+                CloseTo(pieces, stack, 0);
+                var opening = token.Kind == HtmlTokenKind.StartTag;
+                pieces.Add(new HtmlPiece(opening ? HtmlPieceKind.Open : HtmlPieceKind.Close, token.Name,
+                    opening ? SanitizeAttributes(token.Name, token.Attributes) : [], string.Empty));
                 continue;
             }
 
