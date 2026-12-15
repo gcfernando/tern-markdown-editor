@@ -157,6 +157,8 @@ public sealed class CopilotGuidePromptTests
     [InlineData("How do I recover a previous version?", "beginner.recover", "Git history", "recovery")]
     [InlineData("What happens if I delete a note?", "help.deleteNote", "Recycle Bin", "unsaved edits")]
     [InlineData("How do I compare my changes with Git?", CommandIds.GitDiff, "Git repository", "unsaved edits")]
+    [InlineData("How do I open recent files?", CommandIds.LibraryRecent, "Open Recent → More", "file name or path")]
+    [InlineData("How do I clear discarded drafts?", CommandIds.RecentlyDiscarded, "Clear discarded drafts", "filter")]
     [InlineData("How do I export a note to PDF?", CommandIds.ExportAs, "Paper size", "destination")]
     [InlineData("How do I make the Help window full screen?", "help.windowSize", "Maximize", "main Tern window")]
     [InlineData("How do I use Tern on a 4K monitor?", "help.displayScale", "Windows Settings", "Interface text scale")]

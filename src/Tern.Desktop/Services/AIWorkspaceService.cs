@@ -8,6 +8,7 @@ namespace Tern.Desktop.Services;
 public sealed class AIWorkspaceService
 {
     public Func<bool>? NetworkAllowed { get; set; }
+    public Func<bool>? NetworkAvailable { get; set; }
     private void EnsureNetworkAllowed()
     { if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException(AIConfig.Message("err.offlineWorkspace")); }
     private readonly AIProfileStore _profiles;
@@ -23,6 +24,83 @@ public sealed class AIWorkspaceService
     public WorkspaceConnection? HelpSelectedConnection => Connections.FirstOrDefault(c => c.Id == HelpSelectedId && c.CanWrite);
     public event EventHandler? Reloaded;
     public event EventHandler? SelectionChanged;
+    public event EventHandler? WritingAvailabilityChanged;
+    public string? LoadProblem { get; private set; }
+    public WorkspaceConnection? ActiveWriter => SelectedConnection is { CanWrite: true } selected
+        ? selected : Connections.FirstOrDefault(connection => connection.CanWrite);
+    public bool HasMcpConnection => Connections.Any(connection => ConnectionKinds.IsMcp(connection.Kind));
+
+    public string? WritingUnavailableReason
+    {
+        get
+        {
+            if (NetworkAllowed?.Invoke() == false) return AIConfig.Message("err.offlineWorkspace");
+            if (ActiveWriter is not { } writer) return "Add a writing connection in Settings → AI connections.";
+            return WritingConnectionProblem(writer);
+        }
+    }
+
+    internal string? WritingConnectionProblem(WorkspaceConnection writer)
+    {
+        if (NetworkAllowed?.Invoke() == false) return AIConfig.Message("err.offlineWorkspace");
+        if (NetworkAvailable?.Invoke() == false && (!ConnectionKinds.IsApi(writer.Kind)
+            || !Uri.TryCreate(writer.Destination, UriKind.Absolute, out var endpoint) || !endpoint.IsLoopback))
+            return "A network connection is required to reach this writing provider.";
+        if (IsWaitingToRetry(writer.Id)) return "The provider requested a pause. Try again after its retry deadline.";
+        if (_writingConfigurationChecks.GetValueOrDefault(writer.Id) is { IsValueCreated: true } check
+            && check.Value.IsCompletedSuccessfully && check.Value.Result is { } problem) return problem;
+        return CheckFor(writer)?.Outcome is { Unavailable: true }
+            ? "This writing connection failed its last request. Check it in Settings → AI connections." : null;
+    }
+
+    internal DateTimeOffset? WritingRetryDeadline => ActiveWriter is { } writer ? ProviderDeadline(new RetryTarget(writer.Id)) : null;
+
+    private Dictionary<string, Lazy<Task<string?>>> _writingConfigurationChecks = new(StringComparer.Ordinal);
+
+    internal Task<string?> CheckWritingConfigurationAsync(string writerId, CancellationToken token = default) =>
+        _writingConfigurationChecks.TryGetValue(writerId, out var check) ? check.Value.WaitAsync(token)
+            : Task.FromResult<string?>("Choose an available writing connection.");
+
+    private Lazy<Task<string?>> ConfigurationCheck(WorkspaceConnection writer) => new(() => Task.Run(() =>
+    {
+        try
+        {
+            return WritingValidationError(writer.Id,
+                AIRequest.Create(AIPurpose.Writing, AIConfig.Prompt("connectionTest.instructions"), AIConnectionClient.ValidationMessage),
+                allowSplit: true, checkOperationalState: false);
+        }
+        catch (Exception ex) when (IsConnectionStoreProblem(ex))
+        {
+            return AIConfig.Message("err.connectionAttention") + Tern.App.Shell.UserProblem.Plain(ex);
+        }
+    }));
+
+    internal void NotifyWritingAvailabilityChanged() => WritingAvailabilityChanged?.Invoke(this, EventArgs.Empty);
+
+    public async Task CheckActiveWriterAsync(CancellationToken token)
+    {
+        if (ActiveWriter is not { } writer)
+            throw new InvalidOperationException("Add a writing connection in Settings → AI connections.");
+        var checks = _writingConfigurationChecks;
+        var check = ConfigurationCheck(writer);
+        var refreshed = new Dictionary<string, Lazy<Task<string?>>>(checks, StringComparer.Ordinal) { [writer.Id] = check };
+        Interlocked.CompareExchange(ref _writingConfigurationChecks, refreshed, checks);
+        if (await check.Value.WaitAsync(token).ConfigureAwait(false) is { } problem)
+        {
+            NotifyWritingAvailabilityChanged();
+            throw new InvalidOperationException(problem);
+        }
+        // This is the same fixed probe used by the setup wizard. No note or workspace content is included.
+        var request = AIRequest.Create(AIPurpose.Writing, AIConfig.Prompt("connectionTest.instructions"), AIConnectionClient.ValidationMessage);
+        await SendWritingAsync(writer.Id, request, () => ActiveWriter == writer, token).ConfigureAwait(false);
+    }
+
+    private void FinishCheck(RequestCheck check, string messageKey, bool unavailable = false)
+    {
+        check.Finish(messageKey, unavailable);
+        NotifyWritingAvailabilityChanged();
+    }
+
     public ConnectionSummary Summary(WorkspaceConnection connection)
     {
         var check = CheckFor(connection);
@@ -35,20 +113,24 @@ public sealed class AIWorkspaceService
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Scope, RetryTarget Target), DateTimeOffset> RetryDeadlines = new();
     private readonly string _connectionScope;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RequestCheck> _checks = new(StringComparer.Ordinal);
-    private sealed record CheckOutcome(string MessageKey, DateTimeOffset Time);
+    private sealed record CheckOutcome(string MessageKey, DateTimeOffset Time, bool Unavailable);
     private readonly record struct RetryTarget(string? Profile, Uri? Endpoint = null, string? Workspace = null, string? Account = null, string? Model = null)
     {
         public static RetryTarget ForModel(AIConnectionProfile profile, string model, string credential) =>
             new(null, new Uri(profile.Endpoint), profile.WorkspaceId ?? "", Convert.ToHexString(AIWireOptions.AccountScope(credential)), model);
     }
 
-    private sealed class RequestCheck(WorkspaceConnection connection, object configuration, string credentialDigest)
+    private sealed class RequestCheck(WorkspaceConnection connection, object configuration, string credentialDigest, CheckOutcome? previous)
     {
         public WorkspaceConnection Connection { get; } = connection;
         public object Configuration { get; } = configuration;
         public string CredentialDigest { get; } = credentialDigest;
-        public volatile CheckOutcome? Outcome;
-        public void Finish(string messageKey) => Outcome = new(messageKey, DateTimeOffset.UtcNow);
+        public volatile CheckOutcome? Outcome = previous;
+        public void Finish(string messageKey, bool unavailable)
+        {
+            if (messageKey == "status.requestFailed" && !unavailable && Outcome is { Unavailable: true }) return;
+            Outcome = new(messageKey, DateTimeOffset.UtcNow, unavailable);
+        }
     }
 
     private RequestCheck? CheckFor(WorkspaceConnection connection) =>
@@ -59,9 +141,11 @@ public sealed class AIWorkspaceService
 
     private RequestCheck BeginCheck(WorkspaceConnection connection, object configuration, string credential)
     {
-        var check = new RequestCheck(connection, configuration, CredentialDigest(credential));
-        _checks[connection.Id] = check;
-        return check;
+        var digest = CredentialDigest(credential);
+        return _checks.AddOrUpdate(connection.Id,
+            _ => new RequestCheck(connection, configuration, digest, null),
+            (_, previous) => new RequestCheck(connection, configuration, digest,
+                Equals(previous.Configuration, configuration) && previous.CredentialDigest == digest ? previous.Outcome : null));
     }
 
     private static string CredentialDigest(string value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
@@ -96,13 +180,15 @@ public sealed class AIWorkspaceService
     public void Reload()
     {
         using var configuration = _settingsSource.ForRequest(null);
-        var profiles = _profiles.Load();
+        var problems = new List<string>();
+        var profiles = ReadProfiles(_profiles.Load, "AI provider");
         if (SelectedId is null && !_selectionCleared && File.Exists(_selectionPath))
         {
             try { SelectedId = JsonSerializer.Deserialize<string>(File.ReadAllText(_selectionPath)); _selectionCleared = SelectedId is null; }
-            catch (JsonException) { /* A damaged selection never damages saved connections. */ }
+            catch (Exception ex) when (IsConnectionStoreProblem(ex)) { problems.Add(ConnectionTroubleshooting.SavedSettingsProblem("active connection selection", ex)); }
         }
-        var integrations = _integrations.Load();
+        var integrations = ReadProfiles(_integrations.Load, "MCP and Copilot");
+        LoadProblem = problems.Count == 0 ? null : string.Join(" ", problems);
         _integrationLimits = integrations.ToDictionary(p => p.Id, p => IntegrationProfile.ReadLimits(p.LimitsJson));
         Profiles = profiles;
         Connections = profiles.Select(p =>
@@ -115,6 +201,8 @@ public sealed class AIWorkspaceService
             using var settings = AIConfig.ForRequest(_integrationLimits[p.Id]);
             return new WorkspaceConnection(p.Id, p.Name, p.Kind, ConnectionKinds.IsCopilot(p.Kind) ? p.ModelSummary : p.Model, p.Destination, AIConnectionRules.NormalizeSendCharacters(p.SendCharacters));
         })).ToArray();
+        _writingConfigurationChecks = Connections.Where(connection => connection.CanWrite)
+            .ToDictionary(writer => writer.Id, ConfigurationCheck, StringComparer.Ordinal);
         foreach (var (id, previous) in _checks)
         {
             var same = false;
@@ -132,14 +220,29 @@ public sealed class AIWorkspaceService
             if (same) continue;
             _checks.TryRemove(new KeyValuePair<string, RequestCheck>(id, previous));
         }
-        if (SelectedId is not null && !Connections.Any(p => p.Id == SelectedId))
+        // Preserve the saved selection if one store cannot be read. The other store remains usable.
+        if (LoadProblem is null && SelectedId is not null && !Connections.Any(p => p.Id == SelectedId))
         {
             Select(null);
             return;
         }
         ApplySelectedSettings();
         Reloaded?.Invoke(this, EventArgs.Empty);
+
+        IReadOnlyList<T> ReadProfiles<T>(Func<IReadOnlyList<T>> read, string kind)
+        {
+            try { return read(); }
+            catch (Exception ex) when (IsConnectionStoreProblem(ex))
+            {
+                problems.Add(ConnectionTroubleshooting.SavedSettingsProblem(kind, ex));
+                return [];
+            }
+        }
     }
+
+    private static bool IsConnectionStoreProblem(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException
+            or System.ComponentModel.Win32Exception or PlatformNotSupportedException;
 
     /// <summary>The selected connection's limits apply while preparing work for that connection.</summary>
     private void ApplySelectedSettings()
@@ -257,7 +360,11 @@ public sealed class AIWorkspaceService
     {
         var saved = _integrations.Load().FirstOrDefault(p => p.Id == id && ConnectionKinds.IsMcp(p.Kind));
         if (saved is null) return null;
-        var (key, user, password) = MCPCredentials.Unpack(_integrations.ReadSecret(saved));
+        var secret = _integrations.ReadSecret(saved);
+        if (saved.Destination == MCPProcessSettings.Destination)
+            return new MCPTarget(saved.Name, MCPProcessSettings.Address, "", "", "")
+            { LimitsJson = saved.LimitsJson, LocalConfiguration = secret };
+        var (key, user, password) = MCPCredentials.Unpack(secret);
         return new MCPTarget(saved.Name, new Uri(saved.Destination), key, user, password) { LimitsJson = saved.LimitsJson };
     }
 
@@ -338,16 +445,21 @@ public sealed class AIWorkspaceService
 
     public string? WritingValidationError(string profileId, string message) => WritingValidationError(profileId, CurrentTextFor(profileId, message));
 
-    public string? WritingValidationError(string profileId, AIRequest message, bool allowSplit = false)
+    public string? WritingValidationError(string profileId, AIRequest message, bool allowSplit = false) =>
+        WritingValidationError(profileId, message, allowSplit, checkOperationalState: true);
+
+    private string? WritingValidationError(string profileId, AIRequest message, bool allowSplit, bool checkOperationalState)
     {
         using var settings = RequestSettings(profileId);
-        if (NetworkAllowed?.Invoke() == false) return AIConfig.Message("err.offlineWorkspace");
+        if (checkOperationalState && NetworkAllowed?.Invoke() == false) return AIConfig.Message("err.offlineWorkspace");
         if (!message.HasUserContent) return AIConfig.Message("err.enterText");
         try
         {
-            var integration = _integrations.Load().FirstOrDefault(p => p.Id == profileId);
-            if (integration is not null)
+            var connection = Connections.FirstOrDefault(p => p.Id == profileId);
+            if (connection is not null && !ConnectionKinds.IsApi(connection.Kind))
             {
+                var integration = _integrations.Load().FirstOrDefault(p => p.Id == profileId);
+                if (integration is null) return AIConfig.Message("err.chooseAvailable");
                 if (ConnectionKinds.IsMcp(integration.Kind)) return AIConfig.Message("err.mcpIsTools");
                 if (!allowSplit && SizeProblem(integration.Name, integration.SendCharacters, message) is { } copilotTooLarge) return copilotTooLarge;
                 CopilotTextClient.ValidateInputs(integration.Destination, integration.ModelFor(message.Purpose), _integrations.ReadSecret(integration), integration.Bind(message));
@@ -364,7 +476,7 @@ public sealed class AIWorkspaceService
             if (!allowSplit && SizeProblem(profile.Name, profile.SendCharacters, message) is { } tooLarge) return tooLarge;
             if (allowSplit && !AIInputSize.Measure(message.CurrentInput).IsWithinTotalLimit)
                 return AIConfig.Message("err.totalTooLarge", ("size", AIInputSize.Measure(message.CurrentInput).Describe()), ("words", AIInputSize.MaximumWords.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)), ("characters", AIInputSize.MaximumCharacters.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)));
-            if (ProviderDeadline(new(profileId), RetryTarget.ForModel(profile, route.Model, inputs.Credential)) is { } retryAt)
+            if (checkOperationalState && ProviderDeadline(new(profileId), RetryTarget.ForModel(profile, route.Model, inputs.Credential)) is { } retryAt)
                 return AIConfig.Message("err.waitUntil", ("time", retryAt.ToLocalTime().ToString(AIConfig.Message("ui.timeFormat"), System.Globalization.CultureInfo.CurrentCulture)));
             return null;
         }
@@ -447,9 +559,10 @@ public sealed class AIWorkspaceService
         if (WritingValidationError(profileId, message) is { } error) throw new InvalidOperationException(error);
         var reviewed = Connections.FirstOrDefault(p => p.Id == profileId)
             ?? throw new InvalidOperationException(AIConfig.Message("err.chooseAvailable"));
-        var integration = _integrations.Load().FirstOrDefault(p => p.Id == profileId);
-        if (integration is not null)
+        if (!ConnectionKinds.IsApi(reviewed.Kind))
         {
+            var integration = _integrations.Load().FirstOrDefault(p => p.Id == profileId)
+                ?? throw new InvalidOperationException(AIConfig.Message("err.chooseAvailable"));
             using var integrationSettings = AIConfig.ForRequest(IntegrationProfile.ReadLimits(integration.LimitsJson));
             if (!ConnectionKinds.IsCopilot(integration.Kind)) throw new InvalidOperationException(AIConfig.Message("err.useMcpWindow"));
             if (reviewed.Kind != integration.Kind || reviewed.Model != integration.ModelSummary || reviewed.Destination != integration.Destination)
@@ -477,12 +590,16 @@ public sealed class AIWorkspaceService
                 var answer = await copilotClient.SendAsync(integration.Destination, integration.ModelFor(message.Purpose), credential, integration.Bind(message), token);
                 token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(answer)) throw new InvalidOperationException(AIConfig.Message("err.copilotEmpty"));
-                check.Finish("check.modelGenerated");
+                FinishCheck(check, "check.modelGenerated");
                 return answer;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
-            { _checks.TryRemove(new KeyValuePair<string, RequestCheck>(profileId, check)); throw; }
-            catch { check.Finish("status.requestFailed"); throw; }
+            { if (check.Outcome is null) _checks.TryRemove(new KeyValuePair<string, RequestCheck>(profileId, check)); throw; }
+            catch (Exception ex)
+            {
+                FinishCheck(check, "status.requestFailed", ex is InvalidOperationException and not AIServiceException || IsWriterFailure(ex));
+                throw;
+            }
         }
         var profile = _profiles.Load().FirstOrDefault(p => p.Id == profileId);
         if (profile is null || !ConnectionKinds.IsApi(reviewed.Kind) || reviewed.Model != profile.ModelSummary || reviewed.Destination != profile.Endpoint)
@@ -521,15 +638,19 @@ public sealed class AIWorkspaceService
                 : await client.SendStreamingAsync(endpoint, profile.ModelFor(message.Purpose), inputs.Credential, profile.Bind(message), provider, partial, token, profile.WorkspaceId, profile.TimeoutSeconds);
             token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(response)) throw new InvalidOperationException(AIConfig.Message("err.serviceEmpty"));
-            apiCheck.Finish("check.modelGenerated");
+            FinishCheck(apiCheck, "check.modelGenerated");
             return response;
         }
         catch (AIServiceException ex) when (ex.RetryAt.HasValue || ex.StatusCode == 429)
-        { apiCheck.Finish("status.requestFailed"); RecordProviderWait(profileId, retryTarget, ex); throw; }
+        { RecordProviderWait(profileId, retryTarget, ex); FinishCheck(apiCheck, "status.requestFailed", IsWriterFailure(ex)); throw; }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
-        { _checks.TryRemove(new KeyValuePair<string, RequestCheck>(profileId, apiCheck)); throw; }
-        catch { apiCheck.Finish("status.requestFailed"); throw; }
+        { if (apiCheck.Outcome is null) _checks.TryRemove(new KeyValuePair<string, RequestCheck>(profileId, apiCheck)); throw; }
+        catch (Exception ex) { FinishCheck(apiCheck, "status.requestFailed", IsWriterFailure(ex)); throw; }
     }
+
+    private static bool IsWriterFailure(Exception ex) => ex.InnerException is HttpRequestException or IOException or OperationCanceledException || ex is
+        AIServiceException { AuthenticationInvalid: true } or AIServiceException { ModelInvalid: true }
+        or AIServiceException { StatusCode: 402 or 403 or 404 or 408 or 410 or >= 500 };
 
     internal Func<AIRequest, bool>? RequestBudget(string profileId, bool streaming)
     {

@@ -60,6 +60,24 @@ public partial class MainWindow
         await ActivateTreeRowAsync(row);
     }
 
+    private async void OnSideListActivateKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers != KeyModifiers.None || e.Key is not (Key.Enter or Key.Space) || e.Source is not Avalonia.Visual visual) return;
+        var path = visual.GetSelfAndVisualAncestors().TakeWhile(item => !ReferenceEquals(item, SideList)).ToArray();
+        if (path.Any(item => item is Button or TextBox or CheckBox)) return;
+        var row = path.OfType<ListBoxItem>().FirstOrDefault()?.DataContext as SideRow ?? SideList.SelectedItem as SideRow;
+        if (row is not { IsOnline: true, Path: { } url }) return;
+        e.Handled = true;
+        await OpenStoredUrlAsync(url);
+    }
+
+    private async void OnOpenOnlineLibraryClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { DataContext: SideRow { IsOnline: true, Path: { } url } }) return;
+        e.Handled = true;
+        await OpenStoredUrlAsync(url);
+    }
+
     private async void OnLibraryOpenContextClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;

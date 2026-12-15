@@ -25,6 +25,36 @@ public sealed class MCPConnectionsWindow : Window
         var username = Field("MCP username (optional)", ""); username.MaxLength = AIConfig.Current.Mcp.Limit("mcp.credentialBytes");
         var password = Field("MCP password (optional)", ""); password.PasswordChar = '●'; password.MaxLength = AIConfig.Current.Mcp.Limit("mcp.credentialBytes");
         var secret = new TextBox();
+        var transport = new ComboBox
+        {
+            ItemsSource = new[] { "Streamable HTTP (server URL)", "Local command (stdio)" },
+            SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        AutomationProperties.SetName(transport, "MCP transport");
+        var command = new TextBox
+        {
+            AcceptsReturn = true, MinHeight = 86, MaxLength = AIConfig.Limit("profile.fileBytes"),
+            PlaceholderText = """{"command":"server.exe","args":[],"env":{}}""",
+        };
+        AutomationProperties.SetName(command, "Local MCP configuration");
+        var organization = Field("Azure DevOps organization", "");
+        organization.PlaceholderText = "Organization name";
+        var azure = new Button { Content = "Use Azure DevOps template" };
+        var statusForTemplate = GuideParts.Caption("");
+        bool IsLocal() => transport.SelectedIndex == 1;
+        azure.Click += (_, _) =>
+        {
+            var name = organization.Text?.Trim() ?? "";
+            if (name.Length == 0 || !char.IsAsciiLetterOrDigit(name[0]) || name.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch != '-'))
+            {
+                statusForTemplate.Text = "Enter the Azure DevOps organization name from dev.azure.com.";
+                organization.Focus();
+                return;
+            }
+            command.Text = new MCPProcessSettings("npx", ["-y", "@azure-devops/mcp", name], null).ToJson();
+            statusForTemplate.Text = "Template ready. Validate launches the server with Node.js and npm.";
+            command.Focus();
+        };
         var close = new Button { Content = "Cancel", IsCancel = true };
         AutomationProperties.SetName(close, "Cancel and close");
         var next = new Button { Content = "Next", Classes = { "accent" } };
@@ -33,6 +63,7 @@ public sealed class MCPConnectionsWindow : Window
         var save = new Button { Content = "Save", IsEnabled = false };
         var status = MessageTones.Follow(Body("Opening this dialog makes no network request. Validate contacts only the server you entered."));
         var profiles = new IntegrationProfileEditor(ConnectionKinds.Mcp, endpoint, new TextBox { Text = "" }, secret, status, settingsDirectory, credentialStore);
+        profiles.ConfigureProfile = profile => IsLocal() ? profile with { Destination = MCPProcessSettings.Destination } : profile;
         var actions = GuideParts.Actions(save, close, back, next, validate);
         actions.Leading = [back]; actions.Refresh();
 
@@ -57,14 +88,17 @@ public sealed class MCPConnectionsWindow : Window
         var scroll = new ScrollViewer { HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         int page = 0;
         CancellationTokenSource? operation = null;
-        (string Endpoint, string Key, string User, string Password, string? Limits)? validated = null;
+        (string Endpoint, string Key, string User, string Password, string? Limits, string? Command)? validated = null;
         var syncing = false;
-        (string Endpoint, string Key, string User, string Password, string? Limits) Inputs() => ((endpoint.Text ?? "").Trim(), key.Text ?? "", username.Text ?? "", password.Text ?? "", profiles.LimitsJson);
-        string SignIn() => (username.Text ?? "").Length > 0 ? "Username and password" : (key.Text ?? "").Length > 0 ? "Bearer token" : "None";
+        (string Endpoint, string Key, string User, string Password, string? Limits, string? Command) Inputs() =>
+            IsLocal() ? (MCPProcessSettings.Destination, "", "", "", profiles.LimitsJson, command.Text ?? "")
+                : ((endpoint.Text ?? "").Trim(), key.Text ?? "", username.Text ?? "", password.Text ?? "", profiles.LimitsJson, null);
+        string Address() => IsLocal() ? "Local command (stdio)" : (endpoint.Text ?? "").Trim();
+        string SignIn() => IsLocal() ? "Managed by the local server" : (username.Text ?? "").Length > 0 ? "Username and password" : (key.Text ?? "").Length > 0 ? "Bearer token" : "None";
         void ClearResult()
         {
             serverName.Text = serverVersion.Text = protocol.Text = toolSupport.Text = "—";
-            address.Text = (endpoint.Text ?? "").Trim().Length > 0 ? (endpoint.Text ?? "").Trim() : "—"; signIn.Text = SignIn();
+            address.Text = Address() is { Length: > 0 } destination ? destination : "—"; signIn.Text = SignIn();
             toolList.Children.Clear();
             toolList.Children.Add(GuideParts.Caption("Tools appear here after you validate."));
         }
@@ -81,12 +115,12 @@ public sealed class MCPConnectionsWindow : Window
                 validated = null; ClearResult();
                 validation.Text = "Settings changed. Choose Validate again before saving.";
             }
-            else { address.Text = (endpoint.Text ?? "").Trim().Length > 0 ? (endpoint.Text ?? "").Trim() : "—"; signIn.Text = SignIn(); }
+            else { address.Text = Address() is { Length: > 0 } destination ? destination : "—"; signIn.Text = SignIn(); }
             Refresh();
         }
         void Pack()
         {
-            if (syncing) return;
+            if (syncing || IsLocal()) return;
             syncing = true;
             try { secret.Text = MCPCredentials.Pack(key.Text ?? "", username.Text ?? "", password.Text ?? ""); }
             finally { syncing = false; }
@@ -103,7 +137,7 @@ public sealed class MCPConnectionsWindow : Window
         password.TextChanged += (_, _) => { Pack(); Invalidate(); };
         secret.GetObservable(TextBox.TextProperty).Subscribe(new Avalonia.Reactive.AnonymousObserver<string?>(_ =>
         {
-            if (syncing) return;
+            if (syncing || IsLocal()) return;
             syncing = true;
             try { (key.Text, username.Text, password.Text) = MCPCredentials.Unpack(secret.Text ?? ""); }
             finally { syncing = false; }
@@ -139,12 +173,16 @@ public sealed class MCPConnectionsWindow : Window
         {
             validated = null; ClearResult(); Refresh();
             validation.Text = "Validating…";
-            var target = Endpoint(); CheckCredentials();
             var inputs = Inputs();
+            var process = inputs.Command is { } config ? MCPProcessSettings.Parse(config) : null;
+            if (process is null) CheckCredentials();
+            else _ = process.Protect();
             status.Text = "Contacting the server to check its address, sign-in, protocol and tools. No tool is called.";
             try
             {
-                var info = await client.InitializeAsync(target, inputs.Key, inputs.User, inputs.Password, token);
+                var info = process is null
+                    ? await client.InitializeAsync(Endpoint(), inputs.Key, inputs.User, inputs.Password, token)
+                    : await client.InitializeAsync(process, token);
                 var found = await client.ListToolsAsync(token);
                 if (inputs != Inputs()) { validation.Text = "Settings changed while validating. Choose Validate again."; return; }
                 profiles.SuggestName(info.Name);
@@ -163,7 +201,11 @@ public sealed class MCPConnectionsWindow : Window
         next.Click += (_, _) =>
         {
             if (operation is not null) return;
-            try { Endpoint(); CheckCredentials(); }
+            try
+            {
+                if (IsLocal()) _ = MCPProcessSettings.Parse(command.Text ?? "").Protect();
+                else { Endpoint(); CheckCredentials(); }
+            }
             catch (ArgumentException ex) { status.Text = ex.Message; return; }
             Page(1);
         };
@@ -172,12 +214,14 @@ public sealed class MCPConnectionsWindow : Window
         {
             if (operation is not null) return;
             if (validated is not { } v || v != Inputs()) { status.Text = "Validate these settings successfully before saving."; Refresh(); return; }
+            if (IsLocal()) secret.Text = MCPProcessSettings.Parse(command.Text ?? "").Protect();
+            else Pack();
             if (profiles.Save()) Close();
         };
         close.Click += (_, _) => Close();
         Closed += async (_, _) =>
         {
-            operation?.Cancel(); key.Text = ""; password.Text = ""; secret.Text = ""; validated = null;
+            operation?.Cancel(); key.Text = ""; password.Text = ""; secret.Text = ""; command.Text = ""; validated = null;
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(AIConfig.Limit("mcp.disconnectSeconds")));
             try { await client.DisconnectAsync(deadline.Token); }
             catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException) { }
@@ -185,17 +229,55 @@ public sealed class MCPConnectionsWindow : Window
         };
 
         var compatibility = new Expander { Header = "Advanced: server compatibility and limits", HorizontalAlignment = HorizontalAlignment.Stretch,
-            Content = Body($"Supported: MCP {MCPConnectionClient.SupportedProtocol} over Streamable HTTP, JSON and request-scoped SSE, bearer tokens, and username and password (HTTP Basic). Not supported: stdio, OAuth sign-in, server-initiated sampling/elicitation, background event streams, resume/reconnect or the newer 2026 protocol. Limits: {AIConfig.Current.Mcp.Limit("mcp.discoveryTools"):N0} tools, {AIConfig.Current.Mcp.Limit("mcp.pages"):N0} pages, {MCPConnectionClient.MaximumResponseBytes:N0} response bytes and a {AIConfig.Current.Mcp.Limit("mcp.deadlineSeconds"):N0}-second deadline.") };
+            Content = Body($"Supported: MCP {MCPConnectionClient.SupportedProtocol} over Streamable HTTP, JSON and request-scoped SSE, bearer tokens, and username and password (HTTP Basic). Local commands use stdio and handle their own sign-in. Hosted OAuth sign-in, legacy HTTP+SSE, server-initiated sampling/elicitation and background event streams are unavailable. Limits: {AIConfig.Current.Mcp.Limit("mcp.discoveryTools"):N0} tools, {AIConfig.Current.Mcp.Limit("mcp.pages"):N0} pages, {MCPConnectionClient.MaximumResponseBytes:N0} response bytes and a {AIConfig.Current.Mcp.Limit("mcp.deadlineSeconds"):N0}-second deadline.") };
         var credentials = new Grid { ColumnDefinitions = new("*,*") };
         credentials[!Grid.ColumnSpacingProperty] = GuideParts.Space(12).ToBinding();
         var userBox = Label("Username", username); var passwordBox = Label("Password", password);
         Grid.SetColumn(passwordBox, 1); credentials.Children.Add(userBox); credentials.Children.Add(passwordBox);
+        var remoteFields = GuideParts.Vertical(Label("Server address", endpoint),
+            GuideParts.Caption("Enter an HTTPS Streamable HTTP endpoint, or HTTP for a server on localhost. Use the sign-in fields your server requires."),
+            Label("Bearer token (optional)", key), credentials,
+            GuideParts.Caption("For the hosted Azure DevOps endpoint, use a client with Microsoft Entra sign-in. In Tern, select Local command and use the Azure DevOps template."));
+        var localFields = GuideParts.Vertical(
+            GuideParts.Caption("Enter a trusted executable and its arguments. Validate starts the process. The server handles its own sign-in."),
+            Label("Local command configuration (JSON)", command),
+            GuideParts.Details("Azure DevOps setup", GuideParts.Vertical(
+                GuideParts.Caption("Install Node.js with npm. Enter the organization name to prepare the official local server configuration."),
+                Label("Azure DevOps organization", organization), azure, statusForTemplate)));
+        void RefreshTransport()
+        {
+            remoteFields.IsVisible = !IsLocal();
+            localFields.IsVisible = IsLocal();
+            Invalidate();
+        }
+        transport.SelectionChanged += (_, _) => RefreshTransport();
+        command.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) Invalidate(); };
+        profiles.ProfileLoaded += profile =>
+        {
+            var local = profile?.Destination == MCPProcessSettings.Destination;
+            transport.SelectedIndex = local ? 1 : 0;
+            try
+            {
+                syncing = true;
+                if (local)
+                {
+                    key.Text = username.Text = password.Text = "";
+                    command.Text = MCPProcessSettings.FromSecret(secret.Text ?? "").ToJson();
+                }
+                else
+                {
+                    command.Text = "";
+                    (key.Text, username.Text, password.Text) = MCPCredentials.Unpack(secret.Text ?? "");
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { status.Text = ex.Message; }
+            finally { syncing = false; }
+        };
+        RefreshTransport();
         pages = new Control[]
         {
             GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Configure your MCP server"), profiles.Content,
-                Label("Server address", endpoint),
-                GuideParts.Caption("Sign-in. Fill in only what the server asks for: a bearer token, or a username and password. Both are stored securely when you save."),
-                Label("Bearer token", key),                 credentials, compatibility)),
+                Label("How does the server connect?", transport), remoteFields, localFields, compatibility)),
             GuideParts.Vertical(
                 GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Validate and save"),
                     Body("Validate checks the address, sign-in, protocol and tool list. It never calls a tool or sends document content. Save becomes available once validation succeeds."),
@@ -212,7 +294,7 @@ public sealed class MCPConnectionsWindow : Window
             steps.Content = GuideParts.ConnectionSteps(page, "Configure", "Validate and save");
             back.IsVisible = page == 1; next.IsVisible = page == 0; validate.IsVisible = save.IsVisible = page == 1;
             actions.SetPrimary(page == 0 ? next : save);
-            if (page == 1) { address.Text = (endpoint.Text ?? "").Trim(); signIn.Text = SignIn(); }
+            if (page == 1) { address.Text = Address(); signIn.Text = SignIn(); }
             scroll.Offset = default; Refresh();
             if (IsActive) DialogParts.FocusPage(pages[page], validate);
         }

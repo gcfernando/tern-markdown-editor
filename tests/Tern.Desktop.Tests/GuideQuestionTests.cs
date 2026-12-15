@@ -21,6 +21,8 @@ public sealed class GuideQuestionTests
     [InlineData("How do I create and save my first note?", "beginner.write", "New Document|Save|folder")]
     [InlineData("Start a new file and save it", "beginner.write", "New Document|Save|folder")]
     [InlineData("How can I see my Markdown and preview together?", CommandIds.ViewSplit, "source|preview")]
+    [InlineData("Tern could not open saved AI provider settings. The saved file has an invalid or unsupported format.", "settings.savedConnectionRecovery", "%APPDATA%|ai-connections.json|known-good backup|recreate|Check writing connection")]
+    [InlineData("How do I recover saved MCP connections when Windows denied access?", "settings.savedConnectionRecovery", "integration-connections.json|administrator|Validate")]
     [InlineData("Show preview beside source", CommandIds.ViewSplit, "source|preview")]
     [InlineData("How do I make a checklist?", "help.checklist", "- [ ]|Toggle|save")]
     [InlineData("Create a task list", "help.checklist", "- [ ]|Toggle|save")]

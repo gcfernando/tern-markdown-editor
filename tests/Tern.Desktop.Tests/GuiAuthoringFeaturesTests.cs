@@ -78,7 +78,7 @@ public sealed class GuiAuthoringFeaturesTests
     }
 
     [AvaloniaFact]
-    public async Task Toggle_task_at_caret_refuses_stale_analysis_instead_of_changing_the_wrong_range()
+    public async Task Toggle_task_at_caret_reads_fresh_text_when_background_analysis_is_stale()
     {
         using var f = new DesktopFixture();
         var tab = f.Shell.NewDocument("- [ ] a\n- [ ] b\n");
@@ -88,8 +88,8 @@ public sealed class GuiAuthoringFeaturesTests
         tab.ApplyEdits([TextEdit.Insert(6, "zzzz[ ] ")]);
         f.Window.EditorControl.CaretOffset = tab.CurrentText.Length - 2;
         await f.Window.RunCommandAsync(CommandIds.ToggleTaskAtCaret);
-        Assert.Equal("- [ ] zzzz[ ] a\n- [ ] b\n", tab.CurrentText);
-        Assert.Contains("analysis", f.Shell.StatusMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("- [ ] zzzz[ ] a\n- [x] b\n", tab.CurrentText);
+        Assert.Equal("Task toggled.", f.Shell.StatusMessage);
     }
 
     [AvaloniaTheory]

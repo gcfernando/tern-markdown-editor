@@ -42,6 +42,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
     private bool _disposed;
     private int _generation;
     private int _questionVersion;
+    private ConnectionTroubleshooting? _troubleshooting;
     private int _classifiedQuestionVersion = -1;
     private int _destinationErrorVersion = -1;
     private bool _classifiedAsLocal;
@@ -75,6 +76,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             if (!_disposed)
             {
                 _questionVersion++;
+                if (_troubleshooting?.Question != Question.Text) _troubleshooting = null;
                 if (Transcript.IsVisible)
                 {
                     Transcript.Text = null;
@@ -141,7 +143,13 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             var exactQuestion = Question.Text;
             var candidate = UseOffline.IsChecked != true && workspace.NetworkAllowed?.Invoke() != false
                 && Connections.SelectedItem is WorkspaceConnection { CanWrite: true } connection ? connection : null;
+            if (candidate is null && _troubleshooting is { } troubleshooting && exactQuestion == troubleshooting.Question)
+            {
+                await ShowTroubleshootingAsync(troubleshooting);
+                return;
+            }
             var previousFeatureIds = _lastFeatureIds;
+            var recoveryGuide = _troubleshooting?.Guide;
             var useWorker = exactQuestion.Length > InlineDestinationQuestionLength;
             Transcript.Text = null;
             _references.Children.Clear();
@@ -159,7 +167,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
                 var prepared = await RunQuestionWorkAsync(useWorker, () =>
                 {
                     preparationStarting?.Invoke(request.Token);
-                    return PrepareQuestion(snapshot.Registry, exactQuestion, previousFeatureIds, candidate, request.Token);
+                    return PrepareQuestion(snapshot.Registry, exactQuestion, previousFeatureIds, candidate, recoveryGuide, request.Token);
                 }, request.Token);
                 request.Token.ThrowIfCancellationRequested();
                 if (_disposed || generation != _generation || !CanUseSnapshot(snapshot, generation)) return;
@@ -246,6 +254,13 @@ internal sealed class HelpTutorView : UserControl, IDisposable
                     }, request.Token);
                     request.Token.ThrowIfCancellationRequested();
                     if (_disposed || generation != _generation || !CanUseSnapshot(snapshot, generation) || !TargetIsCurrent()) return;
+                    if (completed.answer.Features.Count == 0 && plan.OfferedIds is [var guideId]
+                        && guideId == FeatureCatalog.SavedConnectionRecovery.Id)
+                    {
+                        await ShowOfflineAnswer(exactQuestion, generation, snapshot, useWorker, request.Token,
+                            "The provider did not confirm the recovery guide.", [FeatureCatalog.SavedConnectionRecovery]);
+                        return;
+                    }
                     if (!await Transcript.ShowAsync(completed.display, () => TargetIsCurrent(), request.Token))
                     {
                         CanUseSnapshot(snapshot, generation);
@@ -442,6 +457,40 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             if (!_disposed) UpdateDestination();
         }
     }
+    internal async Task ShowTroubleshootingAsync(ConnectionTroubleshooting troubleshooting)
+    {
+        if (_disposed) return;
+        _request?.Cancel();
+        _generation++;
+        Question.Text = troubleshooting.Question;
+        _troubleshooting = troubleshooting;
+        var generation = _generation;
+        _provisional.IsVisible = false;
+        _lastFeatureIds = [];
+        Transcript.Text = null;
+        _references.Children.Clear();
+        _status.Text = "Showing installed troubleshooting steps for this error…";
+        try
+        {
+            if (await Transcript.ShowAsync("## Troubleshooting this error\n\n" + troubleshooting.Steps,
+                () => !_disposed && generation == _generation && Question.Text == troubleshooting.Question, _lifetime.Token))
+            {
+                if (troubleshooting.Guide is { } guide)
+                {
+                    _lastFeatureIds = [guide.Id];
+                    PopulateReferences([guide]);
+                }
+                _status.Text = "Troubleshooting steps for the error shown in Tern." + DisplayLimitNotice();
+                _guidance.Message = "Review the steps. You can edit the question before sending it to a configured Help connection.";
+            }
+        }
+        catch (OperationCanceledException) when (_disposed || _lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException)
+        {
+            if (!_disposed && generation == _generation) _status.Text = troubleshooting.Steps;
+        }
+    }
+
     private RegistrySnapshot CaptureRegistry()
     {
         var overrides = _registry.Overrides;
@@ -474,13 +523,13 @@ internal sealed class HelpTutorView : UserControl, IDisposable
     }
 
     private static PreparedQuestion PrepareQuestion(CommandRegistry registry, string question, IReadOnlyList<string> previousFeatureIds,
-        WorkspaceConnection? candidate, CancellationToken token)
+        WorkspaceConnection? candidate, FeatureHelp? recoveryGuide, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var localAnswer = GuideQuestionPrompt.LocalAnswer(question, token);
         token.ThrowIfCancellationRequested();
         var followUp = localAnswer is null && GuideQuestionPrompt.IsFollowUp(question, token);
-        FeatureHelp[]? context = null;
+        FeatureHelp[]? context = recoveryGuide is null ? null : [recoveryGuide];
         if (followUp)
         {
             var catalog = FeatureCatalog.Search(registry, null, token);

@@ -29,7 +29,8 @@ public sealed record WorkspaceConnection(string Id, string Name, string Kind, st
     public string DisplaySummary => Name + " · " + Capabilities + " · " + Summary;
     public string Endpoint => Destination;
     public string ProviderLabel => AIConfig.Message(ConnectionKinds.IsCopilot(Kind) ? "ui.providerCopilot" : ConnectionKinds.IsMcp(Kind) ? "ui.providerMcp" : "ui.providerApi");
-    public bool IsLocal => !ConnectionKinds.IsCopilot(Kind) && Uri.TryCreate(Destination, UriKind.Absolute, out var uri) && uri.IsLoopback;
+    public bool IsLocal => Destination == MCPProcessSettings.Destination
+        || !ConnectionKinds.IsCopilot(Kind) && Uri.TryCreate(Destination, UriKind.Absolute, out var uri) && uri.IsLoopback;
     public string Location => IsLocal ? AIConfig.Message("ui.locationLocal") : AIConfig.Message("ui.locationRemote");
     public string Summary => ConnectionKinds.IsCopilot(Kind) ? Location + " · " + Model + " · " + AIConfig.Message("ui.providerCopilot")
         : ConnectionKinds.IsMcp(Kind) ? Location + " · " + AIConfig.Message("ui.capabilityTools") + " · " + (Uri.TryCreate(Destination, UriKind.Absolute, out var server) ? server.Host : Destination)

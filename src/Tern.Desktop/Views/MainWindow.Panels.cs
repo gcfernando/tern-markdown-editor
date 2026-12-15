@@ -30,6 +30,7 @@ public partial class MainWindow
     private int _sidebarSearchOffset;
     private SearchRevision? _sidebarSearchRevision;
     private SearchPage? _sidebarSearchPage;
+    private int _sidebarSearchPageSize;
     private IReadOnlyList<SideRow> _sidebarSearchRows = [];
     private CancellationTokenSource? _sidebarSearchCancellation;
     private long _sidebarSearchGeneration;
@@ -942,6 +943,7 @@ public partial class MainWindow
         var cancellation = new CancellationTokenSource();
         _sidebarSearchCancellation = cancellation;
         _sidebarSearchRequestedOffset = _sidebarSearchOffset;
+        _sidebarSearchPageSize = _shell.Settings.LibrarySearchPageSize;
         SideList.IsEnabled = false;
         SideList.ItemsSource = _sidebarSearchRows;
         SearchPageStatus.Text = _sidebarSearchRows.Count > 0
@@ -972,7 +974,7 @@ public partial class MainWindow
 
         try
         {
-            var page = await workspace.SearchConsistentPageAsync(query, 50, offset, revision, cancellation.Token);
+            var page = await workspace.SearchConsistentPageAsync(query, _sidebarSearchPageSize, offset, revision, cancellation.Token);
             if (!IsCurrent() || cancellation.IsCancellationRequested) return;
             if (workspace.PolicyBlockReason is { } blocked) { PresentFailure(blocked); return; }
             if (policyRevision != workspace.Snapshot.Policy?.Revision)
@@ -1024,7 +1026,7 @@ public partial class MainWindow
         if (_nav != "Search" || _sidebarSearchCancellation is not null || _sidebarSearchWorkspace is not { } workspace
             || !ReferenceEquals(workspace, _shell.Workspace) || workspace.PolicyBlockReason is not null
             || _sidebarSearchPage is not { Error: null } page) return;
-        if (_sidebarSearchPolicyRevision != workspace.Snapshot.Policy?.Revision)
+        if (_sidebarSearchPolicyRevision != workspace.Snapshot.Policy?.Revision || _sidebarSearchPageSize != _shell.Settings.LibrarySearchPageSize)
         {
             _sidebarSearchOffset = 0;
             _sidebarSearchRevision = null;
@@ -1032,7 +1034,7 @@ public partial class MainWindow
             return;
         }
         if (next && page.HasMore) _sidebarSearchOffset = checked(page.Offset + page.Hits.Count);
-        else if (!next && page.Offset > 0) _sidebarSearchOffset = Math.Max(0, page.Offset - 50);
+        else if (!next && page.Offset > 0) _sidebarSearchOffset = Math.Max(0, page.Offset - _sidebarSearchPageSize);
         else return;
         StartSidebarSearch();
     }
@@ -1116,7 +1118,7 @@ public partial class MainWindow
                 SuspendSidebarSearch(problem);
                 return;
             }
-            if (_sidebarSearchPolicyRevision != workspace.Snapshot.Policy?.Revision)
+            if (_sidebarSearchPolicyRevision != workspace.Snapshot.Policy?.Revision || _sidebarSearchPageSize != _shell.Settings.LibrarySearchPageSize)
             {
                 _shell.SetStatus("Workspace exclusions changed. Search again to choose a current result.", StatusSeverity.Info);
                 _sidebarSearchOffset = 0;

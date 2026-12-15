@@ -87,8 +87,8 @@
           <MenuItem Header="_O" Tag="file.open" InputGesture="Ctrl+O" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.file.openUrl}" Tag="file.openUrl" Click="OnMenuCommandClick" />
           <MenuItem x:Name="OpenRecentMenu" Header="Open Recent" SubmenuOpened="OnOpenRecentSubmenuOpened">
-            <MenuItem Header="More…" Click="OnRecentMoreClick" />
-            <MenuItem Header="{DynamicResource Tern.Command.history.discarded}" Tag="history.discarded" Click="OnMenuCommandClick" />
+            <MenuItem x:Name="RecentMoreMenuItem" Header="More…" IsEnabled="False" Click="OnRecentMoreClick" />
+            <MenuItem x:Name="DiscardedDraftsMenuItem" Header="{DynamicResource Tern.Command.history.discarded}" Tag="history.discarded" IsEnabled="False" Click="OnMenuCommandClick" />
             <Separator />
             <MenuItem Header="{DynamicResource Tern.Command.history.clear}" Tag="history.clear" Click="OnMenuCommandClick" />
           </MenuItem>
@@ -166,8 +166,6 @@
           <MenuItem Header="{DynamicResource Tern.Command.app.settings}" Tag="app.settings" Click="OnMenuCommandClick" />
         </MenuItem>
         <MenuItem Header="F_ormat" SubmenuOpened="OnFormatOpened">
-          <MenuItem x:Name="StyledSource" Header="Show styled Markdown in Source" ToggleType="CheckBox" Click="OnStyledSourceClick" />
-          <Separator />
           <MenuItem Header="{DynamicResource Tern.Command.format.bold}" Tag="format.bold" FontWeight="Bold" ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.format.italic}" Tag="format.italic" FontStyle="Italic" ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.format.code}" Tag="format.code"  ToggleType="CheckBox" Click="OnMenuCommandClick" />
@@ -181,9 +179,6 @@
             <MenuItem Header="{DynamicResource Tern.Command.format.heading4}" Tag="format.heading4" ToggleType="CheckBox" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.format.heading5}" Tag="format.heading5" ToggleType="CheckBox" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.format.heading6}" Tag="format.heading6" ToggleType="CheckBox" Click="OnMenuCommandClick" />
-            <Separator />
-            <MenuItem Header="{DynamicResource Tern.Command.format.headingUp}" Tag="format.headingUp" Click="OnMenuCommandClick" />
-            <MenuItem Header="{DynamicResource Tern.Command.format.headingDown}" Tag="format.headingDown" Click="OnMenuCommandClick" />
           </MenuItem>
           <Separator />
           <MenuItem Header="{DynamicResource Tern.Command.format.quote}" Tag="format.quote" ToggleType="CheckBox" Click="OnMenuCommandClick" />
@@ -243,7 +238,6 @@
           <Separator />
           <MenuItem Header="{DynamicResource Tern.Command.view.toggleFocus}" Tag="view.toggleFocus" ToggleType="CheckBox" InputGesture="F8" Click="OnMenuCommandClick" />
           <Separator />
-          <MenuItem Header="{DynamicResource Tern.Command.view.toggleReference}" Tag="view.toggleReference" ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.view.toggleSidebar}" Tag="view.toggleSidebar" ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.view.toggleRightPanel}" Tag="view.toggleRightPanel" ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.view.resetLayout}" Tag="view.resetLayout" Click="OnMenuCommandClick" />
@@ -568,7 +562,7 @@
                       <Separator IsVisible="{Binding IsDocument}" />
                       <MenuItem Header="{DynamicResource Tern.Command.tab.close}" IsVisible="{Binding IsDocument}" Tag="tab.close" Click="OnDocumentContextClick" />
                       <MenuItem Header="{Binding RemoveLabel}" IsVisible="{Binding CanRemoveReference}" Click="OnRemoveRecentClick" ToolTip.Tip="Remove the reference only; keep the file and open edits." /></ContextMenu></Grid.ContextMenu>
-                    <Grid ColumnDefinitions="18,*" RowDefinitions="Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}" VerticalAlignment="Center">
+                    <Grid ColumnDefinitions="18,*" RowDefinitions="Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}" VerticalAlignment="Center" IsVisible="{Binding !IsOnline}">
                     <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource Tern.Muted}" StrokeThickness="1.2" Data="{Binding IconPath}" VerticalAlignment="Center" IsVisible="{Binding HasIcon}" />
                     <CheckBox IsVisible="{Binding IsTask}" IsChecked="{Binding TaskChecked, Mode=OneWay}" Click="OnTaskToggleClick" AutomationProperties.Name="{Binding TaskAccessibleName}" ToolTip.Tip="Toggle this task; Undo in its document to revert" />
                     <TextBlock Grid.Column="1" Text="{Binding Title}" Classes.missing="{Binding IsMissing}" TextTrimming="CharacterEllipsis">
@@ -576,6 +570,13 @@
                     </TextBlock>
                     <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Tern.FontSize.Caption}" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasDetail}" />
                     </Grid>
+                    <Button Classes="flat" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="4,2"
+                            IsVisible="{Binding IsOnline}" Click="OnOpenOnlineLibraryClick" AutomationProperties.Name="{Binding Title}">
+                      <StackPanel>
+                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Detail}" Classes="muted" FontSize="{DynamicResource Tern.FontSize.Caption}" TextTrimming="CharacterEllipsis" />
+                      </StackPanel>
+                    </Button>
                     <Button Grid.Column="1" Classes="flat" Padding="8" Width="36" MinHeight="36" VerticalAlignment="Center" IsVisible="{Binding IsOnline}" Click="OnLibraryDownloadClick" ToolTip.Tip="Save portable copy…" AutomationProperties.Name="Save portable copy">
                       <Path Width="14" Height="14" Stroke="{DynamicResource Tern.Accent}" StrokeThickness="1.5" Data="M7,1 L7,10 M3,6 L7,10 L11,6 M1,11 L1,14 L13,14 L13,11" />
                     </Button>
@@ -590,9 +591,9 @@
                 </DataTemplate>
               </ListBox.ItemTemplate>
             </ListBox>
-            <StackPanel x:Name="SearchPageControls" Grid.Row="2" Margin="12,4" IsVisible="False">
+            <StackPanel x:Name="SearchPageControls" Grid.Row="2" Margin="12,8" Spacing="{DynamicResource Tern.Gap.Control}" IsVisible="False">
               <TextBlock x:Name="SearchPageStatus" Classes="muted" TextWrapping="Wrap" AutomationProperties.Name="Search page status" AutomationProperties.LiveSetting="Polite" />
-              <WrapPanel>
+              <WrapPanel ItemSpacing="8" LineSpacing="8">
                 <Button x:Name="SearchPreviousPage" Classes="flat" Content="Previous results" Click="OnSearchPreviousPageClick" AutomationProperties.Name="Previous search results" />
                 <Button x:Name="SearchNextPage" Classes="flat" Content="Next results" Click="OnSearchNextPageClick" AutomationProperties.Name="Next search results" />
               </WrapPanel>
@@ -676,11 +677,9 @@
                     <StackPanel.ContextMenu><ContextMenu>
                       <MenuItem Header="{DynamicResource Tern.Command.file.rename}" Tag="tab.rename" IsEnabled="{Binding CanRename}" Click="OnDocumentContextClick" />
                       <MenuItem Header="Copy Path" Tag="tab.copyPath" IsEnabled="{Binding !IsUntitled}" Click="OnDocumentContextClick" />
-                      <MenuItem Header="Reveal in File Explorer" Tag="tab.reveal" IsEnabled="{Binding !IsUntitled}" Click="OnDocumentContextClick" />
-                      <MenuItem Header="Git" Tag="tab.git" IsEnabled="{Binding !IsUntitled}" AutomationProperties.HelpText="Read-only history and comparison. Needs a file in a Git repository." ToolTip.Tip="Read-only: look at earlier versions of this file. Nothing is changed. Needs a file in a Git repository.">
-                                              <MenuItem Header="Git history and changes…" Click="OnLibraryGitHistoryClick" ToolTip.Tip="See what you changed since the last commit and every earlier version of this file. Read-only." />
-                      </MenuItem>
-                      <MenuItem Header="{DynamicResource Tern.Command.tab.reopenClosed}" Tag="tab.reopen" Click="OnDocumentContextClick" />
+                      <MenuItem Header="Reveal in Explorer" Tag="tab.reveal" IsEnabled="{Binding !IsUntitled}" Click="OnDocumentContextClick" />
+                      <Separator />
+                      <MenuItem Header="Git history and changes…" IsEnabled="{Binding !IsUntitled}" Click="OnLibraryGitHistoryClick" AutomationProperties.HelpText="Read-only history and comparison. Needs a file in a Git repository." />
                       <Separator />
                       <MenuItem Header="{DynamicResource Tern.Command.tab.close}" Tag="tab.close" Click="OnDocumentContextClick" />
                       <MenuItem Header="{DynamicResource Tern.Command.tab.closeAll}" Tag="tab.closeAll" Click="OnDocumentContextClick" />
@@ -809,19 +808,20 @@
             </Grid>
           </Border>
           <GridSplitter ZIndex="5" Grid.Column="1" x:Name="ContentSplitter" ResizeDirection="Columns" Width="{DynamicResource Tern.Size.SplitterDrag}" Margin="-3,0" DragCompleted="OnLayoutResizeCompleted" AutomationProperties.Name="Resize preview" />
-          <Border x:Name="PreviewHost" Grid.Column="2" Background="{DynamicResource Tern.Preview.Background}">
+          <Border x:Name="PreviewHost" Grid.Column="2" ClipToBounds="True" Background="{DynamicResource Tern.Preview.Background}">
             <Grid RowDefinitions="Auto,*">
               <Border Background="{DynamicResource Tern.Panel}" BorderBrush="{DynamicResource Tern.Border}" BorderThickness="0,0,0,1" Padding="14,8">
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBlock x:Name="ReadingPaneLabel" Classes="caps" Text="READING PREVIEW" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource Tern.Space.4}">
-                    <Button Content="Options" Classes="flat" AutomationProperties.Name="Reading options">
+                    <Button x:Name="ReadingOptionsButton" Content="Options" Classes="flat" AutomationProperties.Name="Reading options">
                       <Button.Flyout><Flyout FlyoutPresenterClasses="tern-popup"><StackPanel Margin="16" MinWidth="300" Spacing="{DynamicResource Tern.Space.8}">
                         <TextBlock Classes="caps" Text="READING OPTIONS" />
                         <CheckBox x:Name="SyncScrollingCheck" Content="Sync Source and Reading scrolling" Click="OnSyncScrollingClick" />
                         <CheckBox x:Name="FullReadingWidthCheck" Content="Use full reading width" Click="OnReadingWidthClick" />
                         <CheckBox x:Name="AnchorNamesCheck" Content="Show empty HTML anchor names" IsChecked="False" Click="OnBrowserLayoutClick" />
-                        <CheckBox x:Name="BrowserLayoutCheck" Content="Use browser layout for HTML" IsChecked="True" Click="OnBrowserLayoutClick" />
+                        <CheckBox x:Name="BrowserLayoutCheck" Content="Use browser layout for HTML" Click="OnBrowserLayoutClick" />
+                        <Button x:Name="RetryBrowserLayout" Content="Retry browser layout" IsVisible="False" Click="OnRetryBrowserLayoutClick" />
                         <Separator />
                         <WrapPanel x:Name="ReadingFlyoutNav" ItemSpacing="{DynamicResource Tern.Space.8}" LineSpacing="{DynamicResource Tern.Space.8}"><Button Content="Go to top" Tag="top" Click="OnReadingNavigationClick" /><Button Content="Page up" Tag="up" Click="OnReadingNavigationClick" /><Button Content="Page down" Tag="down" Click="OnReadingNavigationClick" /></WrapPanel>
                         <Button Content="Edit source" Tag="view.source" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="OnMenuCommandClick" />
@@ -918,7 +918,7 @@
             </Grid>
           </TabItem>
           <TabItem Header="Links" ToolTip.Tip="Check targets and repair broken links">
-            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto,*" Margin="0,12,0,0" RowSpacing="{DynamicResource Tern.Space.8}">
+            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" Margin="0,12,0,0" RowSpacing="{DynamicResource Tern.Space.8}">
             <StackPanel Spacing="{DynamicResource Tern.Space.4}">
               <TextBlock Text="Document links" FontWeight="SemiBold" />
               <WrapPanel ItemSpacing="{DynamicResource Tern.Space.8}">
@@ -965,7 +965,7 @@
               <TextBlock x:Name="InspectorBacklinksTitle" Text="Linked from (0)" FontWeight="SemiBold" />
               <TextBlock x:Name="InspectorBacklinksEmpty" Text="No incoming workspace links to this file." Classes="muted" TextWrapping="Wrap" />
             </StackPanel>
-            <ListBox x:Name="InspectorBacklinks" Grid.Row="6" SelectionChanged="OnInspectorBacklinkSelected" AutomationProperties.Name="Linked from">
+            <ListBox x:Name="InspectorBacklinks" Grid.Row="6" MaxHeight="110" IsVisible="{Binding !#InspectorBacklinksEmpty.IsVisible}" SelectionChanged="OnInspectorBacklinkSelected" AutomationProperties.Name="Linked from">
               <ListBox.ItemTemplate><DataTemplate x:DataType="vm:SideRow">
                 <StackPanel ToolTip.Tip="{Binding Path}">
                   <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
@@ -1025,11 +1025,25 @@
         <ScrollViewer x:Name="StatusViewport" Grid.Column="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
         <WrapPanel x:Name="StatusFields" ItemSpacing="{DynamicResource Tern.Space.12}" LineSpacing="{DynamicResource Tern.Space.4}" VerticalAlignment="Center">
           <ToggleButton x:Name="OfflineToggle" Content="Offline" Classes="seg" Padding="4,0" MinHeight="{DynamicResource Tern.Size.MinTarget}" Click="OnOfflineToggle" ToolTip.Tip="Block remote images, URL imports, AI, MCP and Copilot" AutomationProperties.Name="Offline mode" />
-          <Button x:Name="ActivityButton" Content="Activity" Classes="flat" Click="OnActivityClick" AutomationProperties.Name="Session activity and notifications" />
-          <Button x:Name="StatusMessageButton" Classes="flat" Padding="4,0" VerticalAlignment="Center" VerticalContentAlignment="Center" Click="OnActivityClick" AutomationProperties.Name="Status message. Open activity" ToolTip.Tip="Open activity">
-            <StackPanel Orientation="Horizontal" Spacing="4">
-              <TextBlock x:Name="StatusGlyph" VerticalAlignment="Center" FontWeight="Bold" IsVisible="False" />
-              <TextBlock x:Name="StatusMessage" VerticalAlignment="Center" Classes="muted" MaxWidth="260" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+          <Button x:Name="ActivityButton" Classes="flat" Padding="4,0" Click="OnActivityClick"
+                  AutomationProperties.Name="Session activity and notifications" ToolTip.Tip="Open activity">
+            <StackPanel Orientation="Horizontal" Spacing="{DynamicResource Tern.Space.8}">
+              <TextBlock x:Name="ActivityLabel" Text="Activity" VerticalAlignment="Center" />
+              <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.5" Stroke="{DynamicResource Tern.Danger}"
+                      Data="M 6,0.75 A 5.25,5.25 0 1 1 6,11.25 A 5.25,5.25 0 1 1 6,0.75 M 4,4 L 8,8 M 8,4 L 4,8" />
+                <TextBlock x:Name="ActivityErrors" Text="0" VerticalAlignment="Center" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.5" Stroke="{DynamicResource Tern.Warning}"
+                      Data="M 6,1 L 11.25,10.75 L 0.75,10.75 Z M 6,4.25 L 6,7 M 6,8.25 L 6,9" />
+                <TextBlock x:Name="ActivityWarnings" Text="0" VerticalAlignment="Center" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <Path Width="13" Height="13" Stretch="Uniform" StrokeThickness="1.5" Stroke="{DynamicResource Tern.Info}"
+                      Data="M 6,0.75 A 5.25,5.25 0 1 1 6,11.25 A 5.25,5.25 0 1 1 6,0.75 M 6,3 L 6,3.8 M 6,5 L 6,9" />
+                <TextBlock x:Name="ActivityInfo" Text="0" VerticalAlignment="Center" />
+              </StackPanel>
             </StackPanel>
           </Button>
           <TextBlock x:Name="StatusPosition" VerticalAlignment="Center" Classes="muted" AutomationProperties.Name="Cursor position" AutomationProperties.LiveSetting="Polite" />

@@ -17,7 +17,7 @@ public sealed class OpenUrlWindow : Window
     internal OpenUrlWindow(MarkdownUrlLoader loader, string? initialUrl = null, bool openImmediately = false, string? cacheRoot = null, Tern.App.Shell.ActivityFeed? activities = null)
     {
         DialogParts.Setup(this, "Open Markdown URL", 660, 440, DialogGuidance.OpenUrl, sizeFamily: DialogSizeFamily.OpenUrl);
-        MinWidth = 500; MinHeight = GuideParts.Scaled(240);
+        MinWidth = 380; MinHeight = GuideParts.Scaled(240);
         this[!FontSizeProperty] = GuideParts.Font("Body").ToBinding();
         var url = new TextBox { PlaceholderText = "Paste an HTTP or HTTPS Markdown URL", MaxLength = 8192,
             [!TextBox.FontSizeProperty] = GuideParts.Font("Body").ToBinding() };
@@ -26,7 +26,7 @@ public sealed class OpenUrlWindow : Window
         var download = new Button { Content = "Save portable copy…" };
         var latest = new Button { Content = "Fetch latest" };
         AutomationProperties.SetName(download, "Save portable copy");
-        var cancel = new Button { Content = "Cancel request", IsEnabled = false };
+        var cancel = new Button { Content = "Cancel request", IsEnabled = false, IsVisible = false };
         var close = new Button { Content = "Close", IsCancel = true };
         var status = MessageTones.Follow(GuideParts.Body("No request has been made.")); AutomationProperties.SetName(status, "Markdown URL status");
         var fetchAddress = GuideParts.Body("Paste a URL to preview the file address. No request starts yet.");
@@ -74,7 +74,7 @@ public sealed class OpenUrlWindow : Window
             var approved = url.Text ?? "";
             using var operation = new CancellationTokenSource(); request = operation;
             using var activity = activities?.Begin("URL import", approved, operation.Cancel);
-            open.IsEnabled = download.IsEnabled = latest.IsEnabled = false; cancel.IsEnabled = true; url.IsReadOnly = true;
+            open.IsEnabled = download.IsEnabled = latest.IsEnabled = false; cancel.IsVisible = cancel.IsEnabled = true; url.IsReadOnly = true;
             SetStatus("Fetching the Markdown file…");
             try
             {
@@ -92,7 +92,7 @@ public sealed class OpenUrlWindow : Window
             }
             catch (OperationCanceledException) { activity?.Cancel(); if (!closed) SetStatus("Canceled. No document was opened or saved."); }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { activity?.Fail(ex.Message); if (!closed) SetStatus(Tern.App.Shell.UserProblem.Plain(ex), error: true); }
-            finally { request = null; cancel.IsEnabled = false; url.IsReadOnly = false; ValidateInput(updateStatus: false); }
+            finally { request = null; cancel.IsVisible = cancel.IsEnabled = false; url.IsReadOnly = false; ValidateInput(updateStatus: false); }
         }
         open.Click += async (_, _) => await FetchAsync();
         download.Click += async (_, _) => await FetchAsync(downloadRequested: true);
@@ -116,12 +116,15 @@ public sealed class OpenUrlWindow : Window
             new TextBlock { Text = "Markdown URL", FontWeight = Avalonia.Media.FontWeight.SemiBold, TextWrapping = Avalonia.Media.TextWrapping.Wrap }, url,
             GuideParts.Caption("Open working copy uses a cached copy when available. Fetch latest explicitly requests a new copy. Save portable copy lets you choose where to save the file and its assets. Editing never updates the source website."),
             details, status);
-        var actions = GuideParts.Actions(open, close, download, latest, cancel);
+        var actions = GuideParts.Actions(open, close, latest, download, cancel);
+        actions.Leading = [cancel];
+        actions.Refresh();
         var frame = new Grid { Margin = new Thickness(20), RowDefinitions = new RowDefinitions("*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding() };
         frame.Children.Add(new ScrollViewer { Content = body, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
         frame.Children.Add(actions); Grid.SetRow(actions, 1);
         Content = frame;
         if (initialUrl is not null) url.Text = initialUrl;
+        Opened += (_, _) => { if (!reopening) url.Focus(); };
         ValidateInput(updateStatus: true);
     }
 }

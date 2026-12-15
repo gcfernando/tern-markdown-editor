@@ -63,6 +63,7 @@ public sealed class MCPConnectionClient : IDisposable
     private string Version => _m.W("protocolVersion");
     public Func<bool>? NetworkAllowed { get; set; }
     private HttpClient? _http;
+    private MCPProcessTransport? _process;
     private readonly bool _injectedHttp;
     private bool _disposed;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -88,17 +89,30 @@ public sealed class MCPConnectionClient : IDisposable
         => InitializeAsync(endpoint, key, "", "", cancellationToken);
 
     /// <summary>Connects with either a bearer token or an HTTP Basic username and password (RFC 7617), never both.</summary>
-    public async Task<MCPServerInfo> InitializeAsync(Uri endpoint, string key, string username, string password, CancellationToken cancellationToken = default)
+    public Task<MCPServerInfo> InitializeAsync(Uri endpoint, string key, string username, string password, CancellationToken cancellationToken = default)
+        => InitializeAsync(endpoint, key, username, password, null, cancellationToken);
+
+    internal Task<MCPServerInfo> InitializeAsync(MCPProcessSettings process, CancellationToken cancellationToken = default)
+        => InitializeAsync(MCPProcessSettings.Address, "", "", "", process, cancellationToken);
+
+    private async Task<MCPServerInfo> InitializeAsync(Uri endpoint, string key, string username, string password,
+        MCPProcessSettings? process, CancellationToken cancellationToken)
     {
         using var settings = AIConfig.ForRequest(ConnectionLimits);
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!AIConnectionClient.IsAllowedEndpoint(endpoint)) throw new ArgumentException(AIConfig.Message("err.endpointNotAllowed"), nameof(endpoint));
+        if (process is null && !AIConnectionClient.IsAllowedEndpoint(endpoint)) throw new ArgumentException(AIConfig.Message("err.endpointNotAllowed"), nameof(endpoint));
         if (key.Length > _m.Limit("mcp.keyLength") || key.Any(c => c < 33 || c > 126)) throw new ArgumentException(AIConfig.Message("err.mcpKey", ("max", AIConnectionRules.FormatSendCharacters(_m.Limit("mcp.keyLength")))), nameof(key));
         if (MCPCredentials.Problem(key, username, password) is { } problem) throw new ArgumentException(problem);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!_injectedHttp) { _http?.Dispose(); _http = AIConnectionClient.OpenTransport(endpoint, ConnectionId); }
+            CloseProcess();
+            if (process is not null)
+            {
+                if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException(AIConfig.Message("err.mcpOffline"));
+                _process = new MCPProcessTransport(process);
+            }
+            else if (!_injectedHttp) { _http?.Dispose(); _http = AIConnectionClient.OpenTransport(endpoint, ConnectionId); }
             _endpoint = endpoint; _key = key; _basic = username.Length > 0 ? MCPCredentials.BasicHeader(username, password) : "";
             _session = null; _initialized = false; _knownTools.Clear();
             using var deadline = Deadline(cancellationToken);
@@ -117,7 +131,7 @@ public sealed class MCPConnectionClient : IDisposable
             _initialized = true;
             return new MCPServerInfo(String(info, _m.W("nameField"), _m.Limit("mcp.nameLength")), String(info, _m.W("versionField"), _m.Limit("mcp.nameLength")), Version, _hasTools);
         }
-        catch { _initialized = false; _key = ""; _basic = ""; _session = null; throw; }
+        catch { CloseProcess(); _initialized = false; _key = ""; _basic = ""; _session = null; throw; }
         finally { _gate.Release(); }
     }
 
@@ -204,7 +218,7 @@ public sealed class MCPConnectionClient : IDisposable
         }
         catch (HttpRequestException) { throw new InvalidOperationException(AIConfig.Message("err.mcpCloseUnconfirmed")); }
         catch (IOException) { throw new InvalidOperationException(AIConfig.Message("err.mcpCloseUnreadable")); }
-        finally { _initialized = false; _knownTools.Clear(); _key = ""; _basic = ""; _session = null; _endpoint = null; _gate.Release(); }
+        finally { CloseProcess(); _initialized = false; _knownTools.Clear(); _key = ""; _basic = ""; _session = null; _endpoint = null; _gate.Release(); }
     }
 
     private void EnsureInitialized()
@@ -226,8 +240,14 @@ public sealed class MCPConnectionClient : IDisposable
 
     private async Task NotifyAsync(string method, object parameters, CancellationToken ct)
     {
+        var message = new Dictionary<string, object> { [_m.W("jsonRpcField")] = _m.W("jsonRpcVersion"), [_m.W("methodField")] = method, [_m.W("paramsField")] = parameters };
+        if (_process is { } process)
+        {
+            await process.SendAsync(JsonSerializer.Serialize(message), ct).ConfigureAwait(false);
+            return;
+        }
         using var request = NewRequest(HttpMethod.Post);
-        request.Content = JsonContent(new Dictionary<string, object> { [_m.W("jsonRpcField")] = _m.W("jsonRpcVersion"), [_m.W("methodField")] = method, [_m.W("paramsField")] = parameters });
+        request.Content = JsonContent(message);
         using var response = await SendAsync(request, ct).ConfigureAwait(false);
         if ((int)response.StatusCode != _m.Limit("mcp.ackStatus")) throw new InvalidOperationException(AIConfig.Message("err.mcpNoAck", ("status", _m.Limit("mcp.ackStatus").ToString(System.Globalization.CultureInfo.CurrentCulture))));
     }
@@ -237,8 +257,19 @@ public sealed class MCPConnectionClient : IDisposable
         var id = ++_nextId;
         try
         {
+            var message = new Dictionary<string, object> { [_m.W("jsonRpcField")] = _m.W("jsonRpcVersion"), [_m.W("idField")] = id, [_m.W("methodField")] = method, [_m.W("paramsField")] = parameters };
+            if (_process is { } process)
+            {
+                if (NetworkAllowed?.Invoke() == false) throw new InvalidOperationException(AIConfig.Message("err.mcpOffline"));
+                await process.SendAsync(JsonSerializer.Serialize(message), ct).ConfigureAwait(false);
+                while (true)
+                {
+                    var bytes = await process.ReceiveAsync(ct).ConfigureAwait(false);
+                    if (ParseResponse(bytes, id) is { } result) return result;
+                }
+            }
             using var request = NewRequest(HttpMethod.Post);
-            request.Content = JsonContent(new Dictionary<string, object> { [_m.W("jsonRpcField")] = _m.W("jsonRpcVersion"), [_m.W("idField")] = id, [_m.W("methodField")] = method, [_m.W("paramsField")] = parameters });
+            request.Content = JsonContent(message);
             using var response = await SendAsync(request, ct).ConfigureAwait(false);
             if (initializing && response.Headers.TryGetValues(_m.W("sessionHeader"), out var sessions))
             {
@@ -259,7 +290,12 @@ public sealed class MCPConnectionClient : IDisposable
         {
             // The compatibility protocol uses an explicit cancellation notification.
             // Its acknowledgement cannot guarantee that a remote effect was stopped.
-            if (_initialized && method != _m.W("initializeMethod"))
+            if (_process is not null)
+            {
+                CloseProcess();
+                _initialized = false;
+            }
+            else if (_initialized && method != _m.W("initializeMethod"))
             {
                 using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(_m.Limit("mcp.cancelSeconds")));
                 try { await NotifyAsync(_m.W("cancelledNotification"), new Dictionary<string, object> { [_m.W("requestIdField")] = id, [_m.W("reasonField")] = AIConfig.Message("err.mcpCancelReason") }, stop.Token).ConfigureAwait(false); }
@@ -356,5 +392,7 @@ public sealed class MCPConnectionClient : IDisposable
             }
         }
     }
-    public void Dispose() { _key = ""; _basic = ""; _session = null; _initialized = false; _disposed = true; _http?.Dispose(); }
+    private void CloseProcess() { _process?.Dispose(); _process = null; }
+
+    public void Dispose() { CloseProcess(); _key = ""; _basic = ""; _session = null; _initialized = false; _disposed = true; _http?.Dispose(); }
 }

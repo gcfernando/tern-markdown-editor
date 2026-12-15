@@ -18,6 +18,33 @@ namespace Tern.Desktop.Tests;
 
 public sealed class GuiRemainingFeatureTests
 {
+    [AvaloniaFact]
+    public void Code_language_picker_searches_aliases_and_browses_human_readable_choices()
+    {
+        using var fixture = new DesktopFixture();
+        var picker = MainWindow.CreateCodeLanguagePicker("cs");
+        var window = new Window { Width = 480, Height = 300, Content = picker };
+        window.Show(fixture.Window);
+        try
+        {
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("C#", picker.Text);
+            Assert.Contains("C#", picker.ItemsSource!.Cast<string>());
+            Assert.DoesNotContain("csharp", picker.ItemsSource!.Cast<string>());
+            Assert.True(picker.ItemFilter!("sharp", "C#"));
+            Assert.True(picker.ItemFilter!("python3", "Python"));
+            Assert.False(picker.ItemFilter!("sharp", "Python"));
+            var browse = Assert.IsType<Button>(picker.InnerRightContent);
+            browse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(picker.IsDropDownOpen);
+            picker.IsDropDownOpen = false;
+            Assert.Equal("C#", picker.Text);
+        }
+        finally { window.Close(); }
+    }
+
     internal static byte[] ImageBytes()
     {
         using var bitmap = new SkiaSharp.SKBitmap(64, 40); bitmap.Erase(SkiaSharp.SKColors.SteelBlue);

@@ -12,6 +12,69 @@ namespace Tern.Desktop.Tests;
 
 public sealed class UnifiedWorkspaceConnectionTests
 {
+    [AvaloniaFact]
+    public void Mcp_availability_is_independent_of_the_writing_store_and_updates_after_profile_changes()
+    {
+        var vault = new Vault();
+        using var fixture = new DesktopFixture(directory => new AIWorkspaceService(directory, vault));
+        const string write = Tern.App.Commands.CommandIds.AskAI;
+        const string mcp = Tern.App.Commands.CommandIds.ConnectWithMcp;
+        Assert.False(fixture.Window.CanRunCommand(write));
+        Assert.False(fixture.Window.CanRunCommand(mcp));
+
+        var folder = fixture.Shell.Paths.SettingsDirectory;
+        File.WriteAllText(new AIProfileStore(folder).FilePath, "{ broken");
+        var store = new IntegrationProfileStore(folder, vault);
+        var server = new IntegrationProfile(Guid.NewGuid().ToString("N"), "mcp", "Reference server", "https://example.test/mcp");
+        store.Save(server, "");
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotNull(fixture.Window.AIWorkspace.LoadProblem);
+        Assert.False(fixture.Window.CanRunCommand(write));
+        Assert.True(fixture.Window.CanRunCommand(mcp));
+        store.Remove(server.Id);
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(fixture.Window.CanRunCommand(mcp));
+    }
+
+    [Fact]
+    public async Task Active_writer_tracks_authentication_failure_and_a_successful_recheck()
+    {
+        using var folder = new Folder();
+        var vault = new Vault();
+        var api = new AIConnectionProfile(Guid.NewGuid().ToString("N"), "Writer", "chat-completions",
+            "https://api.openai.com/v1/chat/completions", "model", "openai");
+        new AIProfileStore(folder.Path).Save([api]);
+        var failure = true;
+        var workspace = new AIWorkspaceService(folder.Path, vault, createClient: () =>
+            new AIConnectionClient(new WritingHandler(() => failure)));
+        workspace.Reload();
+        var token = TestContext.Current.CancellationToken;
+        await workspace.CheckWritingConfigurationAsync(api.Id, token);
+        Assert.NotNull(workspace.WritingUnavailableReason);
+        vault.Save(api.Id, "test-key");
+        workspace.Reload();
+        await workspace.CheckWritingConfigurationAsync(api.Id, token);
+        Assert.Null(workspace.WritingUnavailableReason);
+        var updates = 0;
+        workspace.WritingAvailabilityChanged += (_, _) => updates++;
+        await Assert.ThrowsAsync<AIServiceException>(() => workspace.CheckActiveWriterAsync(token));
+        Assert.NotNull(workspace.WritingUnavailableReason);
+        failure = false;
+        await workspace.CheckActiveWriterAsync(token);
+        Assert.Null(workspace.WritingUnavailableReason);
+        Assert.Equal(2, updates);
+    }
+
+    private sealed class WritingHandler(Func<bool> failure) : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken token) =>
+            Task.FromResult(new System.Net.Http.HttpResponseMessage(failure() ? System.Net.HttpStatusCode.Unauthorized : System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(failure() ? "{\"error\":{\"message\":\"Invalid API key\"}}"
+                    : "{\"choices\":[{\"message\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}")
+            });
+    }
+
     [AvaloniaTheory]
     [InlineData(null)]
     [InlineData("removed-connection")]
@@ -184,10 +247,9 @@ public sealed class UnifiedWorkspaceConnectionTests
         f.Shell.NewDocument("Text for writing");
         f.Window.ShowAIWritingPrompt();
         f.Window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
-        var writing = f.Window.WritingPanel!;
-        Assert.Contains(writing.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && Equals(b.Content, "Set up connection"));
-        Assert.DoesNotContain(f.Window.OwnedWindows, w => w is not WriteWithAIWindow);
-        ((Window)TopLevel.GetTopLevel(writing)!).Close();
+        Assert.Null(f.Window.WritingPanel);
+        Assert.True(f.Window.CanRunCommand(Tern.App.Commands.CommandIds.ConnectWithMcp));
+        Assert.Empty(f.Window.OwnedWindows.OfType<WriteWithAIWindow>());
         store.Remove(profile.Id); Dispatcher.UIThread.RunJobs(); Assert.Null(f.Window.AIWorkspace.SelectedConnection);
     }
 

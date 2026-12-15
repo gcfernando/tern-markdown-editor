@@ -19,7 +19,12 @@ public sealed class BrowserReadingView : NativeControlHost
         "frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-same-origin";
     private CoreWebView2Controller? _controller;
     private CoreWebView2Environment? _environment;
+    private CoreWebView2? _browser;
+    private int _hostGeneration;
     private nint _handle;
+    private readonly WindowSubclass _windowSubclass;
+    private bool _subclassed;
+    private bool _resizeQueued;
     private Page? _page;
     private bool _ready;
     private bool _initializing;
@@ -28,6 +33,19 @@ public sealed class BrowserReadingView : NativeControlHost
     private readonly DispatcherTimer _markerTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     public BrowserReadingView()
     {
+        _windowSubclass = NativeWindowChanged;
+        Focusable = true;
+        GotFocus += (_, e) =>
+        {
+            if (!_ready || _covered || _controller is not { } controller) return;
+            try
+            {
+                controller.MoveFocus(e.NavigationMethod == Avalonia.Input.NavigationMethod.Tab
+                    ? CoreWebView2MoveFocusReason.Next : CoreWebView2MoveFocusReason.Programmatic);
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException)
+            { Fail("The browser stopped responding to keyboard focus."); }
+        };
         _markerTimer.Tick += (_, _) => { _markerTimer.Stop(); Run("window.__ternClearMark?.()"); };
     }
 
@@ -57,53 +75,82 @@ public sealed class BrowserReadingView : NativeControlHost
 
     internal string? ProfileDirectory { get; set; }
     internal event Action<string>? Unavailable;
+    internal event Action? ReadinessChanged;
     internal event Action<ResourceDecision>? LinkRequested;
     internal event Action<int>? ReadingLineChanged;
+    internal event Action<bool>? FocusExitRequested;
     internal event Action<string, bool>? FragmentVisited;
     internal int ReadingLine { get; private set; } = 1;
     internal bool IsReady => _ready;
-    internal CoreWebView2? ReadyBrowser => _ready ? _controller?.CoreWebView2 : null;
+    internal CoreWebView2? ReadyBrowser => _ready ? _browser : null;
+    internal bool HasFailed { get; private set; }
 
-    internal void Present(string? markup, PreviewOptions options, Func<string, CancellationToken, Task<byte[]?>>? remote)
+    internal void Retry() => HasFailed = false;
+
+    internal bool Present(string? markup, PreviewOptions options, Func<string, CancellationToken, Task<byte[]?>>? remote)
     {
+        if (markup is not null && HasFailed) return false;
         _markerTimer.Stop();
         _page?.Dispose();
         _page = markup is null ? null : new Page(markup, options, remote);
-        _ready = false;
+        SetReady(false);
         _line = ReadingLine = 1;
         _anchor = null;
         if (_controller is { } controller)
         {
-            controller.IsVisible = false;
-            if (_page is { } page) controller.CoreWebView2.Navigate(page.Origin + "/");
+            try
+            {
+                controller.IsVisible = false;
+                if (_page is { } page) controller.CoreWebView2.Navigate(page.Origin + "/");
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException)
+            {
+                if (_page is not null) Fail("The browser session could not display the document.");
+                return false;
+            }
         }
         else if (_page is not null && _handle != 0 && !_initializing) InitializeAsync(_handle);
+        return true;
     }
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
     {
         var handle = base.CreateNativeControlCore(parent);
-        _handle = handle.Handle;
-        if (handle.HandleDescriptor == "HWND" && _page is not null) InitializeAsync(_handle);
+        if (handle.HandleDescriptor == "HWND")
+        {
+            _handle = handle.Handle;
+            _subclassed = SetWindowSubclass(_handle, _windowSubclass, 1, 0);
+            if (_page is not null && !HasFailed && !_initializing) InitializeAsync(_handle);
+        }
         return handle;
     }
 
     private async void InitializeAsync(nint handle)
     {
         _initializing = true;
+        var generation = _hostGeneration;
+        bool IsCurrent() => handle == _handle && generation == _hostGeneration;
         try
         {
             var environment = await CoreWebView2Environment.CreateAsync(null, ProfileDirectory);
-            if (handle != _handle) return;
+            if (!IsCurrent() || _page is null || HasFailed) return;
             var options = environment.CreateCoreWebView2ControllerOptions();
             options.IsInPrivateModeEnabled = true;
             var controller = await environment.CreateCoreWebView2ControllerAsync(handle, options);
-            if (handle != _handle) { controller.Close(); return; }
+            if (!IsCurrent() || _page is null || HasFailed) { CloseController(controller); return; }
             _environment = environment;
             _controller = controller;
             controller.IsVisible = false;
+            controller.BoundsMode = CoreWebView2BoundsMode.UseRawPixels;
             controller.AllowExternalDrop = false;
-            var web = controller.CoreWebView2;
+            controller.MoveFocusRequested += (_, e) =>
+            {
+                if (FocusExitRequested is not { } exit) return;
+                e.Handled = true;
+                var backward = e.Reason == CoreWebView2MoveFocusReason.Previous;
+                Dispatcher.UIThread.Post(() => exit(backward));
+            };
+            var web = _browser = controller.CoreWebView2;
             var settings = web.Settings;
             settings.IsScriptEnabled = false;
             settings.AreHostObjectsAllowed = false;
@@ -137,12 +184,21 @@ public sealed class BrowserReadingView : NativeControlHost
                 if (int.TryParse(e.WebMessageAsJson, out var line) && line > 0 && ReadingLine != line)
                 { ReadingLine = line; ReadingLineChanged?.Invoke(line); }
             };
-            web.ProcessFailed += (_, _) => Fail("The browser process stopped.");
+            web.ProcessFailed += (_, args) =>
+            {
+                var kind = args.ProcessFailedKind;
+                var reason = args.Reason;
+                // Close and recreate WebView2 outside its callback. Ignore notifications from a retired controller.
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_browser, web)) ReportProcessFailure(kind, reason);
+                });
+            };
             ResizeController();
             if (_page is { } current) web.Navigate(current.Origin + "/");
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { if (handle == _handle) Fail(ex.Message); }
-        finally { if (handle == _handle) _initializing = false; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { if (IsCurrent()) Fail(ex.Message); }
+        finally { if (IsCurrent()) _initializing = false; }
     }
 
     private void NavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
@@ -211,19 +267,21 @@ public sealed class BrowserReadingView : NativeControlHost
 
     private async void NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
-        if (sender is not CoreWebView2 web || _controller?.CoreWebView2 != web || _page is not { } page
-            || e.NavigationId != _navigation || web.Source != page.Origin + "/") return;
-        if (!e.IsSuccess) { Fail(e.WebErrorStatus.ToString()); return; }
+        if (sender is not CoreWebView2 web || !ReferenceEquals(_browser, web) || _page is not { } page
+            || e.NavigationId != _navigation) return;
         try
         {
+            if (web.Source != page.Origin + "/") return;
+            if (!e.IsSuccess) { Fail(e.WebErrorStatus.ToString()); return; }
             var response = await web.ExecuteScriptAsync(BrowserReadingPage.Prepare(page.Markup, page.ShowEmptyAnchorNames));
             if (_page != page || web.Source != page.Origin + "/") return;
             page.Sources = JsonSerializer.Deserialize<string[]>(response) ?? throw new InvalidOperationException("The browser could not prepare the document.");
             if (await web.ExecuteScriptAsync("window.__ternShow()") != "true")
                 throw new InvalidOperationException("The browser could not display the document.");
             if (_page != page || _controller is null) return;
-            _ready = true;
+            SetReady(true);
             if (_appearance is not null) Run(_appearance);
+            ResizeController();
             UpdateControllerVisibility();
             if (_anchor is { } anchor) GoToAnchor(anchor); else GoToLine(_line);
         }
@@ -268,22 +326,61 @@ public sealed class BrowserReadingView : NativeControlHost
 
     private async void Run(string script)
     {
-        if (!_ready || _controller is null) return;
-        try { await _controller.CoreWebView2.ExecuteScriptAsync(script); }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException) { }
+        if (!_ready || _browser is not { } browser || _page is not { } page) return;
+        try { await browser.ExecuteScriptAsync(script); }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        {
+            if (_ready && ReferenceEquals(_browser, browser) && ReferenceEquals(_page, page))
+                Fail("The browser stopped responding to Reading commands.");
+        }
+    }
+
+    internal void ReportProcessFailure(CoreWebView2ProcessFailedKind kind, CoreWebView2ProcessFailedReason reason)
+    {
+        if (kind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited
+            or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            Fail($"WebView2 reported {kind} ({reason}).");
+    }
+
+    private void SetReady(bool ready)
+    {
+        if (_ready == ready) return;
+        _ready = ready;
+        ReadinessChanged?.Invoke();
     }
 
     private void Fail(string reason)
     {
-        _ready = false;
-        if (_controller is not null) _controller.IsVisible = false;
+        if (HasFailed) return;
+        HasFailed = true;
+        SetReady(false);
+        _markerTimer.Stop();
+        _page?.Dispose();
+        _page = null;
+        ReleaseController();
         Unavailable?.Invoke(reason);
+    }
+
+    private void ReleaseController()
+    {
+        var controller = _controller;
+        _controller = null;
+        _browser = null;
+        _environment = null;
+        if (controller is not null) CloseController(controller);
+    }
+
+    private static void CloseController(CoreWebView2Controller controller)
+    {
+        try { controller.Close(); }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        { System.Diagnostics.Trace.TraceWarning("WebView2 controller was no longer available to close: {0}", ex.HResult); }
     }
 
     protected override Size ArrangeOverride(Size finalSize)
     {
         var result = base.ArrangeOverride(finalSize);
-        Dispatcher.UIThread.Post(ResizeController, DispatcherPriority.Render);
+        QueueResize();
         return result;
     }
 
@@ -296,14 +393,52 @@ public sealed class BrowserReadingView : NativeControlHost
 
     private void UpdateControllerVisibility()
     {
-        if (_controller is not null) _controller.IsVisible = _ready && !_covered;
+        if (_controller is not { } controller) return;
+        try { controller.IsVisible = _ready && !_covered; }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        { Fail("The browser viewport is no longer available."); }
+    }
+
+    private void QueueResize()
+    {
+        if (_resizeQueued) return;
+        _resizeQueued = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _resizeQueued = false;
+            ResizeController();
+        }, DispatcherPriority.Render);
+    }
+
+    private nint NativeWindowChanged(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+    {
+        const uint windowPositionChanged = 0x0047;
+        if (message == windowPositionChanged) QueueResize();
+        return DefSubclassProc(hwnd, message, wParam, lParam);
     }
 
     private void ResizeController()
     {
-        if (_controller is not null && _handle != 0 && GetClientRect(_handle, out var bounds))
-            _controller.Bounds = System.Drawing.Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        if (_controller is not { } controller || _handle == 0 || !GetClientRect(_handle, out var bounds)) return;
+        var viewport = System.Drawing.Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+        try
+        {
+            if (controller.Bounds != viewport) controller.Bounds = viewport;
+            controller.NotifyParentWindowPositionChanged();
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        { Fail("The browser viewport could not be resized."); }
     }
+
+    private delegate nint WindowSubclass(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data);
+    [DllImport("comctl32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowSubclass(nint hwnd, WindowSubclass callback, nuint id, nuint data);
+    [DllImport("comctl32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RemoveWindowSubclass(nint hwnd, WindowSubclass callback, nuint id);
+    [DllImport("comctl32.dll")]
+    private static extern nint DefSubclassProc(nint hwnd, uint message, nuint wParam, nint lParam);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }
@@ -313,12 +448,13 @@ public sealed class BrowserReadingView : NativeControlHost
     protected override void DestroyNativeControlCore(IPlatformHandle control)
     {
         _markerTimer.Stop();
+        if (_subclassed) RemoveWindowSubclass(_handle, _windowSubclass, 1);
+        _subclassed = false;
         _handle = 0;
+        _hostGeneration++;
         _initializing = false;
-        _ready = false;
-        _controller?.Close();
-        _controller = null;
-        _environment = null;
+        SetReady(false);
+        ReleaseController();
         base.DestroyNativeControlCore(control);
     }
 }

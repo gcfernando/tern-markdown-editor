@@ -69,12 +69,9 @@ public partial class MainWindow
     {
         RecentReferenceProbeResult? result = null;
         Exception? unexpected = null;
-        var entered = false;
         try
         {
-            await RecentProbeBudget.WaitAsync(cancellationToken).ConfigureAwait(false);
-            entered = true;
-            result = await Task.Run(() => probe(key.Path, key.Kind == RecentKind.Workspace, cancellationToken), cancellationToken).ConfigureAwait(false);
+            result = await ProbeRecentWithBudgetAsync(probe, key.Path, key.Kind == RecentKind.Workspace, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
@@ -86,7 +83,6 @@ public partial class MainWindow
         }
         finally
         {
-            if (entered) RecentProbeBudget.Release();
             Dispatcher.UIThread.Post(() =>
             {
                 _recentProbesRunning--;
@@ -102,6 +98,17 @@ public partial class MainWindow
                 StartRecentProbes();
             }, DispatcherPriority.Background);
         }
+    }
+
+    internal static async Task<RecentReferenceProbeResult> ProbeRecentWithBudgetAsync(
+        Func<string, bool, CancellationToken, RecentReferenceProbeResult> probe, string path, bool workspace, CancellationToken cancellationToken)
+    {
+        await RecentProbeBudget.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() => probe(path, workspace, cancellationToken), cancellationToken).ConfigureAwait(false);
+        }
+        finally { RecentProbeBudget.Release(); }
     }
 
     private void InvalidateRecentHints()

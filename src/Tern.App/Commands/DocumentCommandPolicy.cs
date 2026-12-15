@@ -5,7 +5,8 @@ namespace Tern.App.Commands;
 
 public sealed record DocumentCommandContext(DocumentSession? Document, bool HasWorkspace = false,
     int OpenDocumentCount = 0, bool CanUndo = false, bool CanRedo = false,
-    bool IsBusy = false, bool HasDirtyDocuments = false, bool HasFolder = false, bool HasBrowsedFolder = false);
+    bool IsBusy = false, bool HasDirtyDocuments = false, bool HasFolder = false, bool HasBrowsedFolder = false,
+    bool HasDiscardedDrafts = false);
 
 /// <summary>Shared eligibility rules. Hosts must check these again when executing a command.</summary>
 public static class DocumentCommandPolicy
@@ -46,6 +47,7 @@ public static class DocumentCommandPolicy
         if (id == CommandIds.PromoteFolder)
             return "Open a browsed folder first. Existing workspaces do not need to be made a workspace again.";
         if (id == CommandIds.SaveAll) return "There are no unsaved documents to save.";
+        if (id == CommandIds.RecentlyDiscarded) return "There are no recently discarded drafts.";
         if (id is CommandIds.NextTab or CommandIds.PreviousTab) return "Open at least two documents to switch tabs.";
         if (id == CommandIds.CloseDocuments) return "There are no open documents to close.";
         if (IsOutputCommand(id)) return "Open a file or write something first.";
@@ -94,7 +96,7 @@ public static class DocumentCommandPolicy
             CommandIds.FindInWorkspace or CommandIds.ReplaceInWorkspace => context.HasWorkspace && !context.IsBusy,
             CommandIds.WorkspacePrivacy or CommandIds.ClearWorkspaceHistory => context.HasWorkspace && !context.IsBusy,
             CommandIds.ClearFileHistory or CommandIds.GitDiff => document is { HasFile: true } && !context.IsBusy,
-            CommandIds.RecentlyDiscarded => !context.IsBusy,
+            CommandIds.RecentlyDiscarded => context.HasDiscardedDrafts && !context.IsBusy,
             CommandIds.CloseDocuments => context.OpenDocumentCount > 0 && !context.IsBusy,
             CommandIds.NextTab or CommandIds.PreviousTab => context.OpenDocumentCount > 1,
             CommandIds.ReopenWithEncoding => document is { HasFile: true, IsDirty: false } && !context.IsBusy,

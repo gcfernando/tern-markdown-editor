@@ -68,6 +68,11 @@ public static class GuideQuery
 
     public static bool Matches(string text, IReadOnlyList<string> words) => Matches(text, words, default);
 
+    public static bool IsRecentFilesRequest(IReadOnlyCollection<string> words) =>
+        words.Contains("recent", StringComparer.Ordinal)
+        && words.Any(word => word is "open" or "reopen" or "browse" or "more")
+        && !words.Any(word => word is "clear" or "remove" or "discarded" or "closed" or "tab" or "tabs");
+
     public static bool Matches(string text, IReadOnlyList<string> words, CancellationToken cancellationToken)
     {
         if (words.Count == 0) return true;

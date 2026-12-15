@@ -1,9 +1,7 @@
-using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Tern.App.Commands;
 using Tern.App.Settings;
-using Tern.Workspaces;
 
 namespace Tern.Desktop.Views;
 
@@ -43,9 +41,6 @@ public partial class MainWindow
         }
     }
 
-    private const string AIProviderNeededTip = "Set up an AI provider in Settings to use this";
-    private bool HasAIProvider => _aiWorkspace.Connections.Any(connection => connection.CanWrite);
-
     private static IEnumerable<MenuItem> MenuDescendants(MenuItem root)
     {
         yield return root;
@@ -67,50 +62,22 @@ public partial class MainWindow
         if (ReferenceEquals(e.Source, OpenRecentMenu)) RefreshRecentMenu();
     }
 
-    private async void OnRecentMoreClick(object? sender, RoutedEventArgs e)
+    private void OnRecentMoreClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        await RunCommandAsync(CommandIds.LibraryRecent);
+        if (OwnedWindows.OfType<RecentFilesWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var files = _shell.Recent.Files;
+        if (files.Count > 0) new RecentFilesWindow(files, RecentReferenceProbe, path => OpenDocumentPathAsync(path)).Show(this);
     }
 
-    internal void RefreshRecentMenu()
+    private void RefreshRecentMenu()
     {
-        OpenRecentMenu.Items.Clear();
-        foreach (var kind in new[] { RecentKind.File, RecentKind.Workspace, RecentKind.Url })
-        {
-            var entries = _shell.Recent.Get(kind).OrderByDescending(entry => entry.LastOpenedUtc)
-                .Take(kind == RecentKind.File ? 10 : 5).ToArray();
-            if (entries.Length == 0) continue;
-            if (OpenRecentMenu.Items.Count > 0) OpenRecentMenu.Items.Add(new Separator());
-            foreach (var entry in entries)
-            {
-                var name = kind == RecentKind.Url ? entry.Path : System.IO.Path.GetFileName(entry.Path);
-                // A text block keeps underscores in file names. Plain menu text would treat them as shortcut keys.
-                var item = new MenuItem { Header = new TextBlock { Text = string.IsNullOrEmpty(name) ? entry.Path : name }, Tag = entry };
-                AutomationProperties.SetName(item, entry.Path);
-                ToolTip.SetTip(item, entry.Path);
-                item.Click += async (_, e) =>
-                {
-                    e.Handled = true;
-                    if (kind == RecentKind.Workspace) await OpenRecentWorkspaceAsync(entry.Path);
-                    else if (kind == RecentKind.Url) await OpenStoredUrlAsync(entry.Path);
-                    else await OpenDocumentPathAsync(entry.Path);
-                };
-                OpenRecentMenu.Items.Add(item);
-            }
-        }
-        if (OpenRecentMenu.Items.Count > 0) OpenRecentMenu.Items.Add(new Separator());
-        var more = new MenuItem { Header = "More…" };
-        more.Click += OnRecentMoreClick;
-        OpenRecentMenu.Items.Add(more);
-        var discarded = new MenuItem { Tag = CommandIds.RecentlyDiscarded };
-        RefreshMenuCommand(discarded);
-        discarded.Click += OnMenuCommandClick;
-        OpenRecentMenu.Items.Add(discarded);
-        OpenRecentMenu.Items.Add(new Separator());
-        var clear = new MenuItem { Tag = CommandIds.ClearRecent };
-        RefreshMenuCommand(clear);
-        clear.Click += OnMenuCommandClick;
-        OpenRecentMenu.Items.Add(clear);
+        RecentMoreMenuItem.IsEnabled = _shell.Recent.HasFiles;
+        DiscardedDraftsMenuItem.IsEnabled = _shell.HasRecentlyDiscarded && !_shell.IsBusy;
     }
 }

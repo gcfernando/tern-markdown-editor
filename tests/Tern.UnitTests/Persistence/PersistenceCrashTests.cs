@@ -57,6 +57,34 @@ public sealed class PersistenceCrashTests
         Assert.True(File.Exists(Path.Combine(directory.Path, $"{id:N}.00000002.tern-recovery")));
     }
 
+    [Fact]
+    public async Task A_fixture_setup_failure_exits_with_diagnostics_instead_of_crashing()
+    {
+        using var directory = new TempDirectory();
+        var start = Tern.UnitTests.Recovery.CrashHostProcess.StartInfo(directory.Path, "save", "replaced-before-verify", Guid.NewGuid().ToString());
+        using var process = Process.Start(start);
+        Assert.NotNull(process);
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync();
+            var errors = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, process.ExitCode);
+            Assert.DoesNotContain("TERN-PERSISTENCE-PHASE:", await output, StringComparison.Ordinal);
+            var diagnosis = await errors;
+            Assert.Contains("source.md", diagnosis, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Unhandled exception", diagnosis, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill();
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
+    }
+
     private static async Task TerminateAtPhaseAsync(string mode, string phase, string root, Guid sessionId)
     {
         var start = Tern.UnitTests.Recovery.CrashHostProcess.StartInfo(root, mode, phase, sessionId.ToString());
@@ -82,7 +110,11 @@ public sealed class PersistenceCrashTests
                 reached = true;
                 break;
             }
-            Assert.True(reached, "The child did not acknowledge the actual persistence boundary. " + (process.HasExited ? await errors : string.Empty));
+            if (!reached)
+            {
+                await process.WaitForExitAsync(deadline.Token);
+                Assert.Fail("The child did not acknowledge the actual persistence boundary. " + await errors);
+            }
             // Terminate only the Process instance created above after its acknowledged boundary.
             process.Kill();
             await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));

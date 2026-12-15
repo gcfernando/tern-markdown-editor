@@ -10,6 +10,7 @@ namespace Tern.Desktop.Services;
 /// <summary>The saved connection details of one MCP server.</summary>
 public sealed record MCPTarget(string Name, Uri Endpoint, string Key, string Username, string Password)
 {
+    internal string? LocalConfiguration { get; init; }
     internal string? LimitsJson { get; init; }
     public override string ToString() => Name;
 }
@@ -577,7 +578,8 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
         client.NetworkAllowed = ai.NetworkAllowed;
         try
         {
-            await client.InitializeAsync(target.Endpoint, target.Key, target.Username, target.Password, token).ConfigureAwait(false);
+            if (target.LocalConfiguration is { } config) await client.InitializeAsync(MCPProcessSettings.FromSecret(config), token).ConfigureAwait(false);
+            else await client.InitializeAsync(target.Endpoint, target.Key, target.Username, target.Password, token).ConfigureAwait(false);
             var all = await client.ListToolsAsync(token).ConfigureAwait(false);
             var tools = MCPAnswerEngine.ReadOnlyTools(all);
             return new(id, target, client, tools, all, Environment.TickCount64 + 1000L * AIConfig.Limit("mcp.discoverySeconds"));
@@ -587,17 +589,17 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
 
     public async Task<(IReadOnlyList<MCPTool> ReadOnly, int Hidden)> ListToolsAsync(string mcpId, CancellationToken token, bool prepareForRun = false)
     {
-        var result = await LoadCatalogAsync(mcpId, token, prepareForRun).ConfigureAwait(false);
+        var result = await LoadCatalogAsync(mcpId, prepareForRun, token).ConfigureAwait(false);
         return (result.Tools, result.Advertised.Count - result.Tools.Count);
     }
 
     internal async Task<(IReadOnlyList<MCPTool> Tools, int Hidden)> ListWizardMethodsAsync(string mcpId, CancellationToken token)
     {
-        var result = await LoadCatalogAsync(mcpId, token, true).ConfigureAwait(false);
+        var result = await LoadCatalogAsync(mcpId, true, token).ConfigureAwait(false);
         return (result.Advertised, result.Advertised.Count(t => !t.ReadOnly && !t.RequiresManualReview));
     }
 
-    private async Task<Discovery> LoadCatalogAsync(string mcpId, CancellationToken token, bool prepareForRun)
+    private async Task<Discovery> LoadCatalogAsync(string mcpId, bool prepareForRun, CancellationToken token)
     {
         using var settings = ai.RequestSettings(mcpId);
         long generation;
@@ -627,17 +629,8 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
         return result;
     }
 
-    /// <summary>Reports stages 0 to 3 for understanding, planning, calling the server and writing. A named tool runs once.</summary>
-    public async Task<MCPAnswer> RunAsync(string mcpId, string aiId, string question, IProgress<int> stage, CancellationToken token, string? toolName = null, IProgress<string>? partial = null,
-        Func<Uri, MCPToolChoice, Task<bool>>? reviewCall = null)
+    private async Task<Discovery> StartRunSessionAsync(string mcpId, MCPTarget target, CancellationToken token)
     {
-        var target = ai.ReadMcp(mcpId) ?? throw new MCPAnswerException(AIConfig.Message("err.mcpRemoved"));
-        using var settings = ai.RequestSettings(aiId);
-        if (string.IsNullOrWhiteSpace(question) || question.Trim().Length > MCPAnswerEngine.MaxQuestion)
-            throw new MCPAnswerException(AIConfig.Message("err.mcpQuestionLength", ("max", AIConnectionRules.FormatSendCharacters(MCPAnswerEngine.MaxQuestion))));
-        var writer = ai.Connections.FirstOrDefault(connection => connection.Id == aiId && connection.CanWrite)
-            ?? throw new MCPAnswerException(AIConfig.Message("err.chooseAvailable"));
-        stage.Report(0);
         Discovery? session;
         lock (_discoveryLock)
         {
@@ -651,7 +644,49 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
             _ = ReleaseAsync(session.Client);
             session = null;
         }
-        session ??= await DiscoverAsync(mcpId, target, token).ConfigureAwait(false);
+        return session ?? await DiscoverAsync(mcpId, target, token).ConfigureAwait(false);
+    }
+
+    internal async Task<MCPAnswer> RunReviewedReadOnlyAsync(string mcpId, MCPTool reviewed, string arguments,
+        Func<Uri, Task<bool>> confirm, CancellationToken token)
+    {
+        if (ai.NetworkAllowed?.Invoke() == false)
+            throw new MCPAnswerException("Offline mode is on. Turn Offline off to connect to the MCP server.");
+        var target = ai.ReadMcp(mcpId) ?? throw new MCPAnswerException(AIConfig.Message("err.mcpRemoved"));
+        using var settings = ai.RequestSettings(mcpId);
+        var session = await StartRunSessionAsync(mcpId, target, token).ConfigureAwait(false);
+        try
+        {
+            var tool = session.Tools.FirstOrDefault(tool => tool.Name == reviewed.Name && tool.InputSchema == reviewed.InputSchema)
+                ?? throw new MCPAnswerException("The read-only method or its inputs changed. Go back and reload methods.");
+            if (!await confirm(target.Endpoint).ConfigureAwait(false))
+                throw new OperationCanceledException("Method call declined.");
+            token.ThrowIfCancellationRequested();
+            if (ai.ReadMcp(mcpId) != target)
+                throw new MCPAnswerException("The saved MCP destination changed. Reload methods before running this call.");
+            var raw = await session.Client.CallToolAsync(tool, arguments, token).ConfigureAwait(false);
+            var result = MCPAnswerEngine.ResultText(raw, out var failed);
+            if (failed || string.IsNullOrWhiteSpace(result))
+                throw new MCPAnswerException(failed ? "The MCP method returned an error." : "The MCP method returned no content.");
+            // An untrusted server reply is displayed and inserted as literal text.
+            var delimiter = new string('~', Math.Max(3, result.Split('\n').Max(line => line.TrimStart().TakeWhile(c => c == '~').Count()) + 1));
+            return new MCPAnswer(delimiter + "text\n" + result + "\n" + delimiter, target.Name, tool.Name, arguments);
+        }
+        finally { _ = ReleaseAsync(session.Client); }
+    }
+
+    /// <summary>Reports stages 0 to 3 for understanding, planning, calling the server and writing. A named tool runs once.</summary>
+    public async Task<MCPAnswer> RunAsync(string mcpId, string aiId, string question, IProgress<int> stage, CancellationToken token, string? toolName = null, IProgress<string>? partial = null,
+        Func<Uri, MCPToolChoice, Task<bool>>? reviewCall = null)
+    {
+        var target = ai.ReadMcp(mcpId) ?? throw new MCPAnswerException(AIConfig.Message("err.mcpRemoved"));
+        using var settings = ai.RequestSettings(aiId);
+        if (string.IsNullOrWhiteSpace(question) || question.Trim().Length > MCPAnswerEngine.MaxQuestion)
+            throw new MCPAnswerException(AIConfig.Message("err.mcpQuestionLength", ("max", AIConnectionRules.FormatSendCharacters(MCPAnswerEngine.MaxQuestion))));
+        var writer = ai.Connections.FirstOrDefault(connection => connection.Id == aiId && connection.CanWrite)
+            ?? throw new MCPAnswerException(AIConfig.Message("err.chooseAvailable"));
+        stage.Report(0);
+        var session = await StartRunSessionAsync(mcpId, target, token).ConfigureAwait(false);
         var client = session.Client;
         try
         {

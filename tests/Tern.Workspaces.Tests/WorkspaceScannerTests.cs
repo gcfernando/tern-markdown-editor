@@ -7,6 +7,49 @@ namespace Tern.Workspaces.Tests;
 public sealed class WorkspaceScannerTests(ITestOutputHelper output)
 {
     [Fact]
+    public async Task Regex_exclusions_apply_to_scans_and_watcher_admission_alongside_legacy_rules()
+    {
+        using var dir = new TempDirectory();
+        foreach (var path in new[] { "build-17/a.md", "notes/build-18/b.md", "notes/build-doc.md",
+            "notes/draft-20.md", "notes/draft-21.md", "archive/old.md", "legacy[1]/old.md", "main.md" })
+            dir.Write(path, "content");
+
+        var options = new WorkspaceScanOptions { ExcludePatterns =
+            [IgnoreRules.FolderPattern("regex:^build-[0-9]+$"), IgnoreRules.FolderPattern("legacy[1]"),
+             "regex:^notes/draft-[0-9]+[.]md$", "!regex:^notes/draft-21[.]md$", "archive/"] };
+        var snapshot = await new WorkspaceScanner(options).ScanAsync(dir.Path);
+
+        Assert.Equal(new[] { "main.md", "notes/build-doc.md", "notes/draft-21.md" },
+            snapshot.Files.Select(file => file.RelativePath).Order(StringComparer.Ordinal));
+        var filter = Assert.IsType<WorkspaceFilter>(snapshot.Policy);
+        Assert.False(filter.IsRelevantChange(dir.Combine("notes/build-18/another.md")));
+        Assert.False(filter.IsRelevantChange(dir.Combine("notes/draft-20.md")));
+        Assert.True(filter.IsRelevantChange(dir.Combine("notes/draft-21.md")));
+    }
+
+    [Theory]
+    [InlineData("regex:")]
+    [InlineData("regex:[")]
+    [InlineData("regex:(?<=a)b")]
+    [InlineData("regex:(a)\\1")]
+    public void Invalid_or_backtracking_only_expressions_are_rejected_without_breaking_other_patterns(string expression)
+    {
+        Assert.NotNull(IgnoreRules.ValidatePattern(expression, folders: true));
+        Assert.NotNull(IgnoreRules.ValidatePattern(expression, folders: false));
+        var rules = IgnoreRules.FromPatterns([expression, "legacy.md"], caseInsensitive: false);
+        Assert.True(rules.IsIgnored("notes/legacy.md", isDirectory: false));
+        Assert.False(rules.IsIgnored("keep.md", isDirectory: false));
+    }
+
+    [Fact]
+    public void Nested_quantifiers_do_not_backtrack_catastrophically()
+    {
+        var rules = IgnoreRules.FromPatterns(["regex:^(a+)+$"], caseInsensitive: false);
+        Assert.True(rules.IsIgnored("aaa", isDirectory: false));
+        Assert.False(rules.IsIgnored(new string('a', 100_000) + "b", isDirectory: false));
+    }
+
+    [Fact]
     public async Task Entry_limit_is_reported_as_incomplete_without_materializing_the_remaining_directory()
     {
         using var dir = new TempDirectory();

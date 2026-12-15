@@ -13,7 +13,52 @@ public sealed class IgnoreRules
 {
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
 
+    public const string RegexPrefix = "regex:";
+    private const string DirectoryRegexPrefix = "directory-regex:";
+    private const int MaxExpressionLength = 512;
+    private static readonly TimeSpan ExpressionTimeout = TimeSpan.FromMilliseconds(20);
+
     private readonly List<Rule> _rules = [];
+
+    public static bool IsExpression(string value) => value.StartsWith(RegexPrefix, StringComparison.Ordinal);
+
+    public static string FolderPattern(string name) => IsExpression(name)
+        ? DirectoryRegexPrefix + name[RegexPrefix.Length..]
+        : name.Replace("[", "\\[", StringComparison.Ordinal) + "/";
+
+    public static string? ValidatePattern(string line, bool folders)
+    {
+        if (string.IsNullOrEmpty(line)) return null;
+        try
+        {
+            if (folders)
+            {
+                if (IsExpression(line)) _ = CompileExpression(line[RegexPrefix.Length..], false);
+                else if (line.Trim('/', '\\').IndexOfAny(['/', '\\', '*', '?']) >= 0)
+                    return "Enter a folder name or start a regular expression with regex:.";
+            }
+            else
+            {
+                var candidate = line.StartsWith('!') ? line[1..] : line;
+                if (IsExpression(candidate)) _ = CompileExpression(candidate[RegexPrefix.Length..], false);
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            return ex.Message;
+        }
+    }
+
+    private static Regex CompileExpression(string expression, bool caseInsensitive)
+    {
+        if (expression.Length is 0 or > MaxExpressionLength)
+            throw new ArgumentException($"Enter a regular expression of 1–{MaxExpressionLength} characters.");
+        // The linear-time engine prevents catastrophic backtracking, even on long paths.
+        var options = RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+        if (caseInsensitive) options |= RegexOptions.IgnoreCase;
+        return new Regex(expression, options, ExpressionTimeout);
+    }
 
     public static IgnoreRules Empty { get; } = new();
 
@@ -35,7 +80,12 @@ public sealed class IgnoreRules
         var rules = new IgnoreRules();
         foreach (var pattern in patterns)
         {
-            rules.Add(pattern, caseInsensitive);
+            if (string.IsNullOrEmpty(pattern)) continue;
+            try { rules.Add(pattern, caseInsensitive, allowExpressions: true); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                // Older or manually edited settings may contain invalid patterns.
+            }
         }
 
         return rules;
@@ -64,8 +114,22 @@ public sealed class IgnoreRules
         return ignored;
     }
 
-    private void Add(string line, bool caseInsensitive)
+    private void Add(string line, bool caseInsensitive, bool allowExpressions = false)
     {
+        if (allowExpressions)
+        {
+            var negatedExpression = line.StartsWith('!');
+            var candidate = negatedExpression ? line[1..] : line;
+            var folderExpression = candidate.StartsWith(DirectoryRegexPrefix, StringComparison.Ordinal);
+            if (folderExpression || IsExpression(candidate))
+            {
+                var prefixLength = folderExpression ? DirectoryRegexPrefix.Length : RegexPrefix.Length;
+                _rules.Add(new Rule(CompileExpression(candidate[prefixLength..], caseInsensitive),
+                    negatedExpression, folderExpression, folderExpression, ExcludeOnTimeout: !negatedExpression));
+                return;
+            }
+        }
+
         // Trailing spaces are insignificant unless escaped.
         var text = line;
         while (text.EndsWith(' ') && !text.EndsWith("\\ ", StringComparison.Ordinal))
@@ -181,17 +245,17 @@ public sealed class IgnoreRules
         return builder.ToString();
     }
 
-    private sealed record Rule(Regex Pattern, bool Negated, bool DirectoryOnly)
+    private sealed record Rule(Regex Pattern, bool Negated, bool DirectoryOnly, bool MatchNameOnly = false, bool ExcludeOnTimeout = false)
     {
         public bool Matches(string relativePath)
         {
             try
             {
-                return Pattern.IsMatch(relativePath);
+                return Pattern.IsMatch(MatchNameOnly ? relativePath.AsSpan((relativePath.LastIndexOf('/') + 1)..) : relativePath.AsSpan());
             }
             catch (RegexMatchTimeoutException)
             {
-                return false;
+                return ExcludeOnTimeout;
             }
         }
     }

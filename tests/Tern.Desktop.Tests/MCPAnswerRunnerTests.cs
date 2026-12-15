@@ -36,7 +36,7 @@ public sealed class MCPAnswerRunnerTests
         public string McpId { get; } = Guid.NewGuid().ToString("N");
         public string AiId { get; } = Guid.NewGuid().ToString("N");
 
-        public Setup(bool? readOnly, Func<string, string> aiReply, string toolReply = "Order 4821 shipped on 3 Dec.", int? sendCharacters = null, string? serverLimits = null, string? writerLimits = null)
+        public Setup(bool? readOnly, Func<string, string> aiReply, string toolReply = "Order 4821 shipped on 3 Dec.", int? sendCharacters = null, string? serverLimits = null, string? writerLimits = null, bool includeWriter = true)
         {
             Directory.CreateDirectory(Folder);
             var vault = new Vault();
@@ -44,7 +44,7 @@ public sealed class MCPAnswerRunnerTests
             File.WriteAllText(copilot, "synthetic");
             var store = new IntegrationProfileStore(Folder, vault);
             store.Save(new IntegrationProfile(McpId, "mcp", "Orders", "https://tools.example/mcp") { LimitsJson = serverLimits }, "bearer-token");
-            store.Save(new IntegrationProfile(AiId, "copilot", "Writer", copilot, SendCharacters: sendCharacters) { LimitsJson = writerLimits }, "token");
+            if (includeWriter) store.Save(new IntegrationProfile(AiId, "copilot", "Writer", copilot, SendCharacters: sendCharacters) { LimitsJson = writerLimits }, "token");
             Service = new AIWorkspaceService(Folder, vault, createCopilotClient: () => new CopilotTextClient((_, input, _) =>
             {
                 AiPrompts.Add(input);
@@ -91,6 +91,38 @@ public sealed class MCPAnswerRunnerTests
 
         public Func<MCPConnectionClient> Client { get; }
         public void Dispose() => Directory.Delete(Folder, true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reviewed_MCP_call_works_with_no_writer_and_still_requires_consent(bool allow)
+    {
+        const string args = """{"id":4821}""";
+        using var setup = new Setup(true, _ => throw new InvalidOperationException("A manual call must not use AI."),
+            toolReply: "![](https://example.test/untrusted.png)\n~~~~", includeWriter: false);
+        using var runner = new MCPAnswerRunner(setup.Service, setup.Client);
+        var token = TestContext.Current.CancellationToken;
+        var tool = Assert.Single((await runner.ListToolsAsync(setup.McpId, token)).ReadOnly);
+        Assert.Null(setup.Service.ActiveWriter);
+        var run = runner.RunReviewedReadOnlyAsync(setup.McpId, tool, args, endpoint =>
+        {
+            Assert.Equal(new Uri("https://tools.example/mcp"), endpoint);
+            Assert.Null(setup.CalledArguments);
+            return Task.FromResult(allow);
+        }, token);
+        if (allow)
+        {
+            var answer = await run;
+            Assert.StartsWith("~~~~~text", answer.Markdown, StringComparison.Ordinal);
+            Assert.Equal(args, setup.CalledArguments);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<OperationCanceledException>(() => run);
+            Assert.Null(setup.CalledArguments);
+        }
+        Assert.Empty(setup.AiPrompts);
     }
 
     [Theory]

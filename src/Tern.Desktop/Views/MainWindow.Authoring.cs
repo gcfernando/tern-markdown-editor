@@ -52,14 +52,6 @@ public partial class MainWindow
         bool AllPrefix(LinePrefix kind) => lines.Count > 0 && lines.All(line => Formatting.HasLinePrefix(line, kind));
     }
 
-    private async void OnStyledSourceClick(object? sender, RoutedEventArgs e)
-    {
-        _shell.Settings.HybridSourceEnabled = StyledSource.IsChecked == true;
-        RefreshHybridSource(force: true);
-        Editor.Focus();
-        await _shell.SaveSettingsAsync();
-    }
-
     private void OnSourceWidthClick(object? sender, RoutedEventArgs e)
     {
         SetMode(_shell.ViewMode == Tern.App.Settings.ViewMode.Source ? Tern.App.Settings.ViewMode.Split : Tern.App.Settings.ViewMode.Source);
@@ -118,7 +110,7 @@ public partial class MainWindow
         {
             if (control.Tag is not string id) continue;
             control.IsEnabled = CanRunCommand(id, context);
-            ToolTip.SetTip(control, CommandHint(id));
+            ToolTip.SetTip(control, id == CommandIds.AskAI ? CommandDisabledReason(id) ?? CommandHint(id) : CommandHint(id));
             if (control is MenuItem item) item.InputGesture = DesktopGesture(_shell.Registry.GetGesture(id));
         }
         foreach (var item in _formatOverflow)
@@ -135,7 +127,6 @@ public partial class MainWindow
         AuthoringBold.IsChecked = MarkedSelection("**");
         AuthoringItalic.IsChecked = MarkedSelection("*");
         HeadingAction.Content = "Normal text";
-        StyledSource.IsChecked = _shell.Settings.HybridSourceEnabled;
         TableActions.IsVisible = CurrentTable() is not null;
         if (HasValidAuthoringSelection() && !Editor.SelectedText.Contains('\n'))
         {

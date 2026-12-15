@@ -182,7 +182,7 @@ public sealed class IntegrationProfileStore(string directory, IAICredentialStore
             || profile.Destination.Length > AIConfig.Limit("integration.destinationLength") || ConnectionKinds.IsCopilot(profile.Kind) && (profile.Model is null || profile.Model.Any(c => c < 33 || c > 126) || profile.Model.Length > AIConfig.Limit("copilot.modelLength"))
             || (profile.Kind == ConnectionKinds.Mcp ? profile.SendCharacters is not null : !AIConnectionRules.IsValidSendCharacters(profile.SendCharacters)))
             throw new InvalidOperationException(AIConfig.Message("err.integrationInvalid"));
-        if (profile.Kind == ConnectionKinds.Mcp && (!Uri.TryCreate(profile.Destination, UriKind.Absolute, out var uri) || !AIConnectionClient.IsAllowedEndpoint(uri)))
+        if (profile.Kind == ConnectionKinds.Mcp && profile.Destination != MCPProcessSettings.Destination && (!Uri.TryCreate(profile.Destination, UriKind.Absolute, out var uri) || !AIConnectionClient.IsAllowedEndpoint(uri)))
             throw new InvalidOperationException(AIConfig.Message("err.mcpEndpoint"));
         if (profile.Kind == ConnectionKinds.Copilot && (!Path.IsPathFullyQualified(profile.Destination) || !profile.Destination.EndsWith(AIConfig.Current.Copilot.ExecutableName, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException(AIConfig.Message("err.copilotPath", ("name", AIConfig.Current.Copilot.ExecutableName)));

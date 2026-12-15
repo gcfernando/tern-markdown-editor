@@ -37,7 +37,7 @@ internal static class DialogParts
 
     public static void Setup(Window window, string title, double width, double height, DialogGuidance guidanceKey,
         bool stableViewport = false, bool guidance = true, bool fitContentOnFirstOpen = false,
-        DialogSizeFamily? sizeFamily = null)
+        DialogSizeFamily? sizeFamily = null, NavigationMethod initialFocus = NavigationMethod.Tab)
     {
         window.Title = title;
         var textScale = Math.Max(1, GuideParts.Scaled(14) / 14);
@@ -98,7 +98,7 @@ internal static class DialogParts
                 }
                 if (!closed && (window.FocusManager?.GetFocusedElement() is not Control focused || ReferenceEquals(focused, window))
                     && window.Content is Control content)
-                    FocusFirst(content);
+                    FocusFirst(content, initialFocus);
             }, DispatcherPriority.Loaded);
         };
         window.SizeChanged += (_, _) =>
@@ -117,12 +117,12 @@ internal static class DialogParts
             fallback?.Focus(NavigationMethod.Tab);
     }, DispatcherPriority.Loaded);
 
-    private static bool FocusFirst(Control content)
+    private static bool FocusFirst(Control content, NavigationMethod navigation = NavigationMethod.Tab)
     {
         var first = content.GetVisualDescendants().OfType<Control>().Prepend(content)
             .Where(control => control is { Focusable: true, IsTabStop: true, IsEffectivelyVisible: true, IsEffectivelyEnabled: true })
             .OrderBy(control => control.TabIndex).FirstOrDefault();
-        return first?.Focus(NavigationMethod.Tab) == true;
+        return first?.Focus(navigation) == true;
     }
 
     /// <summary>Fit short forms to their content while keeping long views in a bounded scrollable viewport.</summary>

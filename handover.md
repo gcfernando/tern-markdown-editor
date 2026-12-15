@@ -1,5 +1,15 @@
 # Tern v1.0.7 handover
 
+## Acceptance status on 2026-12-14
+
+Tern 1.0.7 remains an unsigned development candidate with open acceptance gates. The December screenshot changes and the follow-up WebView2 recovery work are in the current source. Use `docs/BEGINNER_REVIEW_VALIDATION.md` for current results, evidence, and the interactive Windows rerun instructions. The December 6 handover below is retained as historical requirements context.
+
+- The failure in `Screenshot 2026-12-14 173300.png` is a Windows breakpoint from `msedgewebview2.exe`. Both isolated runs produced the same breakpoint and the second dump identifies `CreateNamedPipe: Access is denied (0x5)` in Edge Crashpad. Tern now uses native Reading at startup, with WebView2 available through a session-level option in Reading Options. If the browser or main renderer fails, Tern falls back to native Reading and waits for an explicit retry. Native browser opt-in and resizing remain pending on a desktop with working pipe permissions.
+- Independent Windows API probes reproduced access denied for existing-file replacement and same-user named-pipe connections. Symbolic-link creation requires a privilege unavailable in this session. The failing persistence checkpoint depends on replacement completing. Retain the atomic save and same-user protections while rerunning on a suitable Windows desktop.
+- The app opened an isolated synthetic note. Selecting the owned Tern main window exposed the Markdown editor through UI Automation. Native Reading and Focus remained visible across three displays at 120 and 144 DPI. Windows provided no foreground window for sending keys. The Windows Sandbox guest did not start far enough to write evidence. Physical keyboard focus, screen-reader testing, WebView2 geometry across DPI changes, live URL loading and the disposable installation lifecycle remain open.
+- There is no dedicated test Azure DevOps organization. Live authentication stays pending. Use `pwsh -File .\tools\TestFullAcceptance.ps1` on the interactive test desktop and collect the generated evidence. The script runs an unfiltered solution test stage and uses a separate synthetic profile for each native probe.
+- The local 1.0.7 executable is in `artifacts/full-acceptance/snapshot-candidate/Tern.Desktop/bin/Release/net10.0-windows10.0.19041.0`. Start it with `artifacts/full-acceptance/Start Tern 1.0.7 Test.cmd` to use a separate test profile. The clean build succeeded with 33 analyzer warnings and zero errors. All 45 focused tests passed. The follow-up corrected two shortcut tests to match the current menu and tab controls. All 10 shortcut tests passed on rerun. Native UI Automation edited a synthetic note with Offline Mode active. A separate Save could not replace the file in this session. Restart recovered the exact unsaved text as a copy and preserved the original SHA-256. No release packages have been generated for this snapshot.
+
 ## Status at handover
 
 **The implementation is incomplete and is not release-ready.** Updated
@@ -199,8 +209,10 @@ decision if both requirements cannot be met.
 Other important clarifications:
 
 - The original Question 35 material and original rendering corpus are
-  unavailable; the user said **“We do not have that, skip it.”** The affected
-  fixture-dependent tests may be excluded, but exclusions are not passes and
+  unavailable; the user said **“We do not have that, skip it.”** The affectedWWEQWQQEQWEWQEQWEQWEQWEQWEQWEQWE
+  EWE
+  WQE
+  QEW
   do not prove their acceptance criteria.
 - Do not publish or distribute a release without separate authorization. A
   requested local test build is different from an external release.

@@ -11,7 +11,8 @@ public static partial class FeatureCatalog
     {
         var shortcut = Gesture.Describe(registry.GetGesture(command.Id));
         var paletteShortcut = Gesture.Describe(registry.GetGesture(CommandIds.CommandPalette));
-        var menuPath = command.Id is CommandIds.AIConnections or CommandIds.Welcome or CommandIds.AskKnowledge ? null : MenuLocation(command);
+        var menuPath = command.Id is CommandIds.AIConnections or CommandIds.Welcome or CommandIds.AskKnowledge
+            or CommandIds.HeadingUp or CommandIds.HeadingDown or CommandIds.ToggleReference ? null : MenuLocation(command);
         var guide = CommandGuideFor(command.Id, FeatureHelp.AccessStep(menuPath, shortcut, paletteShortcut, command.Title));
         return new FeatureHelp(command.Id, command.Title, command.Category, Explain(command), Prerequisite(command),
             shortcut, command.Id, guide?.Steps, MenuPath: menuPath)
@@ -52,9 +53,10 @@ public static partial class FeatureCatalog
             ["Find the name of a draft you previously closed with Don't save.",
              open,
              "Search for the name and select an available draft.",
-             "Review the opened copy, then choose File → Save As… if you want to keep it separately."],
+             "Review the opened copy, then choose File → Save As… if you want to keep it separately.",
+             "To remove the retained copies, choose Clear discarded drafts… and confirm. Clearing includes entries hidden by the filter."],
             "The safety copy opens as an unsaved draft. The original file is not changed.",
-            "Copies are kept for seven days when available. Private workspace drafts are not retained; unreadable copies are reported."),
+            "Draft copies are kept for seven days. The menu is disabled when there are no copies. Private workspace drafts are excluded, and unreadable copies are reported and kept."),
         CommandIds.GitDiff => new(
             ["Open a saved local note in a Git repository with an existing commit.",
              open,
@@ -124,7 +126,7 @@ public static partial class FeatureCatalog
             id == CommandIds.Indent ? "One configured indentation level is added to the chosen lines." : "Up to one configured indentation level is removed from the chosen lines.",
             "Check the tab size and spaces settings if the result is not what you expected. List markers are kept."),
         CommandIds.FormatCodeBlock => new(
-            ["Place the cursor inside a complete labelled code fence at the left margin.", open,
+            ["Place the cursor inside a complete language-labelled code fence.", open,
              "JSON, simple HTML/PHP pages and complete multiline brace blocks in languages such as JavaScript and C# format in place. Other examples open Write with AI. Review the selected block and connection, then choose Generate.",
              "Compare the proposed layout, especially whitespace in strings and indentation-sensitive code. Choose Apply changes to accept. Undo reverses the edit."],
             "The active code block gets a new layout. Its language label and the surrounding note are preserved.",
@@ -133,7 +135,8 @@ public static partial class FeatureCatalog
             ["Open a writable note in Source or Split.",
              "Select text to include, or place the cursor where the block should begin.",
              open,
-             "Replace the selected text label with a language such as PHP, Visual Basic .NET or JSON Schema. Move down into the block to type or paste code.",
+             "The picker starts at Plain text. Type a language such as PHP or JSON, or choose Browse. Choose Insert code block to put the cursor inside the fence.",
+             "To open the picker by typing three backticks on a new line, enable Ask for a language when typing a code fence under Writing and editing in Settings.",
              "Use Edit → Undo if needed, then save."],
             "Source and Reading apply syntax colours to the fenced code block while preserving indentation and line breaks. A php fence also colours surrounding HTML tags. For a short identifier in a sentence use Inline code.",
             "Use mdx for Markdown JSX and mdx-query for Multidimensional Expressions. For binary formats enter their textual representation, and for visual languages enter a textual example. Accepted language labels include " + string.Join(", ", Tern.Markdown.FenceLanguages.Labels) + "."),
@@ -158,7 +161,7 @@ public static partial class FeatureCatalog
              "Select a result and use Back and Next to read its steps.",
              "Choose Ask & learn for a question, or Exit guide when finished."],
             "The guide explains the task without changing your notes.",
-            "If search has no results, try fewer words or choose Start here. An online question requires the displayed connection and permission."),
+            "If search has no results, try fewer words or choose Tern University in Guides · offline. An online question requires the displayed connection and permission."),
         CommandIds.OpenUrl => new(
             ["Use a public HTTP or HTTPS Markdown link, or an explicit address from a server running on this computer.",
              open,
@@ -183,7 +186,7 @@ public static partial class FeatureCatalog
              "If link updates are offered after the move, review them before choosing Apply reviewed link updates or Keep links unchanged.",
              "Keeping links unchanged does not undo the completed move."],
             "The file moves without overwriting an existing destination. Open references follow the moved file where possible.",
-            "If the move is refused, check the destination, permissions and status message. Save any edits you want to keep."),
+            "If the move is refused, check the destination and permissions, then open Activity for the reason. Save any edits you want to keep."),
         CommandIds.DuplicateDocument => new(
             ["Open a saved note inside an open workspace.",
              "Save any edits you want included; the copy uses the file on disk.",
@@ -339,12 +342,11 @@ public static partial class FeatureCatalog
             "The Library shows the supported files in each open folder or workspace.",
             "If the Library is empty, choose File → Folders and workspaces → Open Folder… and select a folder."),
         CommandIds.LibraryRecent => new(
-            ["Open files, folders or workspaces you want to revisit.",
-             open,
-             "Select a Recent item to open it.",
-             "Opening an online item may contact its host."],
-            "The selected file or workspace opens. Recent keeps references, not copies of your documents.",
-            "If an item is unavailable, check its location. Removing a reference does not delete the file."),
+            ["Choose File → Open Recent → More… to browse every retained local file reference.",
+             "Filter by file name or path, then click an available file or select it and press Enter.",
+             open + " Recent workspaces and online links are also available there."],
+            "Your selected file opens in a document tab.",
+            "More… is disabled when file history is empty. An error marks a missing file. Warnings cover unavailable locations and online-only files. Restore access and reopen the list to check again."),
         CommandIds.LibrarySearch => new(
             ["Open a named workspace.",
              "Choose Edit → Find in Workspace… and search for a word or phrase.",
@@ -667,7 +669,7 @@ public static partial class FeatureCatalog
              "Step 4: wait for the answer, read it and its source, then choose Close to add it to the note.",
              "Choose Back to change a step, Start over to begin again, or Cancel to leave the note unchanged."],
             "The Answer step shows the server, methods and inputs used. Close adds the answer to the note as one change. Undo removes it. The note is unsaved until you save.",
-            "If Connect with MCP is unavailable, open a writable note and save an MCP server and an AI connection. Only tools the server marks read-only can run; if none are, the wizard says so."),
+            "If Connect with MCP is unavailable, save an MCP server. To use it without AI, choose Run a read-only method without AI, enter the JSON arguments, and review the endpoint, method and values before running it."),
         CommandIds.AskAI => new(
             ["Open a writable note and select an AI connection. Select text first if you want to work on that selection.",
              open,
@@ -684,7 +686,7 @@ public static partial class FeatureCatalog
              "Choose a service from the alphabetical list. Type part of its name to filter the list.",
              "Choose Next. Tern suggests an available connection name and fills the selected service’s configured settings. Enter the credential if required. For MCP, enter your server address. Validation can fill the name from the server if you keep the suggested name.",
              "Advanced shows the service’s configured model discovery URL and request timeout. The standard timeout is 300 seconds (five minutes). For a custom endpoint, enter its documented same-origin model-list URL if available.",
-             "Expand How Tern asks for each feature to see which role each feature uses. Choose Validate key or Check connection, then Next. Review the Fast and Smart models. Tern can reuse a previously verified role for the same destination when the current account lists that model. Otherwise the proposal uses reported text support and input limits, or catalog order. Reasoning starts at Provider default. The single dropdown uses the shared choices and labels reported by the selected models. With standard OpenAI endpoints, discovery also checks the public model guide for recommendations and reasoning levels that match your account models. For Grok, the options come from the model capabilities returned by xAI. Search either model field by name or enter its exact ID. Use recommended pair restores the proposed models. When the service omits reasoning choices, choose Custom, enter the exact value and choose Validate reasoning on Choose models. Validate reasoning stays available while Custom is selected. If Tern suggests a spelling, enter it exactly and validate again. On Choose models, select Help with this error directly below the validation message on the left to open a troubleshooting question in Ask & learn. Next becomes available after the check passes. Provider default and listed levels can continue immediately. For native Ollama, Check connection reads details for the selected or proposed pair. Read selected model details refreshes the current selections.",
+             "Expand How Tern asks for each feature to see which role each feature uses. Choose Validate key or Check connection, then Next. Review the Fast and Smart models. Tern can reuse a previously verified role for the same destination when the current account lists that model. Otherwise the proposal uses reported text support and input limits, or catalog order. Reasoning starts at Provider default. The single dropdown uses the shared choices and labels reported by the selected models. With standard OpenAI endpoints, discovery also checks the public model guide for recommendations and reasoning levels that match your account models. For Grok, the options come from the model capabilities returned by xAI. Search either model field by name or enter its exact ID. Use recommended pair restores the proposed models. When the service omits reasoning choices, choose Custom, enter the exact value and choose Validate reasoning on Choose models. Validate reasoning stays available while Custom is selected. If Tern suggests a spelling, enter it exactly and validate again. On Choose models, select Help with this error above the validation message in the wizard footer to open a troubleshooting question in Ask & learn. Next becomes available after the check passes. Provider default and listed levels can continue immediately. For native Ollama, Check connection reads details for the selected or proposed pair. Read selected model details refreshes the current selections.",
              "Review the destination and choose Validate connection to send the fixed test message.",
              "Choose Save connection, or Save changes for an existing connection. In Settings, double-click a connection name or press F2 to rename it. Use Delete at the right of its card, check the name and choose Yes, delete to remove it and its stored credential. Cancel keeps the connection. Connection pickers throughout Tern update after renaming or deletion."],
             "The saved connection appears in Tern's AI menu. Saving alone does not prove that the service works.",
@@ -695,8 +697,8 @@ public static partial class FeatureCatalog
              "Choose a category or search Find a setting.",
              "AI connections save immediately, even if you cancel Settings.",
              "Change the preference you want to adjust.",
-             "Choose Apply to save and keep Settings open, or Done to save and close it.",
-             "Choose Cancel to leave without applying more changes.",
+             "Choose Apply to save and close Settings.",
+             "Choose Cancel to close without applying pending preferences.",
              "If asked, choose Discard changes or Keep editing."],
             "Applied preferences are saved. They do not rewrite your documents.",
             "If a setting is unavailable, check its explanation and any related preference. Previously applied changes are not undone by Cancel."),
@@ -732,7 +734,7 @@ public static partial class FeatureCatalog
              open,
              "Check the changed section. Use Edit → Undo if needed, then save."],
             result + " The edit is not saved until you save the note.",
-            limit + " Check the status message; the Outline context menu also offers this action.");
+            limit + " Open Activity to read the outcome. The Outline context menu also offers this action.");
     }
 
     private static CommandGuide InlineCommandGuide(string id, string open)

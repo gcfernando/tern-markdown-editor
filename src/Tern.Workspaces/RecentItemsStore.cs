@@ -67,6 +67,11 @@ public sealed class RecentItemsStore
 
     public IReadOnlyList<RecentEntry> Files => Get(RecentKind.File);
 
+    public bool HasFiles
+    {
+        get { lock (_gate) return _items[RecentKind.File].Count > 0; }
+    }
+
     public IReadOnlyList<RecentEntry> Workspaces => Get(RecentKind.Workspace);
 
     public IReadOnlyList<RecentEntry> Urls => Get(RecentKind.Url);

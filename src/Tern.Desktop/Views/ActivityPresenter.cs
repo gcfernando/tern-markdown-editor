@@ -18,7 +18,7 @@ internal sealed class ActivityPresenter : UserControl
     private int _page;
     private int _refreshQueued;
     private bool _attached;
-    private readonly Dictionary<Guid, (ActivityItem Item, StackPanel Row, LoadingState Loading)> _cache = [];
+    private readonly Dictionary<Guid, (ActivityItem Item, Control Row, LoadingState Loading)> _cache = [];
     private readonly HashSet<Guid> _cancelRequested = [];
     private readonly Control _navigation;
     private readonly StackPanel _empty;
@@ -97,53 +97,69 @@ internal sealed class ActivityPresenter : UserControl
         while (_rows.Children.Count > desired.Length) _rows.Children.RemoveAt(_rows.Children.Count - 1);
     }
 
-    private StackPanel RowFor(ActivityItem item)
+    private Control RowFor(ActivityItem item)
     {
-            if (_cache.TryGetValue(item.Id, out var cached) &&
-                cached.Item with { Phase = item.Phase, Completed = item.Completed, Total = item.Total, UnitLabel = item.UnitLabel } == item)
+        if (_cache.TryGetValue(item.Id, out var cached) &&
+            cached.Item with { Phase = item.Phase, Completed = item.Completed, Total = item.Total, UnitLabel = item.UnitLabel } == item)
+        {
+            if (cached.Item != item) cached.Loading.Update(item);
+            _cache[item.Id] = (item, cached.Row, cached.Loading);
+            return cached.Row;
+        }
+
+        var row = new StackPanel { [!StackPanel.SpacingProperty] = GuideParts.Space(4).ToBinding() };
+        var label = new LoadingState(item);
+        label[!UserControl.ForegroundProperty] = this.GetResourceObservable(item.Severity switch
+        { ActivitySeverity.Error => "Tern.Danger", ActivitySeverity.Warning => "Tern.Warning", ActivitySeverity.Success => "Tern.Success", _ => "Tern.Info" }).ToBinding();
+        row.Children.Add(new TextBlock { Text = item.Kind, FontWeight = Avalonia.Media.FontWeight.SemiBold });
+        row.Children.Add(label);
+        if (item.Identity is { } identity)
+            row.Children.Add(new TextBlock { Text = identity, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+        if (item.Details is { Length: > 0 } details && item.ShowDetailsInline)
+        {
+            var explanation = new SelectableTextBlock { Text = details, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+            AutomationProperties.SetName(explanation, "Failure explanation");
+            row.Children.Add(explanation);
+        }
+        else if (item.Details is { Length: > 0 } detailsForDisclosure)
+            row.Children.Add(GuideParts.Details("Details", new TextBox
             {
-                if (cached.Item != item) cached.Loading.Update(item);
-                _cache[item.Id] = (item, cached.Row, cached.Loading);
-                return cached.Row;
-            }
-            var row = new StackPanel { [!StackPanel.SpacingProperty] = GuideParts.Space(4).ToBinding() };
-            var label = new LoadingState(item);
-            label[!UserControl.ForegroundProperty] = this.GetResourceObservable(item.Severity switch
-            { ActivitySeverity.Error => "Tern.Danger", ActivitySeverity.Warning => "Tern.Warning", ActivitySeverity.Success => "Tern.Success", _ => "Tern.Info" }).ToBinding();
-            row.Children.Add(label);
-            if (item.Identity is { } identity) row.Children.Add(new TextBlock { Text = identity, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
-            if (item.Details is { Length: > 0 } details)
-                row.Children.Add(new TextBox { Text = details, IsReadOnly = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap, MaxHeight = 180, AcceptsReturn = true });
-            foreach (var action in item.Actions)
+                Text = detailsForDisclosure, IsReadOnly = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap, MaxHeight = 180, AcceptsReturn = true
+            }));
+
+        var actions = GuideParts.ButtonRow();
+        foreach (var action in item.Actions)
+        {
+            var button = new Button { Content = action.Label };
+            button.Click += (_, _) =>
             {
-                var button = new Button { Content = action.Label, HorizontalAlignment = HorizontalAlignment.Left };
-                button.Click += (_, _) =>
-                {
-                    if (_feed.Items.Any(current => current.Id == item.Id)) action.Invoke();
-                };
-                row.Children.Add(button);
-            }
-            if (item.CanCancel && item.Cancel is { } cancel)
+                if (_feed.Items.Any(current => current.Id == item.Id)) action.Invoke();
+            };
+            actions.Children.Add(button);
+        }
+        if (item.CanCancel && item.Cancel is { } cancel)
+        {
+            var button = new Button { Content = "Cancel", IsEnabled = !_cancelRequested.Contains(item.Id) };
+            button.Click += (_, _) =>
             {
-                var button = new Button { Content = "Cancel", HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = !_cancelRequested.Contains(item.Id) };
-                button.Click += (_, _) =>
-                {
-                    if (!_cancelRequested.Add(item.Id)) return;
-                    button.IsEnabled = false;
-                    if (!_feed.Items.Any(current => current.Id == item.Id && current.CanCancel)) return;
-                    try { cancel(); }
-                    catch (ObjectDisposedException) { label.Update(item with { State = ActivityState.Completed, Phase = "This operation has already ended." }); }
-                };
-                row.Children.Add(button);
-            }
-            if (!item.IsActive)
-            {
-                var dismiss = new Button { Content = "Dismiss", HorizontalAlignment = HorizontalAlignment.Left };
-                AutomationProperties.SetName(dismiss, "Dismiss " + item.Kind);
-                dismiss.Click += (_, _) => _feed.Dismiss(item.Id);
-                row.Children.Add(dismiss);
-            }
-            _cache[item.Id] = (item, row, label);
-            return row;
+                if (!_cancelRequested.Add(item.Id)) return;
+                button.IsEnabled = false;
+                if (!_feed.Items.Any(current => current.Id == item.Id && current.CanCancel)) return;
+                try { cancel(); }
+                catch (ObjectDisposedException) { label.Update(item with { State = ActivityState.Completed, Phase = "This operation has already ended." }); }
+            };
+            actions.Children.Add(button);
+        }
+        if (!item.IsActive)
+        {
+            var dismiss = new Button { Content = "Dismiss" };
+            AutomationProperties.SetName(dismiss, "Dismiss " + item.Kind);
+            dismiss.Click += (_, _) => _feed.Dismiss(item.Id);
+            actions.Children.Add(dismiss);
+        }
+        if (actions.Children.Count > 0) row.Children.Add(actions);
+        var card = GuideParts.Card(row);
+        _cache[item.Id] = (item, card, label);
+        return card;
     }
 }

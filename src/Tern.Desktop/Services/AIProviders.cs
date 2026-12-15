@@ -153,12 +153,12 @@ public static class AIProviders
             var choices = ReadEnum(parameter.Schema, true);
             if (parameter.Boolean)
             {
-                if (choices.Count == 0 && parameter.Schema.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("boolean")
+                if (choices.Length == 0 && parameter.Schema.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("boolean")
                     && !parameter.Schema.TryGetProperty("enum", out _) && !parameter.Schema.TryGetProperty("const", out _)
                     && !parameter.Schema.TryGetProperty("oneOf", out _)) choices = [bool.TrueString.ToLowerInvariant(), bool.FalseString.ToLowerInvariant()];
-                return choices.Count == 0 ? null : new(choices.FirstOrDefault(value => value == "true"), choices.FirstOrDefault(value => value == "false")) { RequestPath = parameter.Path };
+                return choices.Length == 0 ? null : new(choices.FirstOrDefault(value => value == "true"), choices.FirstOrDefault(value => value == "false")) { RequestPath = parameter.Path };
             }
-            return choices.Count == 0 ? null : new(null, null) { RequestPath = parameter.Path, StringValues = choices.ToArray() };
+            return choices.Length == 0 ? null : new(null, null) { RequestPath = parameter.Path, StringValues = choices };
         }
 
         private JsonElement? ReasoningParameter(JsonElement entry) => PropertySchema(entry, [preset.W("reasoningEffortSetting")]);
@@ -179,7 +179,7 @@ public static class AIProviders
             return schema;
         }
 
-        private static IReadOnlyList<string> ReadEnum(JsonElement schema, bool allowBoolean)
+        private static string[] ReadEnum(JsonElement schema, bool allowBoolean)
         {
             static string? Value(JsonElement value, bool boolean) => value.ValueKind == JsonValueKind.String ? value.GetString()
                 : boolean && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetRawText() : null;

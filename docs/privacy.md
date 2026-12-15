@@ -83,7 +83,7 @@ The adapters use bounded, non-streaming requests and response limits. Local prot
 
 ## Manual MCP tools
 
-The implementation targets MCP **2025-11-25 Streamable HTTP**, with initialization, tool listing and manually requested tool calls. It does not claim newer-protocol compatibility, stdio support, OAuth or autonomous tool execution.
+Tern targets MCP **2025-11-25** over Streamable HTTP or a configured local stdio process. A local configuration can include command arguments and environment values. Tern stores them in Windows Credential Manager and passes them to that process. The process runs with the current user’s operating-system permissions. Hosted OAuth sign-in and legacy standalone SSE are unavailable.
 
 Named MCP settings can be saved in `integration-connections.json`; optional saved bearer tokens or username/password pairs use Windows Credential Manager and are not included in metadata JSON. Loading or saving makes no request. Choosing **Edit → Connect with MCP** and a saved server loads it without sending the note or automatically connecting. MCP selection disables note-generation controls. **Validate** initializes the server and lists its tools without running one; Tern does not call tools. Optional credentials, bounded responses and local request validation do not neutralize a server's authority. HTTPS is required except explicit loopback HTTP development endpoints.
 

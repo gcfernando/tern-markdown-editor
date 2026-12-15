@@ -49,12 +49,16 @@ A dash indicates that the command has no default shortcut or menu access key.
 | `format.bold` | Format > Bold | Bold | - | Ctrl+B |
 | `format.bullet` | Format > Bullet List | Bullet List | - | Ctrl+Shift+8 |
 | `format.code` | Format > Inline Code | Inline Code | - | Ctrl+E |
+| `format.codeBlock` | Format > Format Code Block | Format Code Block | - | - |
 | `format.demoteSection` | Format > Section > Demote Section | Demote Section | - | Alt+Shift+Right |
-| `format.heading1` | Format > Heading > Heading 1 (Title) | Heading 1 (Title) | - | Ctrl+Shift+1 |
-| `format.heading2` | Format > Heading > Heading 2 (Section) | Heading 2 (Section) | - | Ctrl+Shift+2 |
-| `format.heading3` | Format > Heading > Heading 3 (Subsection) | Heading 3 (Subsection) | - | Ctrl+Shift+3 |
-| `format.headingDown` | Format > Heading > Smaller Heading | Smaller Heading | - | - |
-| `format.headingUp` | Format > Heading > Larger Heading | Larger Heading | - | - |
+| `format.heading1` | Format > Paragraph style > Heading 1 (Title) | Heading 1 (Title) | - | Ctrl+Shift+1 |
+| `format.heading2` | Format > Paragraph style > Heading 2 (Section) | Heading 2 (Section) | - | Ctrl+Shift+2 |
+| `format.heading3` | Format > Paragraph style > Heading 3 (Subsection) | Heading 3 (Subsection) | - | Ctrl+Shift+3 |
+| `format.heading4` | Format > Paragraph style > Heading 4 | Heading 4 | - | - |
+| `format.heading5` | Format > Paragraph style > Heading 5 | Heading 5 | - | - |
+| `format.heading6` | Format > Paragraph style > Heading 6 | Heading 6 | - | - |
+| `format.headingDown` | Command Palette | Smaller Heading | - | - |
+| `format.headingUp` | Command Palette | Larger Heading | - | - |
 | `format.indent` | Format > Indent | Indent | - | Ctrl+OemCloseBrackets |
 | `format.italic` | Format > Italic | Italic | - | Ctrl+I |
 | `format.link` | Format > Insert Link… | Insert Link… | - | Ctrl+Shift+K |
@@ -62,6 +66,7 @@ A dash indicates that the command has no default shortcut or menu access key.
 | `format.moveSectionUp` | Format > Section > Move Section Up | Move Section Up | - | Alt+Shift+Up |
 | `format.numbered` | Format > Numbered List | Numbered List | - | Ctrl+Shift+7 |
 | `format.outdent` | Format > Outdent | Outdent | - | Ctrl+OemOpenBrackets |
+| `format.paragraph` | Format > Paragraph style > Normal text | Normal text | - | - |
 | `format.promoteSection` | Format > Section > Promote Section | Promote Section | - | Alt+Shift+Left |
 | `format.quote` | Format > Quote | Quote | - | Ctrl+Shift+Q |
 | `format.strikethrough` | Format > Strikethrough | Strikethrough | - | Ctrl+Shift+X |
@@ -120,7 +125,7 @@ A dash indicates that the command has no default shortcut or menu access key.
 | `view.source` | View > Source View | Source View | - | Ctrl+1 |
 | `view.split` | View > Split View | Split View | - | Ctrl+2 |
 | `view.toggleFocus` | View > Focus Mode | Focus Mode | - | F8 |
-| `view.toggleReference` | View > Reference Pane | Reference Pane | - | Ctrl+Shift+5 |
+| `view.toggleReference` | Command Palette | Reference Pane | - | Ctrl+Shift+5 |
 | `view.toggleRightPanel` | View > Inspector | Inspector | - | Ctrl+Shift+6 |
 | `view.toggleSidebar` | View > Library | Library | - | Ctrl+Shift+B |
 | `view.toggleTheme` | View > Switch Theme | Switch Theme | - | Alt+Shift+T |

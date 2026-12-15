@@ -15,9 +15,10 @@ public sealed class HelpWindow : Window
 {
     private static readonly string[] AllFeaturesOption = ["All features"];
 
-    private Action<string?, string?>? _navigate;
+    private Action<string?, string?, ConnectionTroubleshooting?>? _navigate;
 
-    internal static HelpWindow ShowFor(Window owner, Func<HelpWindow> create, string? featureId = null, string? question = null)
+    internal static HelpWindow ShowFor(Window owner, Func<HelpWindow> create, string? featureId = null, string? question = null,
+        ConnectionTroubleshooting? troubleshooting = null)
     {
         var root = owner;
         while (root.Owner is Window parent) root = parent;
@@ -39,7 +40,7 @@ public sealed class HelpWindow : Window
             guide.Hide();
             guide.Show(owner);
         }
-        guide._navigate?.Invoke(featureId, question);
+        guide._navigate?.Invoke(featureId, question, troubleshooting);
         guide.Activate();
         return guide;
     }
@@ -59,7 +60,8 @@ public sealed class HelpWindow : Window
         AIWorkspaceService? workspace = null, Func<Task>? configure = null, Func<string, bool>? canOpen = null, Action<string>? practice = null,
         Func<BeginnerLesson, Task>? walkThrough = null)
     {
-        DialogParts.Setup(this, "Learn Tern", 1080, 820, DialogGuidance.Help, sizeFamily: DialogSizeFamily.Help);
+        DialogParts.Setup(this, "Learn Tern", 1080, 820, DialogGuidance.Help,
+            sizeFamily: DialogSizeFamily.Help, initialFocus: Avalonia.Input.NavigationMethod.Unspecified);
         CanMaximize = true; CanMinimize = false;
         MinWidth = 620; MinHeight = 560;
         var lessons = BeginnerLessons.For(registry);
@@ -109,7 +111,7 @@ public sealed class HelpWindow : Window
         var troubleshooting = GuideParts.Body(""); AutomationProperties.SetName(troubleshooting, "Lesson troubleshooting");
         var trouble = new Expander { Header = "If something doesn't work", Content = troubleshooting, HorizontalAlignment = HorizontalAlignment.Stretch };
         var advancedText = GuideParts.Body("");
-        var advanced = new Expander { Header = "Advanced details", Content = advancedText, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var advanced = new Expander { Header = "Details", Content = advancedText, IsVisible = false, HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(advanced, "Advanced feature details");
         var screenshotImage = new Image { Stretch = Stretch.Uniform, MaxHeight = 480 };
         var screenshot = new Expander { Header = "Screenshot · Tern " + ProductVersion.Current, IsVisible = false, Content = screenshotImage, HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -154,6 +156,7 @@ public sealed class HelpWindow : Window
         var back = new Button { Content = "Back" }; var next = new Button { Content = "Next", IsDefault = true };
         var skip = new Button { Content = "Skip tutorial" }; var replay = new Button { Content = "Replay" };
         var launch = new Button { IsVisible = false }; AutomationProperties.SetName(launch, "Open guided feature");
+        AutomationProperties.SetName(next, "Next step");
         var close = new Button { Content = "Exit guide", IsCancel = true };
         var walk = new Button { Content = "Walk me through", IsVisible = walkThrough is not null };
         var actions = GuideParts.Actions(next, close, back, skip, replay, walk, launch);
@@ -206,14 +209,23 @@ public sealed class HelpWindow : Window
         };
         void ShowStep()
         {
+            var priorFocus = FocusManager?.GetFocusedElement() as Button;
+            var footerWasFocused = actions.IsKeyboardFocusWithin;
             step.Text = skipped ? "Tutorial skipped. Choose another goal, or Replay when you want to try again. Your writing has not been changed." : $"Step {index + 1} of {steps.Count}\n{steps[index]}";
             back.IsEnabled = !skipped && index > 0; next.IsEnabled = !skipped && index < steps.Count - 1; skip.IsEnabled = !skipped;
             launch.IsVisible = openFeature is not null && FeatureCatalog.CanLaunchFromGuide(launchId);
             launch.Content = registry.TryGet(launchId ?? "", out var command) ? command.Title : "Open this tool";
+            next.IsVisible = next.IsEnabled;
+            back.IsVisible = back.IsEnabled;
+            replay.IsVisible = skipped || index == steps.Count - 1;
+            skip.IsVisible = !replay.IsVisible && steps.Count > 1;
             actions.SetPrimary(next.IsEnabled ? next : launch.IsVisible ? launch : replay);
+            if (footerWasFocused && priorFocus is not { IsVisible: true, IsEnabled: true })
+                actions.Primary.Focus();
         }
         void SelectLesson(BeginnerLesson lesson)
         {
+            whatToDo.Text = "WHAT TO DO";
             var topic = "lesson:" + lesson.Id;
             activeLesson = lesson;
             if (activeTopic == topic) return;
@@ -226,6 +238,7 @@ public sealed class HelpWindow : Window
         }
         void SelectFeature(FeatureHelp feature)
         {
+            whatToDo.Text = feature.Id.StartsWith("settings.", StringComparison.Ordinal) ? "HOW TO USE" : "WHAT TO DO";
             var topic = "feature:" + feature.Id;
             var sameTopic = activeTopic == topic;
             if (!sameTopic)
@@ -235,12 +248,17 @@ public sealed class HelpWindow : Window
             }
             title.Text = feature.Name; purpose.Text = feature.Description; need.Text = "Before you start: " + feature.Prerequisite + (feature.Shortcut.Length > 0 ? "\nCurrent shortcut: " + feature.Shortcut : feature.MenuPath is not null ? "\nShortcut: Not assigned." : "");
             exampleCard.IsVisible = false; result.Text = feature.ExpectedResult is { Length: > 0 } expected ? "When you're finished: " + expected : "Follow the steps deliberately, then check the result before saving. This reference does not run actions automatically.";
-            troubleshooting.Text = feature.Troubleshooting is { Length: > 0 } help ? help : "If the feature is unavailable, check the requirements above. Open a document or folder when needed. Search another feature here, or return to Start here for an everyday lesson.";
+            troubleshooting.Text = feature.Troubleshooting is { Length: > 0 } help ? help : "If the feature is unavailable, check the requirements above. Open a document or folder when needed. Search another feature here, or return to Tern University for an everyday lesson.";
             advancedText.Text = feature.AdvancedDetails; advanced.IsVisible = !string.IsNullOrWhiteSpace(feature.AdvancedDetails);
             if (!sameTopic) { trouble.IsExpanded = false; advanced.IsExpanded = false; }
             steps = feature.Steps; launchId = feature.LaunchCommandId;
             if (sameTopic) { index = Math.Clamp(index, 0, steps.Count - 1); ShowStep(); }
             else RestoreReading(topic);
+            if (feature.Id.StartsWith("settings.", StringComparison.Ordinal))
+            {
+                trouble.IsExpanded = true;
+                advanced.IsExpanded = advanced.IsVisible;
+            }
         }
         void Refresh()
         {
@@ -263,7 +281,7 @@ public sealed class HelpWindow : Window
                 need.Text = "Guide questions include your question and Tern's feature reference. Your notes are not attached by default. Choose a Help connection in Ask & learn before asking.";
                 exampleCard.IsVisible = false; advanced.IsVisible = false; trouble.IsExpanded = false;
                 result.Text = "Your documents have not changed. No question has been sent.";
-                troubleshooting.Text = "Clear the search to browse all features, or choose Start here for everyday lessons.";
+                troubleshooting.Text = "Clear the search to browse all features, or choose Tern University for everyday lessons.";
                 steps = ["Clear the search to browse the offline tutorials, or ask about a specific Tern feature."];
                 launchId = null; index = 0; skipped = false; detail.Offset = default; ShowStep();
             }
@@ -387,8 +405,14 @@ public sealed class HelpWindow : Window
             Closed += (_, _) => tutor.Dispose();
         }
         Refresh(); goals.SelectedIndex = 0; SelectLesson(lessons[0]); Arrange();
-        _navigate = (feature, question) =>
+        _navigate = (feature, question, troubleshooting) =>
         {
+            if (troubleshooting is not null && tutor is not null && helpSections is not null)
+            {
+                helpSections.SelectedIndex = 1;
+                _ = tutor.ShowTroubleshootingAsync(troubleshooting);
+                return;
+            }
             if (question is not null)
             {
                 if (tutor is not null && helpSections is not null)
@@ -412,6 +436,6 @@ public sealed class HelpWindow : Window
         };
         if (featureId is not null && features.Items.OfType<FeatureHelp>().FirstOrDefault(f => f.Id == featureId) is { } initial)
         { tabs.SelectedIndex = 1; features.SelectedItem = initial; SelectFeature(initial); }
-        if (initialQuestion is not null) search.Text = initialQuestion;
+        if (initialQuestion is not null && tutor is null) search.Text = initialQuestion;
     }
 }

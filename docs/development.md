@@ -1,17 +1,22 @@
 # Development
 
-Develop Tern on Windows using PowerShell and a stable .NET SDK. [global.json](https://github.com/gcfernando/tern-markdown-editor/blob/main/global.json) selects the newest installed stable SDK at or above 10.0.100. The unreleased application version in `Directory.Build.props` is **1.0.7**. Current distribution targets Windows x64.
+Develop Tern on Windows using PowerShell and a stable .NET 10 SDK. [global.json](https://github.com/gcfernando/tern-markdown-editor/blob/main/global.json) looks for a compatible stable SDK in `.runtime/dotnet` first, then in the system installation. The unreleased application version in `Directory.Build.props` is **1.0.7**. Current distribution targets Windows x64.
 
 ## Restore, build and run
 
 From the repository root:
 
 ```powershell
+$env:AVALONIA_TELEMETRY_OPTOUT = '1'
 dotnet --version
-dotnet restore Tern.slnx --locked-mode
+dotnet restore Tern.slnx --locked-mode -m:1
 dotnet build Tern.slnx -c Release --no-restore -m:1
 dotnet run --project src/Tern.Desktop -c Release --no-build
 ```
+
+Run the restore step again if you delete `obj`. `dotnet --version` should report `10.0.x` from the repository root. You can install the SDK system-wide or extract the Windows x64 SDK ZIP into `.runtime/dotnet` and use `./.runtime/dotnet/dotnet.exe` in place of `dotnet`.
+
+If Visual Studio reports `NETSDK1141`, check `dotnet --version` from this folder. When the machine-wide host only has .NET 11, expose an existing .NET 10 SDK installation through the workspace's `.runtime/dotnet` path or install the .NET 10 SDK system-wide. A local junction can point to the existing SDK directory containing `dotnet.exe`. Reopen the solution if Visual Studio still displays an SDK error from its earlier project load.
 
 `Directory.Packages.props` and project lockfiles pin dependencies. Nullable analysis and deterministic builds are enabled. Compiler and recommended analyzer warnings are visible; nullable compiler warnings are errors while other diagnostics remain warnings during triage. The test-only naming exception and the Avalonia runtime-loader exception below remain. Current core packages include Avalonia 12.1.4, AvaloniaEdit 12.0.0, Markdig 1.5.0, SQLite bindings 10.0.14 and PDFsharp 6.2.4; use the manifests as the source of truth when changing them.
 

@@ -68,6 +68,7 @@ public sealed class BeginnerEditingTests
     public async Task Formatting_selected_and_empty_text_is_undoable_and_preview_builds(string id)
     {
         using var f = new DesktopFixture();
+        f.Window.CodeLanguagePicker = () => Task.FromResult<string?>("text");
         foreach (var source in new[] { "", "example" })
         {
             var tab = f.Shell.NewDocument(source);

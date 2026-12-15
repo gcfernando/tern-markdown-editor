@@ -8,7 +8,7 @@ namespace Tern.Desktop.Tests;
 
 public sealed class TabRenameMenuTests
 {
-    private static readonly string[] ExpectedMenuItems = ["Rename Document…", "Copy Path", "Reveal in File Explorer", "Git", "Reopen Closed Tab", "Close Tab", "Close All Documents", "Close Tabs to the Right", "Close Other Tabs"];
+    private static readonly string[] ExpectedMenuItems = ["Rename Document…", "Copy Path", "Reveal in Explorer", "Git history and changes…", "Close Tab", "Close All Documents", "Close Tabs to the Right", "Close Other Tabs"];
 
     [AvaloniaFact]
     public async Task Rename_menu_is_available_for_local_drafts_and_disabled_for_online_copies()
@@ -32,7 +32,7 @@ public sealed class TabRenameMenuTests
                 menu.Items.OfType<MenuItem>().Select(item => item.Header as string));
             Assert.All(menu.Items.OfType<MenuItem>().Where(item => item.Tag is "tab.copyPath" or "tab.reveal"),
                 item => Assert.False(item.IsEnabled));
-            Assert.All(menu.Items.OfType<MenuItem>().Where(item => item.Header is "Git"),
+            Assert.All(menu.Items.OfType<MenuItem>().Where(item => item.Header is "Git history and changes…"),
                 item => Assert.False(item.IsEnabled));
             Assert.Equal(2, fixture.Shell.Tabs.Count);
             menu.Close();

@@ -4,7 +4,17 @@ using Tern.Markdown;
 
 namespace Tern.App.Editing;
 
-public sealed record CodeBlockTarget(string Language, SourceRange Body);
+public sealed record CodeBlockTarget(string Language, SourceRange Body)
+{
+    public string Indent { get; init; } = "";
+
+    public string Unindent(string source, string newline) => Indent.Length == 0 ? source : string.Join(newline,
+        source.ReplaceLineEndings("\n").Split('\n').Select(line =>
+            line.AsSpan(Math.Min(Indent.Length, line.Length - line.TrimStart(' ').Length)).ToString()));
+
+    public string Reindent(string source, string newline) => Indent.Length == 0 ? source : string.Join(newline,
+        source.ReplaceLineEndings("\n").Split('\n').Select(line => line.Length == 0 ? "" : Indent + line));
+}
 
 public static class CodeBlockFormatting
 {
@@ -14,6 +24,9 @@ public static class CodeBlockFormatting
         if (block is null) return null;
         var lines = analysis.Lines;
         var open = text[lines.LineStart(block.Line)..lines.LineEnd(text, block.Line)];
+        var trimmed = open.TrimStart(' ');
+        var indentation = open[..(open.Length - trimmed.Length)];
+        open = trimmed;
         if (open.Length < 3 || open[0] is not ('`' or '~')) return null;
         var width = open.Length - open.TrimStart(open[0]).Length;
         if (width < 3) return null;
@@ -23,7 +36,7 @@ public static class CodeBlockFormatting
         if (closing.Length < width || closing.IndexOfAnyExcept(open[0]) >= 0) return null;
         var language = FenceLanguages.Match(open[width..]);
         var body = new SourceRange(lines.LineStart(block.Line + 1), lines.LineEnd(text, last - 1));
-        return language is null || body.Length == 0 ? null : new(language, body);
+        return language is null || body.Length == 0 ? null : new(language, body) { Indent = indentation };
     }
 
     public static string? Local(string language, string source, string indent, string newline)

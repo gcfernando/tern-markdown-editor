@@ -34,6 +34,19 @@ public static class TableEditingService
         var info = TableEditor.FindAt(analysis, caret);
         if (info is null || TableEditor.CellAt(text, info, caret) is not { } cell
             || DisabledReason(id, info, cell.Row, cell.Column) is not null) return null;
+        if (id == CommandIds.TableFormat)
+        {
+            var formatted = TableEditor.Format(text, info, newline);
+            if (formatted is not { } tableEdit) return null;
+            if (text.AsSpan(tableEdit.Start, tableEdit.Length).SequenceEqual(tableEdit.NewText))
+                return new([], caret, 0);
+            var updated = info with { Range = new(0, tableEdit.NewText.Length) };
+            var targetCell = TableEditor.Cells(tableEdit.NewText, updated)
+                .FirstOrDefault(candidate => candidate.Row == cell.Row && candidate.Column == cell.Column);
+            if (targetCell is null) return new([tableEdit], tableEdit.Start, 0);
+            var position = Math.Clamp(caret - cell.Range.Start, 0, targetCell.Range.Length);
+            return new([tableEdit], tableEdit.Start + targetCell.Range.Start + position, 0);
+        }
         var columns = info.Columns;
         var rows = info.Rows;
         var edit = TableEditor.Apply(text, info, newline, table =>

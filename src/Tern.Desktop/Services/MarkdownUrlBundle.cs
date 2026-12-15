@@ -226,9 +226,14 @@ public static class MarkdownUrlCache
         RejectLinks(directory);
         var lease = Path.Combine(directory, ".lease");
         RejectLinks(lease);
-        if (!File.Exists(lease))
-            using (new FileStream(lease, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite)) { }
-        return new FileStream(lease, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        try { return new FileStream(lease, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
+        catch (FileNotFoundException)
+        {
+            // A second process can create and acquire this lease between these opens.
+            try { using var created = new FileStream(lease, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete); }
+            catch (IOException) when (File.Exists(lease)) { }
+            return new FileStream(lease, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }
     }
 
     /// <summary>Expires superseded snapshots after seven days. Current snapshots and
@@ -270,7 +275,7 @@ public static class MarkdownUrlCache
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Cache maintenance is best effort. */ }
     });
 
-    public static async Task<MarkdownUrlDocument?> ReadAsync(string root, string url, CancellationToken cancellationToken = default, bool includeAssets = true)
+    public static async Task<MarkdownUrlDocument?> ReadAsync(string root, string url, CancellationToken cancellationToken = default, bool includeAssets = true, bool allowPartial = false)
     {
         try
         {
@@ -285,8 +290,9 @@ public static class MarkdownUrlCache
             }
             RejectLinks(directory);
             var originalPath = Path.Combine(directory, "original.md"); RejectLinks(originalPath);
-            var metadata = JsonSerializer.Deserialize<Manifest>(await File.ReadAllTextAsync(Path.Combine(directory, "manifest.json"), cancellationToken).ConfigureAwait(false));
-            if (metadata is null || metadata.Warnings is null || metadata.Assets is null || metadata.Warnings.Length != 0 || metadata.Assets.Length > MarkdownUrlLoader.MaximumAssetCount || metadata.Assets.Any(a => !IsAssetPath(a))) return null;
+            var manifestPath = Path.Combine(directory, "manifest.json"); RejectLinks(manifestPath);
+            var metadata = JsonSerializer.Deserialize<Manifest>(await File.ReadAllTextAsync(manifestPath, cancellationToken).ConfigureAwait(false));
+            if (metadata is null || metadata.Warnings is null || metadata.Assets is null || !allowPartial && metadata.Warnings.Length != 0 || metadata.Assets.Length > MarkdownUrlLoader.MaximumAssetCount || metadata.Assets.Any(a => !IsAssetPath(a))) return null;
             var assets = new Dictionary<string, byte[]>();
             long assetBytes = 0;
             foreach (var asset in metadata.Assets)
@@ -307,7 +313,8 @@ public static class MarkdownUrlCache
     public static async Task<MarkdownUrlDocument> WriteAsync(string root, string requestedUrl, MarkdownUrlDocument document, CancellationToken cancellationToken = default)
     {
         RejectLinks(root); Directory.CreateDirectory(root);
-        var directory = Path.Combine(root, MarkdownUrlLoader.Hash(MarkdownUrlLoader.GetFetchAddress(requestedUrl).AbsoluteUri));
+        var key = MarkdownUrlLoader.Hash(MarkdownUrlLoader.GetFetchAddress(requestedUrl).AbsoluteUri);
+        var directory = Path.Combine(root, key + "-" + Guid.NewGuid().ToString("N"));
         // Unique snapshots preserve assets referenced by an open, older document during an explicit retry.
         var staging = Path.Combine(root, ".staging-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);
@@ -323,13 +330,8 @@ public static class MarkdownUrlCache
             await File.WriteAllTextAsync(Path.Combine(staging, "original.md"), document.OriginalText ?? document.Text, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
             await File.WriteAllTextAsync(Path.Combine(staging, "manifest.json"), JsonSerializer.Serialize(new Manifest(document.SourceUrl.AbsoluteUri, document.SuggestedFileName, document.Assets.Keys.ToArray(), document.Warnings.ToArray())), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            if (Directory.Exists(directory))
-            {
-                // Existing snapshots are immutable. A failed snapshot lives separately until reset; the pointer is replaced atomically.
-                directory += "-" + Guid.NewGuid().ToString("N");
-            }
             Directory.Move(staging, directory);
-            var pointer = Path.Combine(root, MarkdownUrlLoader.Hash(MarkdownUrlLoader.GetFetchAddress(requestedUrl).AbsoluteUri) + ".current");
+            var pointer = Path.Combine(root, key + ".current");
             var temporaryPointer = pointer + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try { await File.WriteAllTextAsync(temporaryPointer, Path.GetFileName(directory), cancellationToken).ConfigureAwait(false); File.Move(temporaryPointer, pointer, true); }
             finally { if (File.Exists(temporaryPointer)) File.Delete(temporaryPointer); }

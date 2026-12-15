@@ -27,13 +27,13 @@ public sealed class AIPopupLayoutTests
     [MemberData(nameof(Layouts))]
     public async Task Writing_dialog_handles_long_connections_without_horizontal_scrolling(int width, int height, double scale, ThemeChoice theme)
     {
-        var path = @"C:\Demo\tools\" + string.Join('\\', Enumerable.Repeat("long-installation-directory", 10)) + @"\copilot.exe";
+        var path = "http://localhost:11434/" + string.Join('/', Enumerable.Repeat("long-endpoint-segment", 10)) + "/api/chat";
         using var f = new DesktopFixture(directory =>
         {
-            var vault = new Vault();
-            new IntegrationProfileStore(directory, vault).Save(new IntegrationProfile(Guid.NewGuid().ToString("N"), "copilot",
-                width == 1280 && scale == 1 ? "GitHub Copilot" : "GitHub Copilot " + new string('X', 65), path), "");
-            return new AIWorkspaceService(directory, vault, createCopilotClient: () => throw new InvalidOperationException("Opening a popup must not contact AI."));
+            new AIProfileStore(directory).Save([
+                new(Guid.NewGuid().ToString("N"), "Local model " + new string('X', 65), "ollama-chat", path, "test-model")
+            ]);
+            return new AIWorkspaceService(directory, new Vault(), createClient: () => throw new InvalidOperationException("Opening a popup must not contact AI."));
         });
         f.Window.AIWorkspace.Reload();
         f.Window.AIWorkspace.Select(f.Window.AIWorkspace.Connections.Single().Id);
@@ -62,7 +62,7 @@ public sealed class AIPopupLayoutTests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Empty_and_tool_connections_keep_the_same_panel_structure(bool tools)
+    public void No_writer_blocks_writing_while_saved_mcp_remains_available(bool tools)
     {
         using var f = new DesktopFixture(directory =>
         {
@@ -73,15 +73,9 @@ public sealed class AIPopupLayoutTests
         f.Shell.NewDocument("Draft");
         f.Window.ShowAIWritingPrompt();
         Pump(f);
-        var dialog = Assert.Single(f.Window.OwnedWindows.OfType<WriteWithAIWindow>());
-        var generate = Assert.Single(dialog.Panel.GetVisualDescendants().OfType<Button>(),
-            button => AutomationProperties.GetName(button) == "Generate AI suggestion");
-        Assert.False(generate.IsEnabled);
-        var connections = dialog.Panel.GetVisualDescendants().OfType<ComboBox>()
-            .SelectMany(combo => combo.Items.OfType<WorkspaceConnection>());
-        Assert.DoesNotContain(connections, connection => !connection.CanWrite);
-        CheckWidth(dialog.Panel);
-        dialog.Close();
+        Assert.Empty(f.Window.OwnedWindows.OfType<WriteWithAIWindow>());
+        Assert.False(f.Window.CanRunCommand(Tern.App.Commands.CommandIds.AskAI));
+        Assert.Equal(tools, f.Window.CanRunCommand(Tern.App.Commands.CommandIds.ConnectWithMcp));
     }
 
     [AvaloniaFact]

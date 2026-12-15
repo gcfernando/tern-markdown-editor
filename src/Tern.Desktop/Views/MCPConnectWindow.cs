@@ -3,6 +3,8 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
+using Avalonia.Input.Platform;
+using System.Text.Json;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Tern.App.Shell;
@@ -39,6 +41,17 @@ internal sealed class MCPConnectWindow : Window
         MinHeight = 140,
         PlaceholderText = "Enter the question you want this server to answer.",
     };
+    private readonly CheckBox _manual = new() { Content = "Run a read-only method without AI" };
+    private readonly TextBox _arguments = new() { Text = "{}", AcceptsReturn = true, MinHeight = 100, TextWrapping = TextWrapping.Wrap };
+    private readonly ScrollViewer _schema = new() { MaxHeight = 140 };
+    private readonly TextBlock _schemaText = GuideParts.Body("");
+    private readonly TextBlock _questionLabel = GuideParts.Caption("What do you want to find?");
+    private readonly TextBlock _argumentsLabel = GuideParts.Caption("Method arguments (JSON)");
+    private readonly TextBlock _manualConsentText = GuideParts.Body("Tern sends the displayed arguments directly to the selected MCP method. Review the destination, method and values before the call.");
+    private Control? _aiConsentText;
+    private Control? _writerSection;
+    private IReadOnlyList<MCPTool> _loadedTools = [];
+    private int _hiddenTools;
     private readonly TextBlock _count = GuideParts.Caption("");
     private readonly ComboBox _method = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock _methodStatus = GuideParts.Caption("");
@@ -96,7 +109,10 @@ internal sealed class MCPConnectWindow : Window
         _ai.ItemTemplate = new FuncDataTemplate<WorkspaceConnection>((c, _) => new TextBlock { Text = c is null ? "" : c.Name + " · " + c.Capabilities, TextTrimming = TextTrimming.CharacterEllipsis });
         _ai.ItemsSource = writers;
         _ai.SelectedItem = host.Ai.SelectedConnection is { CanWrite: true } current && writers.Contains(current) ? current : null;
+        _manual.IsChecked = !writers.Any(writer => host.Ai.WritingConnectionProblem(writer) is null) || host.PrivateWorkspace;
         _replace.IsEnabled = host.HasSelection;
+        _schema.Content = _schemaText;
+        AutomationProperties.SetName(_arguments, "Method arguments in JSON");
         foreach (var stage in _stages) _stageList.Children.Add(stage);
 
         _actions = GuideParts.Actions(_next, _cancel, _back, _startOver);
@@ -112,6 +128,8 @@ internal sealed class MCPConnectWindow : Window
         Content = GuideParts.Frame(GuideParts.Vertical(GuideParts.Title("Connect with MCP"), _steps), _scroll, _actions);
 
         _question.TextChanged += (_, _) => Refresh();
+        _arguments.TextChanged += (_, _) => Refresh();
+        _manual.IsCheckedChanged += (_, _) => { SetMethods(_loadedTools, _hiddenTools); Refresh(); };
         _retryMethods.Click += (_, _) => _methodDiscovery = LoadMethodsAsync();
         _server.SelectionChanged += (_, _) => { if (!_refreshingConnections) { Refresh(); _methodDiscovery = LoadMethodsAsync(); } };
         _method.SelectionChanged += (_, _) => { ShowMethodNote(); Refresh(); if (_page == 2) ReviewChanged(); };
@@ -160,13 +178,18 @@ internal sealed class MCPConnectWindow : Window
 
     private void SetMethods(IReadOnlyList<MCPTool> tools, int hidden)
     {
+        _loadedTools = tools;
+        _hiddenTools = hidden;
+        var previous = ChosenTool?.Name;
         var items = new List<MethodChoice>();
-        if (tools.Any(t => t.ReadOnly) || _host.LoadMethods is null)
+        if (!Manual && (tools.Any(t => t.ReadOnly) || _host.LoadMethods is null))
             items.Add(new(null, "Let Tern choose the best method (recommended)", "Choose automatically from the advertised read-only methods."));
-        items.AddRange(tools.Where(t => t.ReadOnly || t.RequiresManualReview).Select(t => new MethodChoice(t,
+        items.AddRange(tools.Where(t => t.ReadOnly || !Manual && t.RequiresManualReview).Select(t => new MethodChoice(t,
             MCPAnswerEngine.FriendlyName(t, tools), (t.RequiresManualReview ? "Review before running. " : "") + MCPAnswerEngine.ShortDescription(t.Description))));
         _method.ItemsSource = items;
-        _method.SelectedIndex = items.Count > 0 && (items[0].Tool is null || items.Count == 1) ? 0 : -1;
+        var existing = previous is null ? -1 : items.FindIndex(item => item.Tool?.Name == previous);
+        _method.SelectedIndex = existing >= 0 ? existing
+            : items.Count > 0 && (items[0].Tool is null || items.Count == 1) ? 0 : -1;
         _method.PlaceholderText = "Choose a method";
         _methodStatus.Text = tools.Count == 0 ? "" : $"{tools.Count} advertised methods. Choose a method to see its inputs.";
         if (hidden > 0) _methodStatus.Text += $" {hidden} excluded because the server marks them writable or destructive.";
@@ -176,7 +199,8 @@ internal sealed class MCPConnectWindow : Window
     private void ShowMethodNote()
     {
         _methodNote.Text = ChosenTool is { } tool
-            ? $"{MCPAnswerEngine.ShortDescription(tool.Description, Tern.App.AI.AIConfig.Limit("mcp.shortDescriptionDetail"))}\nNeeds: {MCPAnswerEngine.Inputs(tool)}. Tern fills this in from your question."
+            ? $"{MCPAnswerEngine.ShortDescription(tool.Description, Tern.App.AI.AIConfig.Limit("mcp.shortDescriptionDetail"))}\nInputs: {MCPAnswerEngine.Inputs(tool)}."
+            : Manual ? "Select a method to see its input schema."
             : "Tern matches your question to the available methods and checks their required inputs. Your AI chooses a method and adapts after each reply. The Answer step shows the methods used.";
     }
 
@@ -242,10 +266,10 @@ internal sealed class MCPConnectWindow : Window
         Section("Which MCP connection?", GuideParts.Vertical(_server,
             GuideParts.Caption("Add or change connections in Edit → Settings → AI connections.")), true),
         Section("Which method should run?", GuideParts.Vertical(
-            GuideParts.Caption("Each MCP server offers its own methods. Pick one, or let Tern choose."),
+            _manual,
+            GuideParts.Caption("Each MCP server advertises its methods and required inputs."),
             _methodStatus, _method, _methodNote, _retryMethods), true),
-        Section("What do you want to find?", GuideParts.Vertical(
-            _question, _count, _questionNote), true),
+        GuideParts.Vertical(_questionLabel, _question, _count, _argumentsLabel, _schema, _arguments, _questionNote),
         Section("How it works and tips", GuideParts.Vertical(
             GuideParts.Body("1  Choose a method. Automatic selection is available for read-only methods."),
             GuideParts.Body("2  Tern runs it (and follows up with more read-only calls if needed), after you agree on the Review step."),
@@ -253,17 +277,20 @@ internal sealed class MCPConnectWindow : Window
             GuideParts.Body("Tip: name the thing you need, such as a product, a date or a ticket. For a list or table, say so."),
             GuideParts.Caption("Tern reads the server's list of methods, but sends nothing from your note until the Review step.")), false));
 
-    private StackPanel InsertPage() => GuideParts.Vertical(
+    private StackPanel InsertPage() => _host.FileName.Length == 0
+        ? GuideParts.Vertical(GuideParts.Body("You can copy the result after reviewing it."), _ai, _aiNote)
+        : GuideParts.Vertical(
         Section("You are here", GuideParts.Vertical(GuideParts.Body("Note: " + _host.FileName), GuideParts.Caption("Cursor on line " + _host.Line)), true),
         Section("Where should the answer go?", GuideParts.Vertical(_atCursor, _replace, _atEnd, _section,
             GuideParts.Caption("Tern adds a hidden note saying which server and tool the answer came from. One Undo removes all of it.")), true),
-        Section("Which AI will write it?", GuideParts.Vertical(GuideParts.Caption("AI connection"), _ai, _aiNote,
+        _writerSection = Section("Which AI will write it?", GuideParts.Vertical(GuideParts.Caption("AI connection"), _ai, _aiNote,
             GuideParts.Caption("Tern analyzes available methods and validates inputs. Your AI uses that analysis and the server's replies to choose each next step and write the answer.")), true));
 
     private StackPanel ReviewPage() => GuideParts.Vertical(
         Section("Review before running", _summary, true),
         Section("What Tern will send and run", GuideParts.Vertical(
-            GuideParts.Body("• To the MCP server: the tool and values your AI picks, and nothing else from your note.\n" +
+            _manualConsentText,
+            _aiConsentText = GuideParts.Body("• To the MCP server: the tool and values your AI picks, and nothing else from your note.\n" +
                 "• To your AI: your question, the descriptions and input fields of the eligible methods, and the server's replies to the calls needed for your question.\n" +
                 "• Automatic selection uses read-only methods. For an unclassified method, review the exact request before allowing one call."),
             _consent, _consentNote), true));
@@ -271,15 +298,17 @@ internal sealed class MCPConnectWindow : Window
     private StackPanel AnswerPage() => GuideParts.Vertical(_status, _stageList, _progress, _banner, _answerCard, _howCard);
 
     private WorkspaceConnection? Server => _server.SelectedItem as WorkspaceConnection;
+    private bool Manual => _manual.IsChecked == true;
     private WorkspaceConnection? Writer => _ai.SelectedItem as WorkspaceConnection;
     private MCPInsertMode Mode => _replace.IsChecked == true ? MCPInsertMode.ReplaceSelection : _atEnd.IsChecked == true ? MCPInsertMode.EndOfDocument
         : _section.IsChecked == true ? MCPInsertMode.NewSection : MCPInsertMode.Cursor;
 
     private string? AiProblem() =>
         _host.OfflineMode ? "Offline mode is on, so Tern cannot use AI or MCP. Turn Offline off to continue."
-        : _host.PrivateWorkspace ? "This note is in a Private workspace. Private workspaces never send anything to AI."
-        : Writer is null ? "Add an AI connection in Edit → Settings → AI connections, then reopen this wizard."
-        : null;
+        : Manual ? null
+        : _host.PrivateWorkspace ? "This note is in a Private workspace. Choose the option to run a read-only method without AI."
+        : Writer is not { } writer ? "Choose an AI connection or go back and run a read-only method without AI."
+        : _host.Ai.WritingConnectionProblem(writer);
 
     private void Show(int page)
     {
@@ -288,14 +317,19 @@ internal sealed class MCPConnectWindow : Window
         for (var i = 0; i < _pages.Length; i++) _pages[i].IsVisible = i == _page;
         _back.IsVisible = _page > 0;
         _startOver.IsVisible = _page == 3;
-        _next.Content = _page == 3 ? "Close" : "Next";
+        _next.Content = _page == 3 ? _host.FileName.Length == 0 ? "Copy and close" : "Close" : "Next";
+        _ai.IsVisible = !Manual;
+        if (_writerSection is not null) _writerSection.IsVisible = !Manual;
+        if (_aiConsentText is not null) _aiConsentText.IsVisible = !Manual;
+        _manualConsentText.IsVisible = Manual;
+        _progress.IsVisible = _run is not null;
         if (_page == 1) { var problem = AiProblem(); if (problem is null) _aiNote.Clear(); else _aiNote.Show(MessageTone.Warning, problem); }
         if (_page == 2) ReviewChanged();
         Refresh();
         _scroll.Offset = default;
         if (IsActive)
         {
-            Control target = _page switch { 0 => _question.FocusTarget, 1 => _atCursor, 2 => _consent, _ => _next };
+            Control target = _page switch { 0 => Manual ? _arguments : _question.FocusTarget, 1 => _atCursor, 2 => _consent, _ => _next };
             Dispatcher.UIThread.Post(() => target.Focus(Avalonia.Input.NavigationMethod.Unspecified), DispatcherPriority.Loaded);
         }
     }
@@ -303,27 +337,50 @@ internal sealed class MCPConnectWindow : Window
     private void Refresh()
     {
         using var settings = _host.Ai.RequestSettings(Writer?.Id);
+        _questionLabel.IsVisible = _question.IsVisible = _count.IsVisible = !Manual;
+        _argumentsLabel.IsVisible = _arguments.IsVisible = _schema.IsVisible = Manual;
+        _schemaText.Text = Manual && ChosenTool is { ReadOnly: true } tool ? tool.InputSchema : "";
         var length = _question.Text?.Length ?? 0;
+        var manualProblem = Manual ? ManualProblem() : null;
         var limit = MCPAnswerEngine.MaxQuestion;
         _question.MaxLength = Math.Max(length, limit);
         _count.Text = $"{length:N0} / {limit:N0}";
         _next.IsEnabled = _page switch
         {
-            0 => _methodsReady && _method.SelectedItem is MethodChoice && Server is not null && MCPAnswerEngine.HasUsableQuestion(_question.Text),
-            1 => AiProblem() is null && length <= limit,
-            2 => _consent.IsChecked == true && AiProblem() is null && length <= limit,
+            0 => _methodsReady && _method.SelectedItem is MethodChoice && Server is not null
+                && (Manual ? manualProblem is null : MCPAnswerEngine.HasUsableQuestion(_question.Text)),
+            1 => AiProblem() is null && (Manual ? manualProblem is null : length <= limit),
+            2 => _consent.IsChecked == true && AiProblem() is null && (Manual ? manualProblem is null : length <= limit),
             _ => _result is not null && _run is null,
         };
-        if (_page == 1 && length > limit)
+        if (_page == 1 && !Manual && length > limit)
             _aiNote.Show(MessageTone.Warning, $"Go back and shorten the question to {limit:N0} characters for this connection.");
-        else if (_page == 1 && AiProblem() is null) _aiNote.Clear();
+        else if (_page == 1)
+        {
+            if (AiProblem() is { } problem) _aiNote.Show(MessageTone.Warning, problem);
+            else _aiNote.Clear();
+        }
         if (_page == 0)
         {
             if (Server is null) _questionNote.Show(MessageTone.Info, "Choose an MCP connection.");
-            else if (!string.IsNullOrWhiteSpace(_question.Text) && !MCPAnswerEngine.HasUsableQuestion(_question.Text))
+            else if (Manual && manualProblem is not null) _questionNote.Show(MessageTone.Info, manualProblem);
+            else if (!Manual && !string.IsNullOrWhiteSpace(_question.Text) && !MCPAnswerEngine.HasUsableQuestion(_question.Text))
                 _questionNote.Show(MessageTone.Info, "Add at least one specific word, such as a name, topic or date.");
             else _questionNote.Clear();
         }
+    }
+
+    private string? ManualProblem()
+    {
+        if (ChosenTool is not { ReadOnly: true }) return "Choose an advertised read-only method.";
+        var input = _arguments.Text ?? "";
+        if (input.Length > Tern.App.AI.AIConfig.Limit("mcp.callArgumentCharacters")) return "The JSON arguments are too long.";
+        try
+        {
+            using var value = JsonDocument.Parse(input);
+            return value.RootElement.ValueKind == JsonValueKind.Object ? null : "Enter a JSON object for the method arguments.";
+        }
+        catch (JsonException) { return "Enter valid JSON for the method arguments."; }
     }
 
     private void ReviewChanged()
@@ -338,6 +395,11 @@ internal sealed class MCPConnectWindow : Window
         _summary.Text = $"Question: {(_question.Text ?? "").Trim()}\nMCP connection: {Server?.Name}\nMethod: {(_method.SelectedItem as MethodChoice)?.Title ?? "Let Tern choose"}\nAnswer goes: {where} in {_host.FileName}\nAI: {Writer?.Name}";
         var methodPermission = ChosenTool is null ? "run the read-only methods needed" : ChosenTool.RequiresManualReview ? "prepare the selected method for my review" : "run the selected read-only method once";
         _consent.Content = $"I allow Tern to send this to {Writer?.Name ?? "my AI connection"} and {methodPermission} on {Server?.Name}";
+        if (Manual)
+        {
+            _summary.Text = $"MCP connection: {Server?.Name}\nRead-only method: {ChosenTool?.Name}\nArguments: {_arguments.Text}";
+            _consent.Content = $"I allow Tern to send these arguments to the selected method on {Server?.Name}.";
+        }
         if (AiProblem() is { } problem) _consentNote.Show(MessageTone.Warning, problem);
         else if (_consent.IsChecked == true) _consentNote.Show(MessageTone.Info, "Choose Next to start. Your note does not change until you choose Close on the last step.");
         else _consentNote.Show(MessageTone.Info, "Nothing has been sent. Tick the box to continue.");
@@ -345,16 +407,27 @@ internal sealed class MCPConnectWindow : Window
 
     private async Task NextAsync()
     {
-        if (_page == 3) { Apply(); return; }
+        if (!_next.IsEnabled) return;
+        if (_page == 3) { await ApplyAsync(); return; }
         if (_page < 2) { Show(_page + 1); return; }
         Show(3);
         await RunAsync();
     }
 
-    private void Apply()
+    private async Task ApplyAsync()
     {
         if (_result is not { } answer || Server is null) return;
-        if (!_host.Apply(answer, _question.Text?.Trim() ?? "", Mode))
+        if (_host.FileName.Length == 0)
+        {
+            if (Clipboard is not { } clipboard) return;
+            try { await clipboard.SetTextAsync(answer.Markdown); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                _banner.Show(MessageTone.Error, "Could not copy the result. Select and copy the response text, or try again.");
+                return;
+            }
+        }
+        else if (!_host.Apply(answer, Manual ? "" : _question.Text?.Trim() ?? "", Mode))
         {
             _banner.Show(MessageTone.Error, "The note could not take the answer, for example because it was closed or became read-only. Choose Cancel to leave, or Start over after fixing the note.");
             return;
@@ -395,18 +468,31 @@ internal sealed class MCPConnectWindow : Window
         _stageList.IsVisible = stage < 4;
     }
 
+    private async Task<bool> ReviewReadOnlyAsync(Uri endpoint, MCPTool tool, string arguments, CancellationTokenSource run)
+    {
+        return await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            if (_closed || run.IsCancellationRequested || !ReferenceEquals(_run, run)) return false;
+            var decision = await PromptWindow.AskAsync(this, "Confirm read-only MCP call",
+                $"{endpoint}\n{tool.Name}\n\n{arguments}", ["Cancel", "Run once"], 0, 0);
+            return decision == 1 && !_closed && !run.IsCancellationRequested && ReferenceEquals(_run, run);
+        });
+    }
+
     private async Task RunAsync()
     {
         StopRun();
-        if (Server is not { } server || Writer is not { } writer) return;
-        using var settings = _host.Ai.RequestSettings(writer.Id);
+        if (Server is not { } server || !Manual && Writer is null) return;
+        var writer = Manual ? null : Writer;
+        using var settings = _host.Ai.RequestSettings(writer?.Id);
         var question = (_question.Text ?? "").Trim();
         using var run = new CancellationTokenSource();
         _run = run;
         _banner.Clear();
-        _status.Text = "Working on your question…";
+        _status.Text = Manual ? "Waiting for your confirmation or the server reply…" : "Working on your question…";
         _progress.IsVisible = true;
         SetStage(0);
+        if (Manual) _stageList.IsVisible = false;
         Refresh();
         try
         {
@@ -417,7 +503,7 @@ internal sealed class MCPConnectWindow : Window
             {
                 if (_closed || _result is not null || run.IsCancellationRequested || !ReferenceEquals(_run, run) || preview.Length >= previewLimit) return;
                 preview.Append(delta.AsSpan(0, Math.Min(delta.Length, previewLimit - preview.Length)));
-                _answerText.Text = writer.TextPolicy.Restore(preview.ToString());
+                _answerText.Text = writer!.TextPolicy.Restore(preview.ToString());
                 _source.Text = Tern.App.AI.AIConfig.Message("mcp.partialAnswer");
                 _answerCard.IsVisible = true;
             });
@@ -425,7 +511,15 @@ internal sealed class MCPConnectWindow : Window
             var tool = ChosenTool?.Name;
             using var localRunner = _host.Runner is null ? new MCPAnswerRunner(_host.Ai) : null;
             var runner = _host.Runner ?? localRunner!;
-            var answer = await Task.Run(() => runner.RunAsync(server.Id, writer.Id, question, progress, run.Token, tool, partial, ReviewCall), run.Token);
+            MCPAnswer answer;
+            if (Manual && ChosenTool is { } reviewed)
+            {
+                var arguments = _arguments.Text ?? "";
+                answer = await Task.Run(() => runner.RunReviewedReadOnlyAsync(server.Id, reviewed, arguments,
+                    endpoint => ReviewReadOnlyAsync(endpoint, reviewed, arguments, run), run.Token), run.Token);
+            }
+            else
+                answer = await Task.Run(() => runner.RunAsync(server.Id, writer!.Id, question, progress, run.Token, tool, partial, ReviewCall), run.Token);
 
             async Task<bool> ReviewCall(Uri endpoint, MCPToolChoice choice)
             {
@@ -444,11 +538,12 @@ internal sealed class MCPConnectWindow : Window
             _source.Text = $"Source: {answer.Server} · {answer.Tool}";
             _how.Text = $"Server: {answer.Server}\nTool: {answer.Tool}\nValues sent to the tool: {answer.ArgumentsJson}";
             _answerCard.IsVisible = _howCard.IsVisible = true;
-            _status.Text = "Your answer is ready. Choose Close to add it to the note, or Back to change something.";
+            _status.Text = _host.FileName.Length == 0 ? "Result ready. Choose Copy and close to copy it."
+                : "Result ready. Choose Close to add it to the note, or Back to change something.";
             SetStage(4);
         }
         catch (OperationCanceledException) { if (!_closed && ReferenceEquals(_run, run)) _status.Text = "Stopped. Nothing was added to your note."; }
-        catch (Exception ex) when (ex is MCPAnswerException or InvalidOperationException or ArgumentException or IOException or TimeoutException or AIServiceException)
+        catch (Exception ex) when (ex is MCPAnswerException or InvalidOperationException or ArgumentException or IOException or TimeoutException or JsonException)
         {
             if (_closed || !ReferenceEquals(_run, run)) return;
             _status.Text = "Tern could not finish. Your note has not changed.";

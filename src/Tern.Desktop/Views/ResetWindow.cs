@@ -11,7 +11,7 @@ public sealed class ResetWindow : Window
 {
     public ResetWindow(ShellViewModel shell)
     {
-        DialogParts.Setup(this, "Reset Tern", 760, 680, DialogGuidance.Reset);
+        DialogParts.Setup(this, "Reset Tern", 760, 680, DialogGuidance.Reset, initialFocus: Avalonia.Input.NavigationMethod.Unspecified);
         MinWidth = GuideParts.Scaled(480);
         MinHeight = GuideParts.Scaled(420);
         var recent = true; var preferences = false; var session = false; var caches = false; var remote = false; var windowSizes = false;

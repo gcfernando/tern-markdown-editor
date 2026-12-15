@@ -83,15 +83,38 @@ public sealed class SettingsNavigationTests
             nameof(AppSettings.SkippedFolders),
             nameof(AppSettings.KnowledgeAssistantEnabled),
             nameof(AppSettings.KnowledgeAllowRemote),
-            nameof(AppSettings.ReportTemplates)
+            nameof(AppSettings.ReportTemplates),
+            nameof(AppSettings.PromptForTypedCodeFence),
+            nameof(AppSettings.WorkspaceSearchPageSize),
+            nameof(AppSettings.LibrarySearchPageSize)
         };
-        Assert.Equal(43, original.Length);
-        Assert.Equal(18, added.Length);
         Assert.Equal(original.Concat(added).Order(StringComparer.Ordinal), FeatureCatalog.SettingsFeatures.Select(feature => feature.Property).Order(StringComparer.Ordinal));
-        Assert.Equal(61, FeatureCatalog.SettingsFeatures.Count);
         Assert.DoesNotContain(FeatureCatalog.SettingsFeatures, feature => feature.Property is "KnowledgeContextLimit" or "KnowledgeSourceLimit");
         Assert.Equal(10, SettingsNavigation.Categories.Count);
         Assert.All(FeatureCatalog.SettingsFeatures, feature => Assert.Contains(SettingsNavigation.Categories, category => category.Key == feature.Category));
+    }
+
+    [AvaloniaFact]
+    public void How_to_use_opens_specific_steps_and_reset_guidance_immediately()
+    {
+        using var fixture = new DesktopFixture();
+        var settings = new SettingsWindow(fixture.Shell.Settings, initialCategory: "Workspace");
+        settings.Show(fixture.Window);
+        try
+        {
+            settings.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            var link = Find<Button>(settings, "Help for Workspace exclusion patterns");
+            link.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            var guide = Assert.Single(settings.OwnedWindows.OfType<HelpWindow>());
+            guide.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("regex:^notes/", Find<TextBlock>(guide, "Tutorial step").Text);
+            Assert.Contains(guide.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.IsEffectivelyVisible && text.Text?.Contains("Reset category", StringComparison.Ordinal) == true);
+            guide.Close();
+        }
+        finally { settings.Close(); }
     }
 
     [AvaloniaTheory]

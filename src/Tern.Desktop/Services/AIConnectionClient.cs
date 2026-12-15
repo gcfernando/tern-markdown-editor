@@ -110,15 +110,15 @@ public sealed class AIConnectionClient : IDisposable
         {
             return await SendCoreAsync(endpoint, model, apiKey, request, provider, partial, workspaceId, timeoutSeconds, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        { throw new InvalidOperationException(AIConfig.Message("err.timedOut")); }
-        catch (HttpRequestException)
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        { throw new InvalidOperationException(AIConfig.Message("err.timedOut"), ex); }
+        catch (HttpRequestException ex)
         {
-            throw new InvalidOperationException(AIConfig.Message("err.connectionFailed"));
+            throw new InvalidOperationException(AIConfig.Message("err.connectionFailed"), ex);
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            throw new InvalidOperationException(AIConfig.Message("err.responseUnreadable"));
+            throw new InvalidOperationException(AIConfig.Message("err.responseUnreadable"), ex);
         }
     }
 

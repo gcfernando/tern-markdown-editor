@@ -80,7 +80,8 @@ public partial class MainWindow
         {
             if (Equals(action.Tag, "tab.closeAll")) action.IsEnabled = _shell.Tabs.Count > 0;
             else if (action.Tag is "tab.close" or "tab.closeRight" or "tab.closeOthers") action.IsEnabled = false;
-            else if ((Equals(action.Header, "Git") && context is DocumentTab or SideRow) || (Equals(action.Header, "Git history and changes…") && context is SideRow)) ApplyGitMenuState(action, context);
+            else if ((Equals(action.Header, "Git") && context is SideRow)
+                || (Equals(action.Header, "Git history and changes…") && context is DocumentTab or SideRow)) ApplyGitMenuState(action, context);
         }
         // The row's own menu also handles its surrounding item padding. Opening a menu
         // must not activate a Library entry or start a network request.
@@ -102,7 +103,7 @@ public partial class MainWindow
         ToolTip.SetTip(item, tip);
     }
 
-    /// <summary>Whether the Git submenu is usable for a tab or side-list row, and the tooltip that says why not.</summary>
+    /// <summary>Whether Git history is usable for a tab or side-list row, and the tooltip that explains its availability.</summary>
     internal (bool Enabled, string Tip) GitMenuState(object? context)
     {
         const string usable = "Read-only: look at earlier versions of this file. Nothing is changed.";

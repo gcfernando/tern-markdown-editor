@@ -59,8 +59,8 @@ public sealed class UiRefreshPerformanceTests(ITestOutputHelper output)
         counts.Clear();
         fixture.Shell.SetStatus("First notification", StatusSeverity.Info);
         fixture.Shell.SetStatus("Second notification", StatusSeverity.Warning);
-        Assert.Equal("Second notification", fixture.Window.StatusMessage.Text);
         Pump(fixture);
+        Assert.Contains("warnings", Avalonia.Automation.AutomationProperties.GetName(fixture.Window.ActivityButton));
         Assert.Equal(selection, (fixture.Window.Editor.SelectionStart, fixture.Window.Editor.SelectionLength));
         output.WriteLine("notifications: " + Describe(counts));
         Assert.Equal(0, counts.GetValueOrDefault(MainWindow.UiRefreshMetric.CommandAvailability));

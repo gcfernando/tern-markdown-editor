@@ -110,6 +110,22 @@ internal sealed class DesktopFixture : IDisposable
         Window.Show();
     }
 
+    internal static Tern.Desktop.Services.AIWorkspaceService WithLocalWriter(string directory)
+    {
+        new Tern.Desktop.Services.AIProfileStore(directory).Save([
+            new(Guid.NewGuid().ToString("N"), "Local writer", "ollama-chat", "http://localhost:11434/api/chat", "test-model")
+        ]);
+        return new Tern.Desktop.Services.AIWorkspaceService(directory, new EmptyCredentialStore(),
+            createClient: () => throw new InvalidOperationException("Opening Write with AI should not send a request."));
+    }
+
+    private sealed class EmptyCredentialStore : Tern.Desktop.Services.IAICredentialStore
+    {
+        public string? Read(string id) => null;
+        public void Save(string id, string secret) { }
+        public void Remove(string id) { }
+    }
+
     public string Docs { get; }
 
     public string AppData => Path.Combine(_root, "appdata");

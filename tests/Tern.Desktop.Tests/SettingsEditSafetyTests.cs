@@ -15,6 +15,37 @@ namespace Tern.Desktop.Tests;
 public sealed class SettingsEditSafetyTests
 {
     [AvaloniaTheory]
+    [InlineData("Folders to skip")]
+    [InlineData("Workspace exclusion patterns")]
+    public async Task Settings_reject_invalid_regex_and_apply_the_corrected_rule(string name)
+    {
+        using var fixture = new DesktopFixture();
+        var live = new AppSettings();
+        var window = new SettingsWindow(live, initialCategory: "Workspace");
+        window.Show(fixture.Window);
+        try
+        {
+            Find<TextBox>(window, "Find a setting").Text = name;
+            Pump(window);
+            var editor = Find<TextBox>(window, name);
+            editor.Text = "\nregex:[";
+            Pump(window);
+            Click(Find<Button>(window, "Apply"));
+            await Settle();
+            Assert.True(window.IsVisible);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                text => text.Text?.Contains($"{name}, line 2", StringComparison.Ordinal) == true);
+            editor.Text = "regex:^draft-[0-9]+$";
+            Pump(window);
+            Click(Find<Button>(window, "Apply"));
+            await Settle();
+            Assert.False(window.IsVisible);
+            Assert.Equal(["regex:^draft-[0-9]+$"], name == "Folders to skip" ? live.SkippedFolders : live.WorkspaceExclusions);
+        }
+        finally { await DiscardAndClose(window); }
+    }
+
+    [AvaloniaTheory]
     [InlineData("Find a setting", "font")]
     [InlineData("Editor font", "Consolas")]
     [InlineData("Workspace exclusion patterns", "drafts/**")]

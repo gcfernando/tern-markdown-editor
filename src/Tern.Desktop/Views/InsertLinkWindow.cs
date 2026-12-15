@@ -171,7 +171,11 @@ public sealed class InsertLinkWindow : Window
             save.IsVisible = local && _source is null;
             UpdateTarget();
         }
-        var choices = new StackPanel { [!StackPanel.SpacingProperty] = GuideParts.Space(4).ToBinding() };
+        var choices = new WrapPanel
+        {
+            [!WrapPanel.ItemSpacingProperty] = GuideParts.Space(16).ToBinding(),
+            [!WrapPanel.LineSpacingProperty] = GuideParts.Space(4).ToBinding()
+        };
         foreach (var type in new[] { "Web address", "Local file", "Heading in this document", "Workspace note" })
         {
             var choice = new RadioButton { Content = type, GroupName = "Link destination type", IsChecked = type == DestinationType };
@@ -214,10 +218,12 @@ public sealed class InsertLinkWindow : Window
             if (string.IsNullOrWhiteSpace(text)) text = HeadingInput.IsVisible && HeadingInput.SelectedItem is LinkDestinationChoice item ? item.Label : target;
             Close(new LinkInput(text ?? target, target, DestinationType == "Workspace note"));
         };
-        var fields = GuideParts.Vertical(GuideParts.Body("Link to"), choices, GuideParts.Caption("Link text (optional)"), LabelInput,
-            destinationLabel, field, _headingSearch, HeadingInput, _headingCount, _workspaceSearch, WorkspaceInput, _workspaceCount, _detailsBar, save);
+        var fields = GuideParts.Vertical(
+            GuideParts.Card(GuideParts.Vertical(GuideParts.Caption("Destination type"), choices,
+                destinationLabel, field, _headingSearch, HeadingInput, _headingCount, _workspaceSearch, WorkspaceInput, _workspaceCount, save)),
+            GuideParts.Caption("Display text (optional)"), LabelInput, _detailsBar);
         Content = GuideParts.Frame(GuideParts.Title("Insert link"), new ScrollViewer { Content = fields, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled }, GuideParts.Actions(InsertButton, cancel));
-        Opened += (_, _) => DestinationInput.Focus();
+        Opened += (_, _) => ((RadioButton)choices.Children[0]).Focus();
         Refresh();
     }
 

@@ -91,8 +91,13 @@ public sealed class MenuGroupingTests
                      CommandIds.RevealInExplorer, CommandIds.GitDiff, CommandIds.ReloadFromDisk,
                      CommandIds.ReviewSaveFragments, CommandIds.WorkspacePrivacy, CommandIds.ClearFileHistory,
                      CommandIds.ClearWorkspaceHistory, CommandIds.ReopenWithEncoding, CommandIds.ChangeEncoding, CommandIds.ChangeLineEnding,
-                     CommandIds.HeadingUp, CommandIds.HeadingDown, CommandIds.InsertTable, CommandIds.LibraryFiles, CommandIds.LibraryRecent })
+                     CommandIds.Heading1, CommandIds.InsertTable, CommandIds.LibraryFiles, CommandIds.LibraryRecent })
             Assert.Equal(actual[id], Assert.Single(help, entry => entry.Id == id).MenuPath);
+        foreach (var id in new[] { CommandIds.HeadingUp, CommandIds.HeadingDown, CommandIds.ToggleReference })
+        {
+            Assert.DoesNotContain(id, actual.Keys);
+            Assert.Null(Assert.Single(help, entry => entry.Id == id).MenuPath);
+        }
 
         static IEnumerable<(string id, string path)> Paths(MenuItem item, string parent)
         {
@@ -248,7 +253,7 @@ public sealed class MenuGroupingTests
         var tab = f.Shell.NewDocument("## Keep these words\n");
         Settle(f.Window);
         f.Window.EditorControl.CaretOffset = 5;
-        var heading = Command(Group(Root(f, "Format"), "Heading"), CommandIds.HeadingUp);
+        var heading = Command(Group(Root(f, "Format"), "Paragraph style"), CommandIds.Heading1);
         heading.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Settle(f.Window);
         Assert.Equal("# Keep these words\n", tab.CurrentText);
@@ -315,7 +320,7 @@ public sealed class MenuGroupingTests
             foreach (var label in name switch
             {
                 "File" => new[] { "Folders and workspaces", "Document actions", "History and recovery", "Encoding and line endings" },
-                "Format" => new[] { "Heading", "Table" },
+                "Format" => new[] { "Paragraph style", "Table" },
                 "View" => new[] { "Library views" },
                 _ => Array.Empty<string>(),
             })

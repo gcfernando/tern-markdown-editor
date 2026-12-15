@@ -16,9 +16,13 @@ public sealed class SettingsNavigationTests
         {
             Assert.Single(categories, category => category.Key == feature.Category);
             Assert.Contains(SettingsNavigation.Title(feature.Category), feature.Help.Category, StringComparison.Ordinal);
-            Assert.Contains(SettingsNavigation.Title(feature.Category), feature.Help.Steps[1], StringComparison.Ordinal);
+            Assert.Contains(SettingsNavigation.Title(feature.Category), feature.Help.Prerequisite, StringComparison.Ordinal);
+            Assert.Equal(feature.How, Assert.Single(feature.Help.Steps));
+            Assert.False(string.IsNullOrWhiteSpace(feature.Help.ExpectedResult));
+            Assert.False(string.IsNullOrWhiteSpace(feature.Help.Troubleshooting));
         });
-        Assert.Equal(61, FeatureCatalog.SettingsFeatures.Select(feature => feature.Property).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(FeatureCatalog.SettingsFeatures.Count,
+            FeatureCatalog.SettingsFeatures.Select(feature => feature.Property).Distinct(StringComparer.Ordinal).Count());
         string Category(string property) => Assert.Single(FeatureCatalog.SettingsFeatures, feature => feature.Property == property).Category;
         Assert.Equal("Editor", Category(nameof(AppSettings.EditorFontFamily)));
         Assert.Equal("Editor", Category(nameof(AppSettings.EditorFontSize)));

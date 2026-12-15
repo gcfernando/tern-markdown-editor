@@ -76,7 +76,11 @@ public sealed partial class MainWindow : Window, IDisposable
         UpdateResponsiveLayout();
         FocusButton.IsChecked = _focusMode;
         UpdatePanelRestoreButtons();
-        if (_shell.ViewMode == ViewMode.Reading) Preview.Focus(); else Editor.TextArea.Focus();
+        if (_shell.ViewMode == ViewMode.Reading)
+        {
+            if (!Preview.Focus()) ReadingOptionsButton.Focus();
+        }
+        else Editor.TextArea.Focus();
     }
 
     private void OnFocusClick(object? sender, RoutedEventArgs e) => ToggleFocusMode();
@@ -153,7 +157,7 @@ public sealed partial class MainWindow : Window, IDisposable
         ConfigureWelcome();
         ConfigureAuthoringToolbar();
         _shell.Activities.Changed += OnActivityChanged;
-        WireStatusHold();
+        OnActivityChanged(this, EventArgs.Empty);
         _shell.BannerChanged += OnBannerChanged;
         _shell.ErrorReportRequested += OnErrorReportRequested;
         _shell.SaveFragmentsReviewRequested += OnSaveFragmentsReviewRequested;
@@ -162,6 +166,7 @@ public sealed partial class MainWindow : Window, IDisposable
         SideList.AddHandler(PointerPressedEvent, TrackLibraryPointer, RoutingStrategies.Tunnel, handledEventsToo: true);
         SideList.AddHandler(KeyDownEvent, (_, _) => _libraryRightPress = false, RoutingStrategies.Tunnel);
         SideList.AddHandler(KeyDownEvent, OnLibraryDeleteKeyDown, RoutingStrategies.Tunnel);
+        SideList.AddHandler(KeyDownEvent, OnSideListActivateKeyDown, RoutingStrategies.Tunnel);
         FileTree.AddHandler(PointerPressedEvent, TrackLibraryPointer, RoutingStrategies.Tunnel, handledEventsToo: true);
         FileTree.AddHandler(KeyDownEvent, (_, _) => _libraryRightPress = false, RoutingStrategies.Tunnel);
         FileTree.AddHandler(KeyDownEvent, OnLibraryDeleteKeyDown, RoutingStrategies.Tunnel);
@@ -180,8 +185,8 @@ public sealed partial class MainWindow : Window, IDisposable
         _shell.Recent.Changed += OnRecentChanged;
         _shell.Recent.Renamed += OnRecentRenamed;
         ApplySettings();
-        ReloadAIConnections();
         ObserveAIConnections();
+        ReloadAIConnections();
         ApplyViewMode();
         ShowTab(_shell.ActiveTab);
         RefreshWorkspace();
@@ -247,7 +252,6 @@ public sealed partial class MainWindow : Window, IDisposable
         _libraryMotion?.Dispose();
         _inspectorMotion?.Dispose();
         _bannerMotion?.Dispose();
-        _statusMotion?.Dispose();
         _spellingCancellation?.Cancel();
         foreach (var cancellation in _headingRepairs.Values) cancellation.Cancel();
         _headingRepairs.Clear();
@@ -544,15 +548,6 @@ public sealed partial class MainWindow : Window, IDisposable
             case nameof(ShellViewModel.ViewMode):
                 ApplyViewMode();
                 break;
-            case nameof(ShellViewModel.StatusMessage):
-                if (_shell.StatusMessage == "Ready") _statusMotion?.CaptureExit();
-                StatusMessage.Text = _shell.StatusMessage;
-                ToolTip.SetTip(StatusMessageButton, _shell.StatusMessage.Length > 40 ? _shell.StatusMessage + " (open activity)" : "Open activity");
-                ApplyStatusSeverity();
-                if (_shell.StatusSeverity is StatusSeverity.Info or StatusSeverity.Success)
-                    MotionPolicy.Enter(StatusMessage, MotionPurpose.Notification);
-                else MotionPolicy.Stop(StatusMessage);
-                break;
             case nameof(ShellViewModel.ActiveDocumentState):
                 if (ReferenceEquals(_shown, _shell.ActiveTab)) UpdateProtection(_shown);
                 ScheduleUiRefresh(PendingUiRefresh.Status | PendingUiRefresh.Commands);
@@ -747,7 +742,7 @@ public sealed partial class MainWindow : Window, IDisposable
         Editor.TextArea.TextView.ScrollOffsetChanged += OnEditorScrolled;
         Editor.TextArea.SelectionChanged += (_, _) => { UpdateCaretStatus(); UpdateFindSelectionColors(); };
         Editor.AddHandler(KeyDownEvent, OnEditorKeyDown, RoutingStrategies.Tunnel);
-        Editor.TextArea.TextEntered += (_, e) => { if (e.Text == "[") TryShowWikiCompletion(); };
+        Editor.TextArea.TextEntered += OnSourceTextEntered;
         Editor.TextArea.TextView.CurrentLineBackground = null;
         ApplyEditorColors();
         UpdatePanelRestoreButtons();
@@ -1021,7 +1016,7 @@ public sealed partial class MainWindow : Window, IDisposable
             var options = new PreviewOptions
             {
                 ShowEmptyAnchorNames = AnchorNamesCheck.IsChecked == true,
-                PrepareBrowserLayout = BrowserLayoutCheck.IsChecked == true && TryGetPlatformHandle()?.HandleDescriptor == "HWND",
+                PrepareBrowserLayout = BrowserLayoutEnabled && TryGetPlatformHandle()?.HandleDescriptor == "HWND",
                 Profile = tab.Profile,
                 DocumentPath = tab.FilePath ?? tab.ResourceDocumentPath,
                 WorkspaceRoot = WorkspaceRootFor(tab),
@@ -1324,7 +1319,11 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         if (_windowClosed || _shown is null) return;
         if (EmptyText.IsVisible) { EmptyText.GetVisualDescendants().OfType<Button>().FirstOrDefault()?.Focus(); return; }
-        if (_shell.ViewMode == ViewMode.Reading) Preview.Focus(); else Editor.TextArea.Focus();
+        if (_shell.ViewMode == ViewMode.Reading)
+        {
+            if (!Preview.Focus()) ReadingOptionsButton.Focus();
+        }
+        else Editor.TextArea.Focus();
     }
 
     private void UpdateChrome()

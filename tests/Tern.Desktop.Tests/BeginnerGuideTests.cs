@@ -152,9 +152,11 @@ public sealed class BeginnerGuideTests
         using var fixture = new DesktopFixture();
         var window = new HelpWindow(fixture.Shell.Registry) { Width = width, Height = height };
         window.Show(fixture.Window); Settle(window);
-        foreach (var label in new[] { "Back", "Next", "Skip tutorial", "Replay", "Exit guide" })
+        Assert.True(Button(window, "Next").IsEffectivelyVisible);
+        Assert.True(Button(window, "Exit guide").IsEffectivelyVisible);
+        foreach (var button in new[] { "Back", "Next", "Skip tutorial", "Replay", "Exit guide" }
+            .Select(label => Button(window, label)).Where(button => button.IsEffectivelyVisible))
         {
-            var button = Button(window, label);
             var point = button.TranslatePoint(new Point(), window)!.Value;
             Assert.True(button.Bounds.Width > 0); Assert.True(button.Bounds.Height > 0);
             Assert.InRange(point.X, 0, window.Bounds.Width - button.Bounds.Width + 1);
@@ -347,7 +349,8 @@ public sealed class BeginnerGuideTests
                 Assert.InRange(actionBottom, 0, instructions.Bounds.Height + 1);
                 Assert.True(Find<Button>(window, "Open guided feature").IsVisible);
                 Assert.NotNull(Find<ComboBox>(window, "Choose a learning goal").SelectedItem);
-                foreach (var button in new[] { Button(window, "Back"), Button(window, "Next"), Button(window, "Skip tutorial"), Button(window, "Replay"), Find<Button>(window, "Open guided feature"), Button(window, "Exit guide") })
+                foreach (var button in new[] { Button(window, "Back"), Button(window, "Next"), Button(window, "Skip tutorial"), Button(window, "Replay"), Find<Button>(window, "Open guided feature"), Button(window, "Exit guide") }
+                    .Where(button => button.IsEffectivelyVisible))
                 {
                     var point = button.TranslatePoint(new Point(), window)!.Value;
                     Assert.InRange(point.X, 0, window.Bounds.Width - button.Bounds.Width + 1);

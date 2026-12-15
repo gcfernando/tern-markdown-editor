@@ -22,6 +22,7 @@ namespace Tern.Desktop.Views;
 public partial class MainWindow
 {
     private QuickPicker? _picker;
+    private bool _isCommandPalette;
     private WorkspaceSession? _pickerSearchWorkspace;
     private bool _pickerTracksWorkspaceFiles;
     private (bool Preparing, WorkspaceContentReadiness Readiness, bool Available, int Incomplete, string? PolicyBlock) _pickerSearchContentState;
@@ -127,7 +128,7 @@ public partial class MainWindow
         }
     }
 
-    private bool FocusNextRegion(bool backward)
+    private bool FocusNextRegion(bool backward, Control? currentRegion = null)
     {
         var tabEntry = TabStrip.GetVisualDescendants().OfType<ListBoxItem>().FirstOrDefault(item => item.IsSelected)
             ?? (Control?)this.FindControl<Button>("NewTabButton");
@@ -139,13 +140,13 @@ public partial class MainWindow
             ((Control)TabStrip.Parent!, tabEntry),
             (FindBar, FindBox),
             (EditorHost, Editor.TextArea),
-            (PreviewHost, Preview),
+            (PreviewHost, BrowserReading.IsVisible && BrowserReading.IsReady ? BrowserReading : Preview),
             (ReferenceEditor, ReferenceEditor.TextArea),
             (RightPanel, inspectorEntry)
         ];
         var available = regions.Where(region => region.Entry is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true }).ToArray();
         if (available.Length == 0) return false;
-        var current = Array.FindIndex(available, region => region.Region.IsKeyboardFocusWithin);
+        var current = Array.FindIndex(available, region => currentRegion is null ? region.Region.IsKeyboardFocusWithin : region.Region == currentRegion);
         var direction = backward ? -1 : 1;
         if (current < 0) current = backward ? 0 : -1;
         for (var step = 1; step <= available.Length; step++)
@@ -271,6 +272,8 @@ public partial class MainWindow
             Editor.Select(start, length);
             Editor.Focus();
         }
+        if (id == CommandIds.ToggleTaskAtCaret) { await ToggleTaskAtCaretAsync(); return; }
+        if (id == CommandIds.InsertCodeBlock) { await InsertCodeBlockAsync(); return; }
         if (id == CommandIds.FormatCodeBlock) { await FormatCurrentCodeBlockAsync(); return; }
         if (TableEditingService.Handles(id)) { await EditTableAsync(id); return; }
         if (id is CommandIds.OpenUrl or CommandIds.AskAI && !RequireNetwork()) return;
@@ -429,10 +432,10 @@ public partial class MainWindow
         if (_shown is not { IsReadOnly: false } tab) return;
         var snapshot = tab.Session.GetSnapshot();
         var source = snapshot.Text;
-        var caret = Editor.SelectionStart;
+        var caret = Editor.CaretOffset;
         var profile = tab.Profile;
         bool Current() => !_windowClosed && ReferenceEquals(tab, _shown) && !tab.IsReadOnly &&
-            tab.Session.IsCurrent(snapshot.Revision) && tab.Profile == profile && Editor.SelectionStart == caret;
+            tab.Session.IsCurrent(snapshot.Revision) && tab.Profile == profile && Editor.CaretOffset == caret;
         var analysis = CurrentDocumentAnalysis(tab);
         if (analysis is null && source.Length <= Tern.App.Documents.DocumentTab.AutomaticAnalysisCharacterLimit)
             analysis = await Task.Run(() => MarkdownAnalyzer.Analyze(source, profile));
@@ -447,7 +450,11 @@ public partial class MainWindow
         var indent = _shell.Settings.InsertSpacesForTab ? new string(' ', _shell.Settings.TabSize) : "\t";
         string? formatted;
         var newline = tab.Session.Format.NewLineText;
-        try { formatted = await Task.Run(() => CodeBlockFormatting.Local(target.Language, code, indent, newline)); }
+        try
+        {
+            formatted = await Task.Run(() => CodeBlockFormatting.Local(target.Language, target.Unindent(code, newline), indent, newline));
+            if (formatted is not null) formatted = target.Reindent(formatted, newline);
+        }
         catch (System.Text.Json.JsonException error)
         {
             if (Current()) _shell.StatusMessage = $"Check the JSON on code line {(error.LineNumber ?? 0) + 1} before formatting.";
@@ -456,7 +463,11 @@ public partial class MainWindow
         if (!Current()) return;
         if (formatted is null)
         {
-            if (!RequireNetwork()) return;
+            if (!CanRunCommand(CommandIds.AskAI))
+            {
+                _shell.StatusMessage = CommandDisabledReason(CommandIds.AskAI) ?? "Write with AI is unavailable.";
+                return;
+            }
             Editor.Select(target.Body.Start, target.Body.Length);
             ShowAIWritingPrompt(instruction: $"Format this {target.Language} code using conventional indentation and line breaks. Preserve identifiers, comments, literals, token order and meaning. Return the formatted code alone without surrounding Markdown fences.",
                 preferredScope: "Selected text", codeLanguage: target.Language);
@@ -477,23 +488,12 @@ public partial class MainWindow
 
         var text = Editor.Document.Text;
         var analysis = CurrentDocumentAnalysis(_shown);
-        if (id == CommandIds.ToggleTaskAtCaret && analysis is null)
-        {
-            _shell.StatusMessage = "Task analysis is unavailable or updating. Wait for analysis, or run it for this large note.";
-            return;
-        }
-        var result = id == CommandIds.InsertCodeBlock
-            ? FormattingService.InsertBlock(text, Editor.SelectionStart, Editor.SelectionLength, _shown.Session.Format.NewLineText, code: true, selectLanguage: true)
-            : FormattingService.Execute(id, text, Editor.SelectionStart, Editor.SelectionLength, analysis, _shown.Session.Format.NewLineText,
-            _shell.Settings.TabSize, _shell.Settings.InsertSpacesForTab);
-        if (result is not null)
-        {
-            ApplyEdit(result);
-            Editor.Focus();
-            if (_shell.Registry.TryGet(id, out var command)) _shell.StatusMessage = id == CommandIds.InsertCodeBlock
-                ? "Type the language over the selected label (for example, java), then move down to enter code."
-                : command.Title + " applied.";
-        }
+        var result = FormattingService.Execute(id, text, Editor.SelectionStart, Editor.SelectionLength,
+            analysis, _shown.Session.Format.NewLineText, _shell.Settings.TabSize, _shell.Settings.InsertSpacesForTab);
+        if (result is null) return;
+        ApplyEdit(result);
+        Editor.Focus();
+        if (_shell.Registry.TryGet(id, out var command)) _shell.StatusMessage = command.Title + " applied.";
     }
 
     private void SetMode(ViewMode mode)
@@ -535,8 +535,9 @@ public partial class MainWindow
 
     private void ShowPicker(string watermark, string initialText, Func<string, IReadOnlyList<PickerItem>> provider, Action<PickerItem> accept, string emptyText = "No matches", Func<string, string>? emptyTextProvider = null,
         Func<string, CancellationToken, Task<IReadOnlyList<PickerItem>>>? asyncProvider = null, Func<bool>? isCurrent = null, Func<string?>? errorProvider = null,
-        Func<string?>? scopeStatusProvider = null)
+        Func<string?>? scopeStatusProvider = null, bool commandPalette = false)
     {
+        _isCommandPalette = commandPalette;
         _resultActivationCancellation?.Cancel();
         _pickerSearchWorkspace = null;
         _pickerTracksWorkspaceFiles = false;
@@ -547,7 +548,7 @@ public partial class MainWindow
 
     private void ShowOverlay(Control panel)
     {
-        if (!ReferenceEquals(panel, _picker)) { _pickerSearchWorkspace = null; _pickerTracksWorkspaceFiles = false; }
+        if (!ReferenceEquals(panel, _picker)) { _isCommandPalette = false; _pickerSearchWorkspace = null; _pickerTracksWorkspaceFiles = false; }
         if (!IsOverlayOpen) _overlayReturnFocus = FocusManager?.GetFocusedElement() as Control;
         OverlayLayer.SizeChanged -= OnOverlaySizeChanged;
         OverlayLayer.SizeChanged += OnOverlaySizeChanged;
@@ -595,6 +596,7 @@ public partial class MainWindow
         _overlayReturnFocus = null;
         OverlayLayer.IsVisible = false;
         OverlayLayer.Children.Clear();
+        _isCommandPalette = false;
         _picker = null; // a reused picker's realized rows kept the closed tab reachable
         if (target?.Focus() != true && _shown is not null)
         {
@@ -631,7 +633,7 @@ public partial class MainWindow
                 {
                     Dispatcher.UIThread.Post(async () => await RunCommandAsync(id));
                 }
-            });
+            }, commandPalette: true);
 
     private static readonly SemaphoreSlim QuickOpenWorkers = new(2, 2);
     private readonly SemaphoreSlim _quickOpenGate = new(1, 1);
@@ -774,12 +776,12 @@ public partial class MainWindow
 
     private async Task OpenStoredUrlAsync(string url)
     {
-        if (!RequireNetwork()) return;
+        if (_windowClosed) return;
         string canonical;
         try { canonical = MarkdownUrlLoader.GetFetchAddress(url).AbsoluteUri; }
         catch (ArgumentException ex) { ShowOnlineOpenFailure(url, _shell.PlainProblem(ex)); return; }
         if (await _shell.FindOpenSourceAsync(canonical, online: true) is { } existing)
-        { _shell.ActiveTab = existing; return; }
+        { _shell.SelectTab(existing, TabActivationReason.User); return; }
         if (_onlineRequests.ContainsKey(canonical)) return;
         using var operation = new CancellationTokenSource();
         _onlineRequests.Add(canonical, operation);
@@ -789,16 +791,17 @@ public partial class MainWindow
         {
             _shell.StatusMessage = "Opening online file…";
             statusOperation.Report("Checking the local URL cache");
-            var document = await MarkdownUrlCache.ReadAsync(MarkdownUrlCache.Root(_shell.Paths.StateDirectory), canonical, operation.Token, includeAssets: false);
+            var document = await MarkdownUrlCache.ReadAsync(MarkdownUrlCache.Root(_shell.Paths.StateDirectory), canonical, operation.Token, includeAssets: false, allowPartial: true);
             if (document is null)
             {
+                if (!RequireNetwork()) { statusOperation.Cancel(); return; }
                 statusOperation.Report("Fetching the permitted online document");
                 document = await loader.LoadBundleAsync(canonical, operation.Token);
             }
             if (!_windowClosed && !operation.IsCancellationRequested)
             {
                 statusOperation.Complete(outcome: "Online source ready; opening cached document");
-                await OpenUrlDocumentAsync(document);
+                await OpenUrlDocumentAsync(document, cancellationToken: operation.Token);
                 if (await _shell.FindOpenSourceAsync(canonical, online: true) is not null && _onlineOpenFailure is { } failure && failure.Url == canonical)
                 {
                     if (ReferenceEquals(_shell.Banner, failure.Banner)) _shell.DismissBanner();
@@ -810,6 +813,11 @@ public partial class MainWindow
         catch (OperationCanceledException) { statusOperation.Cancel(); if (!_windowClosed) _shell.StatusMessage = "Online open canceled."; }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
         { statusOperation.Fail(ex.Message); if (!_windowClosed) ShowOnlineOpenFailure(canonical, Tern.App.Shell.UserProblem.Plain(ex)); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            statusOperation.Fail("Unexpected online open failure.");
+            if (!_windowClosed) _shell.ReportUnexpectedError("open the online file", ex);
+        }
         finally { _onlineRequests.Remove(canonical); }
     }
 
@@ -822,15 +830,15 @@ public partial class MainWindow
         _onlineOpenFailure = (url, _shell.Banner);
     }
 
-    internal async Task OpenUrlDocumentAsync(MarkdownUrlDocument downloaded, Tern.App.Shell.DuplicateOpenBehavior behavior = Tern.App.Shell.DuplicateOpenBehavior.Activate)
+    internal async Task OpenUrlDocumentAsync(MarkdownUrlDocument downloaded, Tern.App.Shell.DuplicateOpenBehavior behavior = Tern.App.Shell.DuplicateOpenBehavior.Activate,
+        CancellationToken cancellationToken = default)
     {
         using var statusOperation = _shell.BeginStatusOperation("Opening cached online document", downloaded.SuggestedFileName);
+        IDisposable? pendingLease = null;
         try
         {
             statusOperation.Report("Preparing the downloaded Markdown and cache identity");
-            var source = downloaded.SourceUrl.IdnHost.Equals("github.com", StringComparison.OrdinalIgnoreCase)
-                ? MarkdownUrlLoader.GetFetchAddress(downloaded.SourceUrl.AbsoluteUri).AbsoluteUri
-                : new UriBuilder(downloaded.SourceUrl) { Fragment = string.Empty }.Uri.AbsoluteUri;
+            var source = MarkdownUrlLoader.GetFetchAddress(downloaded.RequestedUrl ?? downloaded.SourceUrl.AbsoluteUri).AbsoluteUri;
             var existing = await _shell.FindOpenSourceAsync(source, online: true);
             if (existing is not null && behavior == Tern.App.Shell.DuplicateOpenBehavior.Activate)
             { _shell.ActiveTab = existing; statusOperation.Complete(outcome: "Existing online document activated"); return; }
@@ -843,14 +851,33 @@ public partial class MainWindow
             try
             {
                 if (downloaded.CachedPath is null)
-                    downloaded = await MarkdownUrlCache.WriteAsync(MarkdownUrlCache.Root(_shell.Paths.StateDirectory), downloaded.RequestedUrl ?? source, downloaded);
+                    downloaded = await MarkdownUrlCache.WriteAsync(MarkdownUrlCache.Root(_shell.Paths.StateDirectory), source, downloaded, cancellationToken);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                statusOperation.Fail(ex.Message);
-                _shell.StatusMessage = "Online document was not opened: its local cache could not be written.";
-                _dialogs?.ShowMessage("Cannot cache online document", _shell.PlainProblem(ex) + " Choose Download and Open to use another folder."); return;
+                downloaded = downloaded with
+                {
+                    Text = downloaded.OriginalText ?? downloaded.Text,
+                    Assets = new Dictionary<string, byte[]>(),
+                    Warnings = [.. downloaded.Warnings, "The local cache could not be written. Save As keeps the text."],
+                };
             }
+            if (_windowClosed) { statusOperation.Cancel(); return; }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (downloaded.CachedPath is { } preparedPath)
+            {
+                try { pendingLease = MarkdownUrlCache.AcquireLease(preparedPath); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    downloaded = downloaded with
+                    {
+                        CachedPath = null, WasCached = false, Text = downloaded.OriginalText ?? downloaded.Text,
+                        Warnings = [.. downloaded.Warnings, "Cached resources were unavailable. Save As keeps the text."],
+                    };
+                }
+            }
+            if (behavior == DuplicateOpenBehavior.Activate && await _shell.FindOpenSourceAsync(source, online: true) is { } activated)
+            { _shell.ActiveTab = activated; statusOperation.Complete(outcome: "Existing online document activated"); return; }
             Tern.App.Documents.DocumentTab? opened;
             if (choice == Tern.App.Shell.DuplicateOpenChoice.Replace && existing is not null)
             {
@@ -863,17 +890,18 @@ public partial class MainWindow
             opened.ResourceDocumentPath = downloaded.CachedPath;
             opened.IsCachedSource = downloaded.WasCached;
             opened.SourceWarnings = downloaded.Warnings;
-            if (downloaded.CachedPath is { } cachePath)
+            if (_cacheLeases.Remove(opened, out var oldLease)) oldLease.Dispose();
+            if (pendingLease is not null)
             {
-                if (_cacheLeases.Remove(opened, out var oldLease)) oldLease.Dispose();
-                _cacheLeases[opened] = MarkdownUrlCache.AcquireLease(cachePath);
+                _cacheLeases[opened] = pendingLease;
+                pendingLease = null;
             }
             // The immutable cache is the resource backing store. Keep compressed asset
             // bytes only until publication, rather than for the lifetime of every tab.
             opened.ResourceFiles = new Dictionary<string, byte[]>();
             UpdateChrome();
             await RebuildPreviewAsync();
-            try { _shell.Recent.AddUrl(downloaded.SourceUrl.AbsoluteUri); }
+            try { _shell.Recent.AddUrl(source); }
             catch (ArgumentException)
             {
                 statusOperation.Complete("The online document is open, but its address is too long to store in Recent.", true, "Online document opened with Recent warning");
@@ -885,15 +913,15 @@ public partial class MainWindow
                 : "Online file opened from a local cache. Use Download or Save As to keep a portable copy.";
             if (downloaded.Warnings.Count > 0)
             {
-                _shell.StatusMessage = $"Opened with {downloaded.Warnings.Count} missing asset(s). Retry Open from URL to fetch them again.";
-                _dialogs?.ShowMessage("Download partly completed", "The Markdown was opened, but these assets remain online. Retry Open from URL after correcting access or connection problems.\n\n" + string.Join("\n\n", downloaded.Warnings));
+                _shell.SetStatus("Online file opened with warnings. Open Activity for details.", StatusSeverity.Warning);
             }
             var warning = downloaded.Warnings.Count > 0 || _shell.Recent.LastSaveError is not null;
-            statusOperation.Complete(downloaded.Warnings.Count > 0 ? $"{downloaded.Warnings.Count} assets remain online; retry after fixing access." : _shell.Recent.LastSaveError?.Message,
+            statusOperation.Complete(downloaded.Warnings.Count > 0 ? string.Join("\n", downloaded.Warnings) : _shell.Recent.LastSaveError?.Message,
                 warning, warning ? "Online document opened with warning" : "Online document opened from local cache");
         }
         catch (OperationCanceledException) { statusOperation.Cancel(); throw; }
         catch (Exception ex) { statusOperation.Fail(ex.Message); throw; }
+        finally { pendingLease?.Dispose(); }
     }
 
     internal async Task DownloadUrlDocumentAsync(MarkdownUrlDocument document)
@@ -943,14 +971,16 @@ public partial class MainWindow
         var searchWorkspace = _shell.Workspace!;
         string? pageQuery = null;
         var pageOffset = 0;
+        var pageSize = _shell.Settings.WorkspaceSearchPageSize;
         SearchRevision? pageRevision = null;
         SearchPage? currentPage = null;
         string? pagePolicyRevision = null;
         bool CurrentWorkspace() => !_windowClosed && ReferenceEquals(searchWorkspace, _shell.Workspace) && _shell.OpenWorkspaces.Contains(searchWorkspace);
         void ResetPageForQuery(string query)
         {
-            if (pageQuery == query) return;
+            if (pageQuery == query && pageSize == _shell.Settings.WorkspaceSearchPageSize) return;
             pageQuery = query;
+            pageSize = _shell.Settings.WorkspaceSearchPageSize;
             pageOffset = 0;
             pageRevision = null;
             currentPage = null;
@@ -959,7 +989,7 @@ public partial class MainWindow
         {
             if (!CurrentWorkspace() || currentPage is not { Error: null } page || _picker is null
                 || _picker.State != PickerPresentationState.Results || pageQuery != (_picker.Input.Text ?? string.Empty)) return;
-            if (pagePolicyRevision != searchWorkspace.Snapshot.Policy?.Revision)
+            if (pagePolicyRevision != searchWorkspace.Snapshot.Policy?.Revision || pageSize != _shell.Settings.WorkspaceSearchPageSize)
             {
                 pageOffset = 0;
                 pageRevision = null;
@@ -967,7 +997,7 @@ public partial class MainWindow
                 return;
             }
             if (next && page.HasMore) pageOffset = checked(page.Offset + page.Hits.Count);
-            else if (!next && page.Offset > 0) pageOffset = Math.Max(0, page.Offset - 40);
+            else if (!next && page.Offset > 0) pageOffset = Math.Max(0, page.Offset - pageSize);
             else return;
             _picker.RefreshResults();
         }
@@ -996,7 +1026,7 @@ public partial class MainWindow
             try
             {
                 operation.Report("Searching indexed text and unsaved buffers");
-                var page = await searchWorkspace.SearchConsistentPageAsync(query, 40, requestedOffset, expectedRevision, token);
+                var page = await searchWorkspace.SearchConsistentPageAsync(query, pageSize, requestedOffset, expectedRevision, token);
                 token.ThrowIfCancellationRequested();
                 if (!CurrentWorkspace()) throw new OperationCanceledException(token);
                 if (requestedPolicy != searchWorkspace.Snapshot.Policy?.Revision)
@@ -1032,7 +1062,7 @@ public partial class MainWindow
                 picker.SuspendResults(blocked);
                 return;
             }
-            if (pagePolicyRevision != searchWorkspace.Snapshot.Policy?.Revision)
+            if (pagePolicyRevision != searchWorkspace.Snapshot.Policy?.Revision || pageSize != _shell.Settings.WorkspaceSearchPageSize)
             {
                 _shell.SetStatus("Workspace exclusions changed. Search again to choose a current result.", StatusSeverity.Info);
                 pageOffset = 0;
@@ -1590,7 +1620,7 @@ public partial class MainWindow
     {
         await new SettingsWindow(_shell.Settings, _shell.Registry, RunCommandAsync, AskGuideAIAsync,
             manageTemplates: owner => new ReportTemplatesWindow(_shell, Tern.App.Knowledge.ReportTemplateKind.Email).ShowDialog(owner),
-            configureAI: ShowAIConnectionsAsync, aiProfiles: () => _aiWorkspace.Profiles, initialCategory: initialCategory,
+            writingConnections: _aiWorkspace, configureAI: ShowAIConnectionsAsync, aiProfiles: () => _aiWorkspace.Profiles, initialCategory: initialCategory,
             answerAI: AnswerGuideQuestionAsync, workspaceConnections: () => _aiWorkspace.Connections, renameConnection: _aiWorkspace.Rename, deleteConnection: _aiWorkspace.Delete,
             commitTransactionAsync: async (apply, rollback) =>
             {

@@ -5,7 +5,6 @@ using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Tern.App.Settings;
 using Tern.App.Presentation;
-using Tern.Workspaces;
 using Tern.Markdown;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -58,8 +57,7 @@ public sealed class CommandSurfaceTests
         var menu = f.Window.FindControl<Menu>("ApplicationMenu")!;
         foreach (var (id, name) in new[]
         {
-            (CommandIds.ToggleSidebar, "Sidebar"), (CommandIds.ToggleRightPanel, "RightPanel"),
-            (CommandIds.ToggleReference, "ReferencePane")
+            (CommandIds.ToggleSidebar, "Sidebar"), (CommandIds.ToggleRightPanel, "RightPanel")
         })
         {
             var item = Entries(menu).Single(entry => Equals(entry.Tag, id));
@@ -76,6 +74,14 @@ public sealed class CommandSurfaceTests
         Assert.False(Entries(menu).Single(item => Equals(item.Tag, CommandIds.ToggleRightPanel)).IsChecked);
         await f.Window.RunCommandAsync(CommandIds.ToggleFocus);
         Assert.False(Entries(menu).Single(item => Equals(item.Tag, CommandIds.ToggleFocus)).IsChecked);
+
+        Assert.DoesNotContain(Entries(menu), item => Equals(item.Tag, CommandIds.ToggleReference));
+        var reference = f.Window.FindControl<Control>("ReferencePane")!;
+        Assert.False(reference.IsVisible);
+        await f.Window.RunCommandAsync(CommandIds.ToggleReference);
+        Assert.True(reference.IsVisible);
+        await f.Window.RunCommandAsync(CommandIds.ToggleReference);
+        Assert.False(reference.IsVisible);
     }
 
     [AvaloniaFact]
@@ -99,32 +105,34 @@ public sealed class CommandSurfaceTests
     }
 
     [AvaloniaFact]
-    public async Task Recent_submenu_limits_groups_opens_files_and_keeps_clear_last()
+    public async Task Recent_submenu_shows_three_actions_and_opens_files_from_more()
     {
         using var f = new DesktopFixture();
-        for (var index = 0; index < 12; index++)
-        {
-            f.Shell.Recent.AddFile(await f.WriteAsync($"recent-{index}.md", $"Document {index}"));
-            f.Shell.Recent.AddWorkspace(Path.Combine(f.Docs, $"workspace-{index}"));
-        }
+        f.Shell.Recent.AddWorkspace(Path.Combine(f.Docs, "workspace"));
         f.Shell.Recent.AddUrl("https://example.com/never-fetch-without-click.md");
-        var before = f.Shell.Tabs.Count;
         var menu = f.Window.FindControl<MenuItem>("OpenRecentMenu")!;
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent));
         var entries = menu.Items.OfType<MenuItem>().ToArray();
-        var recent = entries.Where(item => item.Tag is RecentEntry).ToArray();
-        Assert.Equal(10, recent.Count(item => ((RecentEntry)item.Tag!).Path.EndsWith(".md", StringComparison.Ordinal) && !((RecentEntry)item.Tag!).Path.StartsWith("https:", StringComparison.Ordinal)));
-        Assert.Equal(5, recent.Count(item => ((RecentEntry)item.Tag!).Path.Contains("workspace-", StringComparison.Ordinal)));
-        Assert.Contains(entries, item => Equals(item.Header, "More…"));
-        Assert.Equal(CommandIds.ClearRecent, entries[^1].Tag);
-        Assert.Equal(before, f.Shell.Tabs.Count);
-        var firstFile = recent.First(item => ((RecentEntry)item.Tag!).Path.EndsWith(".md", StringComparison.Ordinal) && !((RecentEntry)item.Tag!).Path.StartsWith("https:", StringComparison.Ordinal));
-        var path = ((RecentEntry)firstFile.Tag!).Path;
-        firstFile.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Assert.Equal(["More…", "Recently Discarded Drafts…", "Clear Recent History…"], entries.Select(item => item.Header));
+        Assert.IsType<Separator>(menu.Items[2]);
+        Assert.False(entries[0].IsEnabled);
+        Assert.False(entries[1].IsEnabled);
+
+        var path = await f.WriteAsync("recent.md", "Recently opened document");
+        f.Shell.Recent.AddFile(path);
+        menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent));
+        Assert.True(entries[0].IsEnabled);
+        entries[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var window = Assert.Single(f.Window.OwnedWindows.OfType<RecentFilesWindow>());
+        Dispatcher.UIThread.RunJobs();
+        var list = Assert.Single(window.GetVisualDescendants().OfType<ListBox>());
+        list.SelectedIndex = 0;
+        var open = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Open"));
+        open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         for (var attempt = 0; attempt < 100 && f.Shell.ActiveTab?.FilePath != path; attempt++)
-        { await Task.Delay(20); Dispatcher.UIThread.RunJobs(); }
+        { await Task.Delay(20, TestContext.Current.CancellationToken); Dispatcher.UIThread.RunJobs(); }
         Assert.Equal(path, f.Shell.ActiveTab?.FilePath);
-        Assert.Equal(await File.ReadAllTextAsync(path), f.Shell.ActiveTab!.CurrentText);
+        Assert.Equal("Recently opened document", f.Shell.ActiveTab!.CurrentText);
     }
 
     [AvaloniaFact]
@@ -270,7 +278,8 @@ public sealed class CommandSurfaceTests
             .Select(item => item.Tag as string).ToHashSet(StringComparer.Ordinal);
         var commandsOutsideMenu = f.Shell.Registry.Commands.Select(command => command.Id)
             .Where(id => !ids.Contains(id)).Order(StringComparer.Ordinal);
-        Assert.Equal([CommandIds.AIConnections, CommandIds.AskKnowledge, CommandIds.Welcome], commandsOutsideMenu);
+        Assert.Equal([CommandIds.AIConnections, CommandIds.AskKnowledge, CommandIds.HeadingDown,
+            CommandIds.HeadingUp, CommandIds.Welcome, CommandIds.ToggleReference], commandsOutsideMenu);
     }
 
     [AvaloniaFact]

@@ -6,6 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Tern.App.Commands;
 using Tern.App.Shell;
 
 namespace Tern.Desktop.Tests;
@@ -13,7 +14,7 @@ namespace Tern.Desktop.Tests;
 public sealed class TabContextTests
 {
     [AvaloniaFact]
-    public async Task Saved_tab_context_copies_and_reveals_its_path_and_reopens_a_closed_file()
+    public async Task Saved_tab_context_copies_and_reveals_its_path_and_go_reopens_a_closed_file()
     {
         using var fixture = new DesktopFixture();
         var path = await fixture.WriteAsync("target.md", "# Target");
@@ -34,7 +35,8 @@ public sealed class TabContextTests
         Settle(fixture);
         Assert.DoesNotContain(target, fixture.Shell.Tabs);
         Assert.Equal("Other unsaved work", fixture.Shell.ActiveTab!.CurrentText);
-        Action("tab.reopen").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        menu.Close();
+        await fixture.Window.RunCommandAsync(CommandIds.ReopenClosedTab);
         for (var attempt = 0; attempt < 100 && fixture.Shell.ActiveTab?.FilePath != path; attempt++)
         { await Task.Delay(10, TestContext.Current.CancellationToken); Settle(fixture); }
         Assert.Equal(path, fixture.Shell.ActiveTab!.FilePath);
@@ -82,9 +84,11 @@ public sealed class TabContextTests
         var menu = owner.ContextMenu!;
         menu.Open(owner);
         Dispatcher.UIThread.RunJobs();
-        Assert.Equal(["tab.rename", "tab.copyPath", "tab.reveal", "tab.git", "tab.reopen", "tab.close", "tab.closeAll", "tab.closeRight", "tab.closeOthers"],
+        Assert.Equal(["tab.rename", "tab.copyPath", "tab.reveal", null, "tab.close", "tab.closeAll", "tab.closeRight", "tab.closeOthers"],
             menu.Items.OfType<MenuItem>().Select(item => item.Tag));
+        Assert.IsType<Separator>(menu.Items[3]);
         Assert.IsType<Separator>(menu.Items[5]);
+        Assert.Equal(2, menu.Items.OfType<Separator>().Count());
         var action = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Tag, tag));
         action.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Settle(fixture);

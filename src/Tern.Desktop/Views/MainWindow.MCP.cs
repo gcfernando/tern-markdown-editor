@@ -1,4 +1,3 @@
-using Tern.App.Commands;
 using Tern.App.Shell;
 using Tern.Desktop.Services;
 
@@ -10,19 +9,20 @@ public partial class MainWindow
     {
         ReloadAIConnections();
         if (ConnectMcpUnavailableReason() is { } reason) { _shell.SetStatus(reason, StatusSeverity.Info); return; }
-        var tab = _shown!;
-        var snapshot = tab.Session.GetSnapshot();
-        var caret = Math.Clamp(Editor.CaretOffset, 0, snapshot.Text.Length);
-        var selectionStart = Math.Clamp(Editor.SelectionStart, 0, snapshot.Text.Length);
-        var selectionLength = Editor.IsEffectivelyVisible ? Math.Clamp(Editor.SelectionLength, 0, snapshot.Text.Length - selectionStart) : 0;
-        var line = Editor.Document.GetLineByOffset(Math.Min(caret, Editor.Document.TextLength)).LineNumber;
-        var isPrivate = tab.FilePath is { Length: > 0 } path && _shell.WorkspaceForPath(path)?.IsPrivate == true;
+        var tab = _shown is { IsReadOnly: false } editable ? editable : null;
+        var snapshot = tab?.Session.GetSnapshot();
+        var length = snapshot?.Text.Length ?? 0;
+        var caret = Math.Clamp(Editor.CaretOffset, 0, length);
+        var selectionStart = Math.Clamp(Editor.SelectionStart, 0, length);
+        var selectionLength = tab is not null && Editor.IsEffectivelyVisible ? Math.Clamp(Editor.SelectionLength, 0, length - selectionStart) : 0;
+        var line = tab is null ? 0 : Editor.Document.GetLineByOffset(Math.Min(caret, Editor.Document.TextLength)).LineNumber;
+        var isPrivate = _shown?.FilePath is { Length: > 0 } path && _shell.WorkspaceForPath(path)?.IsPrivate == true;
         var servers = _aiWorkspace.Connections.Where(c => ConnectionKinds.IsMcp(c.Kind)).ToArray();
         var preferred = _aiWorkspace.SelectedConnection is { } selected && ConnectionKinds.IsMcp(selected.Kind) ? selected.Id : null;
 
         bool Apply(MCPAnswer answer, string question, MCPInsertMode mode)
         {
-            if (_windowClosed || !_shell.Tabs.Contains(tab) || tab.IsReadOnly) return false;
+            if (_windowClosed || tab is null || snapshot is null || !_shell.Tabs.Contains(tab) || tab.IsReadOnly) return false;
             var current = tab.Session.GetSnapshot();
             // If the note changed while the wizard ran, the answer is added at the saved position and never replaces text.
             var unchanged = tab.Session.IsCurrent(snapshot.Revision);
@@ -35,7 +35,7 @@ public partial class MainWindow
         }
 
         using var runner = new MCPAnswerRunner(_aiWorkspace);
-        var host = new MCPConnectHost(_aiWorkspace, servers, preferred, tab.DisplayName, line, selectionLength > 0, isPrivate, _shell.Settings.OfflineMode, Apply,
+        var host = new MCPConnectHost(_aiWorkspace, servers, preferred, tab?.DisplayName ?? "", line, selectionLength > 0, isPrivate, _shell.Settings.OfflineMode, Apply,
             (id, token) => Task.Run(() => runner.ListWizardMethodsAsync(id, token), token), runner);
         await new MCPConnectWindow(host).ShowDialog(this);
     }

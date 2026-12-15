@@ -155,7 +155,8 @@ public partial class MainWindow
             && (context.Policy != _shell.Settings.RemoteImages || context.Offline != _shell.Settings.OfflineMode
                 || context.Allowed != _imageAccess.Allows(context.DocumentKey)))
             ClearPreviewResources();
-        RefreshCommandAvailability();
+        RefreshAICommandState();
+        WritingPanel?.RefreshAvailability();
         if (_shell.Settings.OfflineMode) foreach (var request in _onlineRequests.Values.ToArray()) request.Cancel();
         if (_shown is null) ClearRemoteImageConsent();
     }

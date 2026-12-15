@@ -110,6 +110,9 @@ internal static class GuideQuestionPrompt
                 .OrderByDescending(item => item.Name.Length).FirstOrDefault();
             if (named.Command is not null) return named.Command.Id;
         }
+        if (Has("saved") && Has("connection", "connections", "provider", "copilot", "mcp")
+            && Has("invalid", "unsupported", "load", "loaded", "open", "read", "denied", "recover", "restore"))
+            return FeatureCatalog.SavedConnectionRecovery.Id;
         if (PrefersOffline(question, cancellationToken)) return "help.offline";
         if (Has("help") && Has("window") && Has("maximize", "maximise", "fullscreen", "full", "restore"))
             return "help.windowSize";
@@ -123,6 +126,8 @@ internal static class GuideQuestionPrompt
             return "help.shortcuts";
         if (Has("git") && Has("compare", "comparison", "changes", "change", "diff", "history"))
             return CommandIds.GitDiff;
+        if (GuideQuery.IsRecentFilesRequest(words))
+            return CommandIds.LibraryRecent;
         if (Has("table") && Has("column") && Has("add", "adding", "insert", "inserting", "new", "create"))
             return "help.tableColumns";
         if (Has("checklist") || Has("task") && Has("create", "make", "add", "write", "list"))
@@ -226,6 +231,8 @@ internal static class GuideQuestionPrompt
         if (!CanAnswer(registry, question, cancellationToken) && (candidates is null || candidates.Count == 0 || !IsFollowUp(question, cancellationToken)))
             throw new InvalidOperationException(ScopeMessage);
         var features = candidates ?? Relevant(registry, question, cancellationToken);
+        if (features.FirstOrDefault()?.Id == FeatureCatalog.SavedConnectionRecovery.Id)
+            features = [FeatureCatalog.SavedConnectionRecovery];
         var ending = UserQuestionHeader + question;
         var prefix = GuideHeading;
         var budget = sendCharacters - ending.Length - AIRequest.Create(AIPurpose.Help, Instructions, "").CharacterCount;
@@ -267,7 +274,7 @@ internal static class GuideQuestionPrompt
             }
             return answer with { Features = selected, Text = FormatForQuestion(selected, question, cancellationToken) };
         }
-        return new("The response did not identify a verifiable guide. Try naming the Tern command or describing the result you want.", [], false);
+        return new(AIConfig.Message("err.guideUnverifiedReply"), [], false);
     }
 
     internal static bool TryResolve(CommandRegistry registry, GuideQuestionRequest plan, string response, [NotNullWhen(true)] out GuideQuestionAnswer? answer)
@@ -317,10 +324,10 @@ internal static class GuideQuestionPrompt
     internal static string FormatForQuestion(IReadOnlyList<FeatureHelp> features, string question, CancellationToken token)
     {
         if (IsCommandLookup(question, token) && features.Count > 0)
-            return string.Join("\n\n", features.Select(item => $"**{item.MenuPath}**\n\n{item.Description}"));
+            return string.Join("\n\n", features.Select(item => $"**{item.MenuPath ?? item.Name}**\n\n{item.Description}"));
         if (features is [var feature] && feature.MarkdownExample is { } example &&
             RawWords(question, token).Any(word => word is "example" or "examples" or "sample"))
-            return $"Type this in Source\n\n```markdown\n{example}\n```\n\nIn Reading it appears as {example}.";
+            return AIConfig.Message("ui.guideExampleRendering", ("example", example));
         return Format(features);
     }
 

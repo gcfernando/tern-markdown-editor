@@ -164,10 +164,13 @@ public partial class MainWindow
     {
         if (id == CommandIds.ExploreNotes) return ExploreUnavailableReason() is null;
         if (id == CommandIds.ConnectWithMcp) return ConnectMcpUnavailableReason() is null;
-        if (_shell.Settings.OfflineMode && id is CommandIds.OpenUrl or CommandIds.AskAI) return false;
+        if (id == CommandIds.AskAI && _aiWorkspace.WritingUnavailableReason is not null) return false;
+        if (_shell.Settings.OfflineMode && id == CommandIds.OpenUrl) return false;
         if (id == CommandIds.Rename) return _shown is { CanRename: true } && DocumentCommandPolicy.CanExecute(id, context);
         if (Tern.App.Editing.TableEditingService.Handles(id))
-            return DocumentCommandPolicy.CanExecute(id, context) && TableCommandDisabledReason(id) is null;
+            return DocumentCommandPolicy.CanExecute(id, context)
+                && (id == CommandIds.TableFormat && _shown is { IsAnalysisDeferred: false } tab && CurrentDocumentAnalysis(tab) is null
+                    || TableCommandDisabledReason(id) is null);
         return DocumentCommandPolicy.CanExecute(id, context);
     }
 
@@ -184,20 +187,15 @@ public partial class MainWindow
         return _aiWorkspace.Connections.Any(c => c.CanWrite) ? null : "Add an AI connection first.";
     }
 
-    private string? ConnectMcpUnavailableReason()
-    {
-        if (_shell.Settings.OfflineMode) return "Offline mode blocks MCP and AI. Turn Offline off to connect.";
-        if (_shown is null) return "Open a note first.";
-        if (_shown.IsReadOnly) return "This note is read-only. Open an editable note.";
-        if (!_aiWorkspace.Connections.Any(c => ConnectionKinds.IsMcp(c.Kind))) return AIConfig.Message("err.addMcpFirst");
-        return _aiWorkspace.Connections.Any(c => c.CanWrite) ? null : "Add an AI connection first, so Tern can write the answer.";
-    }
+    private string? ConnectMcpUnavailableReason() =>
+        _aiWorkspace.HasMcpConnection ? null : AIConfig.Message("err.addMcpFirst");
 
     private string? CommandDisabledReason(string id)
     {
         if (id == CommandIds.ExploreNotes) return ExploreUnavailableReason();
         if (id == CommandIds.ConnectWithMcp) return ConnectMcpUnavailableReason();
-        if (_shell.Settings.OfflineMode && id is CommandIds.OpenUrl or CommandIds.AskAI)
+        if (id == CommandIds.AskAI && _aiWorkspace.WritingUnavailableReason is { } reason) return reason;
+        if (_shell.Settings.OfflineMode && id == CommandIds.OpenUrl)
             return "Offline mode blocks this connection. Turn Offline off to connect.";
         if (id == CommandIds.Rename && _shown is { CanRename: false })
             return "Download a local copy before renaming this online note.";
@@ -234,11 +232,17 @@ public partial class MainWindow
         }
         if (id == CommandIds.ConnectWithMcp)
         {
-            ToolTip.SetTip(control, ConnectMcpUnavailableReason() ?? "Ask a question and add the answer from an MCP server to this note.");
+            ToolTip.SetTip(control, ConnectMcpUnavailableReason() ?? "Choose an MCP server and review a method before running it.");
             ToolTip.SetShowOnDisabled(control, true);
             return;
         }
-        if (_shell.Settings.OfflineMode && id is CommandIds.OpenUrl or CommandIds.AskAI)
+        if (id == CommandIds.AskAI)
+        {
+            ToolTip.SetTip(control, CommandDisabledReason(id) ?? command.Title);
+            ToolTip.SetShowOnDisabled(control, true);
+            return;
+        }
+        if (_shell.Settings.OfflineMode && id == CommandIds.OpenUrl)
         {
             ToolTip.SetTip(control, "Offline mode blocks this connection. Turn Offline off to connect.");
             ToolTip.SetShowOnDisabled(control, true);

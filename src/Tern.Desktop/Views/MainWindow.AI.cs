@@ -12,6 +12,7 @@ using Tern.App.Shell;
 using Tern.Desktop.Services;
 using Tern.Domain.Text;
 using Avalonia.Threading;
+using System.Net.NetworkInformation;
 
 namespace Tern.Desktop.Views;
 
@@ -19,6 +20,8 @@ public partial class MainWindow
 {
     private readonly AIWorkspaceService _aiWorkspace;
     private FileSystemWatcher? _aiWatcher;
+    private bool _networkAvailable;
+    private readonly DispatcherTimer _writingRetryTimer = new();
     private readonly DispatcherTimer _aiReloadTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
     internal Action<CancellationToken>? BeforeAIReviewDiff { get; set; }
 
@@ -34,16 +37,35 @@ public partial class MainWindow
         try
         {
             _aiWorkspace.Reload();
-            RefreshMenuState();
-            WritingPanel?.RefreshConnections(_aiWorkspace);
+            if (_aiWorkspace.LoadProblem is { } problem) ReportConnectionLoadProblem(problem);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
-        { _shell.StatusMessage = "AI connections could not be loaded: " + _shell.PlainProblem(ex); }
+        { ReportConnectionLoadProblem(ConnectionTroubleshooting.SavedSettingsProblem("connection", ex)); }
+    }
+
+    private void ReportConnectionLoadProblem(string problem)
+    {
+        // Keep the status brief and put the reason and recovery steps in Activity.
+        const string summary = "Some AI connection settings could not be opened.";
+        var help = ConnectionTroubleshooting.For("AI connections", "Start", problem);
+        _shell.SetStatus(summary, StatusSeverity.Error);
+        _shell.Activities.Post(summary, ActivitySeverity.Error,
+            [new BannerAction("Help with this error", () => HelpWindow.ShowFor(this, () => CreateHelpWindow(), troubleshooting: help))],
+            problem + " Reopen AI connections to retry. Use Help with this error for recovery steps.", showDetailsInline: true);
     }
 
     private void ObserveAIConnections()
     {
-        _aiWorkspace.SelectionChanged += OnGlobalAISelectionChanged;
+        _aiWorkspace.Reloaded += OnWorkspaceAIConnectionsReloaded;
+        _aiWorkspace.WritingAvailabilityChanged += OnWritingAvailabilityChanged;
+        _networkAvailable = NetworkInterface.GetIsNetworkAvailable();
+        _aiWorkspace.NetworkAvailable ??= () => _networkAvailable;
+        NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+        _writingRetryTimer.Tick += (_, _) =>
+        {
+            RefreshAICommandState();
+            WritingPanel?.RefreshAvailability();
+        };
         AIConnectionManager.ConnectionsChanged += OnSavedAIConnectionsChanged;
         IntegrationProfileStore.ConnectionsChanged += OnSavedAIConnectionsChanged;
         _aiReloadTimer.Tick += (_, _) => { _aiReloadTimer.Stop(); if (!_windowClosed) ReloadAIConnections(); };
@@ -75,25 +97,73 @@ public partial class MainWindow
 
     private void StopObservingAIConnections()
     {
-        _aiWorkspace.SelectionChanged -= OnGlobalAISelectionChanged;
+        _aiWorkspace.Reloaded -= OnWorkspaceAIConnectionsReloaded;
+        _aiWorkspace.WritingAvailabilityChanged -= OnWritingAvailabilityChanged;
+        NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+        _writingRetryTimer.Stop();
         AIConnectionManager.ConnectionsChanged -= OnSavedAIConnectionsChanged;
         IntegrationProfileStore.ConnectionsChanged -= OnSavedAIConnectionsChanged;
         _aiReloadTimer.Stop();
         _aiWatcher?.Dispose();
     }
 
-    private void OnGlobalAISelectionChanged(object? sender, EventArgs e)
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_windowClosed) return;
+            _networkAvailable = e.IsAvailable;
+            RefreshAICommandState();
+            WritingPanel?.RefreshAvailability();
+        });
+
+    private void OnWritingAvailabilityChanged(object? sender, EventArgs e) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_windowClosed) return;
+            RefreshAICommandState();
+            WritingPanel?.RefreshAvailability();
+        });
+
+    private void RefreshAICommandState()
     {
-        if (Dispatcher.UIThread.CheckAccess()) { if (!_windowClosed) ReloadAIConnections(); }
-        else QueueAIRefresh();
+        RefreshCommandAvailability();
+        RefreshAuthoringState();
+        if (_isCommandPalette) _picker?.RefreshResults();
+        _writingRetryTimer.Stop();
+        if (_aiWorkspace.WritingRetryDeadline is { } deadline)
+        {
+            _writingRetryTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp((deadline - DateTimeOffset.UtcNow).TotalMilliseconds, 50, 60_000));
+            _writingRetryTimer.Start();
+        }
+    }
+
+    private void OnWorkspaceAIConnectionsReloaded(object? sender, EventArgs e)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnWorkspaceAIConnectionsReloaded(sender, e));
+            return;
+        }
+        if (_windowClosed) return;
+        RefreshAICommandState();
+        WritingPanel?.RefreshConnections(_aiWorkspace);
+        if (_aiWorkspace.ActiveWriter is { } writer) _ = RefreshWriterConfigurationAsync(writer.Id);
+    }
+
+    private async Task RefreshWriterConfigurationAsync(string writerId)
+    {
+        await _aiWorkspace.CheckWritingConfigurationAsync(writerId);
+        if (!_windowClosed) _aiWorkspace.NotifyWritingAvailabilityChanged();
     }
 
     private void SelectAIConnection(string id)
     {
         try { _aiWorkspace.Select(id); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { _shell.StatusMessage = "The AI choice is active for this session, but could not be saved: " + _shell.PlainProblem(ex); }
-        ReloadAIConnections();
+        {
+            _shell.StatusMessage = "The AI choice could not be saved: " + _shell.PlainProblem(ex);
+            OnWorkspaceAIConnectionsReloaded(this, EventArgs.Empty);
+        }
     }
 
     private async Task ShowAIConnectionsAsync(Window owner)
@@ -114,7 +184,6 @@ public partial class MainWindow
         if (!RequireNetwork()) return;
         if (_shown is not { IsReadOnly: false } tab || !CanRunCommand(CommandIds.AskAI)) return;
         _writingWindow?.Close();
-        ReloadAIConnections();
         HideOverlay();
         var snapshot = tab.Session.GetSnapshot();
         var selection = (Start: Editor.SelectionStart, Length: Editor.IsEffectivelyVisible ? Editor.SelectionLength : 0);

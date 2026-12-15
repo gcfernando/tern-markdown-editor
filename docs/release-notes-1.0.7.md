@@ -2,6 +2,13 @@
 
 ## Changed
 
+- MCP setup accepts a Streamable HTTP URL or a local stdio command, with a template for the local Azure DevOps server.
+- Reading resizes with the available space in Reading, Split and Focus modes. The Inspector gives unused backlink space to document links.
+- Reading starts with native layout. On Windows, **Use browser layout for HTML** enables WebView2 for the session. If the browser fails, Reading returns to the native preview and offers **Retry browser layout**.
+- Open online Library files with one click or Enter. Asset and cache warnings appear in Activity, and a cache write failure can still open the Markdown text.
+- The URL, Insert link, Activity, AI service selection and Learn dialogs have clearer action placement. Format and View menus remove the redundant heading, styled Source and Reference Pane items.
+- **Insert Code Block** and typing three backticks on a new line open a language picker. Task toggling uses the active cursor, table formatting keeps cell content, and Source task markers keep a consistent line height while typing.
+
 - AI model pickers and Reasoning choices use the selected connection's runtime catalog and capability metadata. The single Reasoning dropdown starts at Provider default. Shared overrides use the exact advertised values and available display labels. Search either model field by name or enter its exact ID. Use recommended pair restores the proposed models. When the service omits reasoning choices, use Custom value to enter a documented setting and validate it before saving.
 - Fast and Smart proposals use reported text-generation support and input limits, with catalog order used when those details are unavailable. The wizard explains the basis of the proposal. Users can change either model and validate it.
 - Native Ollama Check connection also reads details for the selected or proposed pair, once per distinct model. Read selected model details refreshes the current selections. Reopening saved settings reuses stored capabilities.

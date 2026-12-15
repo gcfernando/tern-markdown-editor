@@ -7,9 +7,14 @@ namespace Tern.App.Shell;
 public sealed partial class ShellViewModel
 {
     private static readonly string[] DatabaseSuffixes = ["", "-wal", "-shm", "-journal"];
+    private static readonly TimeSpan DiscardedDraftRetention = TimeSpan.FromDays(7);
 
     private string[] _privateRoots = [];
+    private readonly Dictionary<Guid, DateTime> _discardedDraftDates = [];
+    private bool _hasUnreadableDiscardedDrafts;
     public RecoveryStore DiscardedDrafts { get; }
+    public bool HasRecentlyDiscarded => _hasUnreadableDiscardedDrafts
+        || _discardedDraftDates.Values.Any(date => date >= DateTime.UtcNow - DiscardedDraftRetention);
     public event Func<WorkspaceSession, Task>? PrivateWorkspaceCleanup;
 
     private void RememberPrivateRoot(string root) =>
@@ -34,7 +39,10 @@ public sealed partial class ShellViewModel
         {
             var entries = store.Scan();
             foreach (var entry in entries.Entries.Where(entry => entry.Record.OriginalPath is { } path && workspace.IsInside(path)))
+            {
                 if (!store.Retire(entry.Record.SessionId)) throw new IOException("An old secondary copy could not be removed from " + store.DirectoryPath);
+                if (ReferenceEquals(store, DiscardedDrafts)) _discardedDraftDates.Remove(entry.Record.SessionId);
+            }
             if (entries.Corrupt.Count > 0)
                 throw new IOException("Private mode is active, but unreadable older recovery copies cannot be associated with a workspace. Review recovery storage before assuming all old copies were removed. Unreadable copies were kept.");
         }
@@ -102,11 +110,27 @@ public sealed partial class ShellViewModel
     public RecoveryScan RecentlyDiscarded()
     {
         var scan = DiscardedDrafts.Scan();
-        var cutoff = DateTime.UtcNow.AddDays(-7);
+        var cutoff = DateTime.UtcNow - DiscardedDraftRetention;
         foreach (var entry in scan.Entries.Where(entry => entry.Record.SavedAtUtc < cutoff))
             if (!DiscardedDrafts.Retire(entry.Record.SessionId))
                 SetStatus("Tern could not remove an old discarded draft. Check that you can write to Tern's data folder.", StatusSeverity.Warning);
-        return new RecoveryScan(scan.Entries.Where(entry => entry.Record.SavedAtUtc >= cutoff).ToArray(), scan.Corrupt);
+        var current = scan.Entries.Where(entry => entry.Record.SavedAtUtc >= cutoff).ToArray();
+        _discardedDraftDates.Clear();
+        foreach (var entry in current) _discardedDraftDates[entry.Record.SessionId] = entry.Record.SavedAtUtc;
+        _hasUnreadableDiscardedDrafts = scan.Corrupt.Count > 0;
+        return new RecoveryScan(current, scan.Corrupt);
+    }
+
+    public async Task<int> ClearDiscardedDraftsAsync(IReadOnlyList<RecoveryEntry> reviewed)
+    {
+        var cleared = 0;
+        foreach (var entry in reviewed)
+        {
+            if (!(await DiscardedDrafts.RetireIfUnchangedAsync(entry.Record).ConfigureAwait(true)).Retired) continue;
+            _discardedDraftDates.Remove(entry.Record.SessionId);
+            cleared++;
+        }
+        return cleared;
     }
 
     public DocumentTab ReopenDiscarded(RecoveryRecord record)
@@ -130,6 +154,7 @@ public sealed partial class ShellViewModel
             var record = new RecoveryRecord(tab.Session.Id, tab.FilePath ?? tab.RecoveredFromPath, tab.DisplayName, snapshot.Revision,
                 DateTime.UtcNow, tab.Session.Baseline?.Sha256, tab.Session.Format, snapshot.Text, tab.IsExternalDraft, tab.SourceUrl);
             await DiscardedDrafts.WriteCheckpointAsync(record).ConfigureAwait(true);
+            _discardedDraftDates[record.SessionId] = record.SavedAtUtc;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

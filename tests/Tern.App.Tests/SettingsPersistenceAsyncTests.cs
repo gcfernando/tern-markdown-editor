@@ -7,6 +7,32 @@ namespace Tern.App.Tests;
 public sealed class SettingsPersistenceAsyncTests
 {
     [Fact]
+    public void New_preferences_round_trip_alongside_legacy_settings_and_regex_rules()
+    {
+        using var directory = new TempDir();
+        var store = new SettingsStore(directory.Path);
+        store.Save(new AppSettings { DefaultCodeLanguage = "C#", PromptForTypedCodeFence = false,
+            WorkspaceSearchPageSize = 1, LibrarySearchPageSize = 73,
+            SkippedFolders = ["bin", @"regex:^build-\d+$"], WorkspaceExclusions = ["archive/", "regex:[.]draft[.]md$"] });
+
+        var saved = store.Load();
+        Assert.Equal("csharp", saved.DefaultCodeLanguage);
+        Assert.False(saved.PromptForTypedCodeFence);
+        Assert.Equal(10, saved.WorkspaceSearchPageSize);
+        Assert.Equal(73, saved.LibrarySearchPageSize);
+        Assert.Equal(["bin", @"regex:^build-\d+$"], saved.SkippedFolders);
+        Assert.Equal(["archive/", "regex:[.]draft[.]md$"], saved.WorkspaceExclusions);
+
+        File.WriteAllText(store.FilePath, """{"WordWrap":false}""");
+        var legacy = store.Load();
+        Assert.False(legacy.WordWrap);
+        Assert.True(legacy.PromptForTypedCodeFence);
+        Assert.Equal("text", legacy.DefaultCodeLanguage);
+        Assert.Equal(40, legacy.WorkspaceSearchPageSize);
+        Assert.Equal(50, legacy.LibrarySearchPageSize);
+    }
+
+    [Fact]
     public async Task Settings_store_persists_a_deep_snapshot_after_a_locked_file_becomes_available()
     {
         using var directory = new TempDir();

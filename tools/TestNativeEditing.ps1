@@ -56,10 +56,20 @@ function Start-OwnedProcess([int]$run, [string[]]$documents) {
         stderr=$process.StandardError.ReadToEndAsync()
         clock=$clock; startupMilliseconds=$null
         samples=[Collections.Generic.List[object]]::new()
-        automationReadMilliseconds=[Collections.Generic.List[double]]::new()
+        automationReadMilliseconds=[Collections.Generic.List[double]]::new(); window=$null
     }
     $runs.Add($entry)
     return $entry
+}
+
+function Find-OwnedWindow([int]$processId) {
+    $owner = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $processId)
+    $mainWindow = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ClassNameProperty, 'MainWindow')
+    $condition = [System.Windows.Automation.AndCondition]::new($owner, $mainWindow)
+    return [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
+        [System.Windows.Automation.TreeScope]::Children, $condition)
 }
 
 function Start-OwnedApplication([int]$run) {
@@ -82,16 +92,13 @@ function Start-OwnedApplication([int]$run) {
         })
         if ($working -gt 2048 -or $private -gt 3072) { throw 'Task-owned native process exceeded the predeclared resource cap.' }
         $trace = Join-Path $evidence "startup-$run.json"
-        if ($DocumentCount -eq 1000 -and $process.MainWindowHandle -ne [IntPtr]::Zero) {
-            if ($null -eq $root) {
-                $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
-                if ($root.Current.ProcessId -ne $process.Id) { throw 'Automation window does not belong to the task-owned process.' }
-            }
+        if ($null -eq $root) { $root = Find-OwnedWindow $process.Id }
+        if ($DocumentCount -eq 1000 -and $null -ne $root) {
             $probe = [Diagnostics.Stopwatch]::StartNew()
             [void]$root.Current.BoundingRectangle
             $entry.automationReadMilliseconds.Add($probe.Elapsed.TotalMilliseconds)
         }
-        if ($process.MainWindowHandle -ne [IntPtr]::Zero -and (Test-Path -LiteralPath $trace)) {
+        if ($null -ne $root -and (Test-Path -LiteralPath $trace)) {
             $startup = $null
             try {
                 $startup = [IO.File]::ReadAllText($trace) | ConvertFrom-Json
@@ -102,8 +109,7 @@ function Start-OwnedApplication([int]$run) {
                 $transientStartupReads.Add($_.Exception.Message)
             }
             if ($null -ne $startup -and 'startup-complete-dispatch' -in @($startup.phases.phase)) {
-                $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
-                if ($root.Current.ProcessId -ne $process.Id) { throw 'Automation window does not belong to the task-owned process.' }
+                $entry.window = $root
                 $entry.startupMilliseconds = $entry.clock.Elapsed.TotalMilliseconds
                 if ($entry.startupMilliseconds -gt $limit * 1000) { throw 'Native startup exceeded the predeclared time limit.' }
                 if ($DocumentCount -eq 1000 -and ($entry.automationReadMilliseconds.Count -eq 0 -or
@@ -150,7 +156,8 @@ function Get-EditorValue($root) {
 }
 
 function Close-OwnedApplication($entry) {
-    if (-not $entry.process.CloseMainWindow() -or -not $entry.process.WaitForExit(15000)) {
+    $entry.window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    if (-not $entry.process.WaitForExit(15000)) {
         throw 'The packaged application did not close normally.'
     }
     if ($entry.process.ExitCode -ne 0) { throw "Packaged application exit code: $($entry.process.ExitCode)" }

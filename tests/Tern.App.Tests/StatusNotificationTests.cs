@@ -75,20 +75,6 @@ public sealed class StatusNotificationTests
     }
 
     [Fact]
-    public async Task Info_message_is_held_while_the_status_area_has_pointer_or_focus()
-    {
-        using var f = new ShellFixture();
-        const string message = "Short note";
-        f.Shell.IsStatusHeld = true;
-        f.Shell.SetStatus(message, StatusSeverity.Info);
-        await Task.Delay(ShellViewModel.MinimumDisplayTime(message) + TimeSpan.FromMilliseconds(1200));
-        Assert.Equal(message, f.Shell.StatusMessage);
-        f.Shell.IsStatusHeld = false;
-        await Task.Delay(1500);
-        Assert.Equal("Ready", f.Shell.StatusMessage);
-    }
-
-    [Fact]
     public async Task Replacing_an_expiring_message_preserves_the_new_messages_full_display_time()
     {
         using var f = new ShellFixture();

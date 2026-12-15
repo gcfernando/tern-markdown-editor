@@ -21,6 +21,74 @@ public sealed class AIConnectionWizardTests
 {
     private static readonly string[] ExpectedMessageRoles = ["system", "user"];
 
+    [AvaloniaTheory]
+    [InlineData(650, 540)]
+    [InlineData(1100, 770)]
+    public async Task Saved_profile_errors_align_with_help_and_open_the_exact_error(int width, int height)
+    {
+        using var fixture = new DesktopFixture();
+        var directory = fixture.Shell.Paths.SettingsDirectory;
+        File.WriteAllText(new AIProfileStore(directory).FilePath, "{ broken");
+        using var window = new AIConnectionsWindow(directory, new Vault()) { Width = width, Height = height };
+        window.Show(fixture.Window);
+        Pump(window);
+        var status = Find<TextBlock>(window, "AI connection status");
+        var help = Assert.Single(window.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Help with this error"));
+        Assert.True(help.IsEffectivelyVisible);
+        var helpOrigin = help.TranslatePoint(default, window)!.Value;
+        var errorOrigin = status.TranslatePoint(default, window)!.Value;
+        Assert.InRange(Math.Abs(helpOrigin.X - errorOrigin.X), 0, 1);
+        Assert.True(errorOrigin.Y >= helpOrigin.Y + help.Bounds.Height);
+        Assert.True(status.Bounds.Width > 0);
+        Assert.Equal(Avalonia.Media.TextWrapping.Wrap, status.TextWrapping);
+
+        Click(help);
+        var guide = Assert.Single(window.OwnedWindows.OfType<HelpWindow>());
+        Pump(guide);
+        var tutor = Assert.Single(guide.GetVisualDescendants().OfType<HelpTutorView>());
+        Assert.Contains("on Start", tutor.Question.Text);
+        Assert.Contains(status.Text!, tutor.Question.Text);
+        for (var attempt = 0; attempt < 50 && !tutor.Transcript.IsVisible; attempt++)
+        {
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+            Pump(guide);
+        }
+        Assert.Contains("known-good backup", tutor.Transcript.Text);
+        Assert.Contains("%APPDATA%", tutor.Transcript.Text);
+        Assert.Contains("ai-connections.json", tutor.Transcript.Text);
+        Assert.Contains("Check writing connection", tutor.Transcript.Text);
+        var relatedGuides = Assert.Single(tutor.GetVisualDescendants().OfType<Expander>(), control =>
+            Equals(control.Header, "Related installed guides"));
+        Assert.True(relatedGuides.IsEffectivelyVisible);
+        relatedGuides.IsExpanded = true;
+        Pump(guide);
+        var reference = Assert.Single(tutor.GetVisualDescendants().OfType<Button>(), button =>
+            Equals(button.Content, "Show lesson · Recover saved AI, Copilot and MCP connection settings"));
+        Click(reference);
+        Pump(guide);
+        Assert.Contains(guide.GetVisualDescendants().OfType<TextBlock>(), block =>
+            block.IsEffectivelyVisible && block.Text?.Contains("Recover saved AI, Copilot and MCP connection settings", StringComparison.Ordinal) == true);
+        guide.Close();
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void Activity_keeps_a_plain_language_explanation_when_saved_connections_cannot_be_read()
+    {
+        using var fixture = new DesktopFixture(directory =>
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(new AIProfileStore(directory).FilePath, "{ invalid");
+            return new AIWorkspaceService(directory, new Vault());
+        });
+
+        var failure = Assert.Single(fixture.Shell.Activities.Items, item => item.ShowDetailsInline);
+        Assert.Equal(Tern.App.Shell.ActivityState.Failed, failure.State);
+        Assert.Contains("invalid or unsupported format", failure.Details);
+        Assert.Contains("original files were kept", failure.Details);
+        Assert.Equal("Help with this error", Assert.Single(failure.Actions).Label);
+    }
+
     [AvaloniaFact]
     public void New_connection_starts_with_the_active_service_and_its_own_defaults()
     {

@@ -48,7 +48,8 @@ public class FeatureDiscoveryTests
         await Settle();
         var guide = Assert.Single(window.OwnedWindows.OfType<HelpWindow>());
         Assert.Contains(guide.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Wrap long lines");
-        Assert.Contains("Settings", Find<TextBlock>(guide, "Tutorial step").Text, StringComparison.Ordinal);
+        Assert.Contains("Settings", Find<TextBlock>(guide, "Before you start").Text, StringComparison.Ordinal);
+        Assert.Contains("Check Wrap long lines", Find<TextBlock>(guide, "Tutorial step").Text, StringComparison.Ordinal);
         guide.Close();
         window.Close();
         var discard = Assert.Single(window.OwnedWindows.OfType<PromptWindow>());

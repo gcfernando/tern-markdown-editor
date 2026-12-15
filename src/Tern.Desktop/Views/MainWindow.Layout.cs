@@ -22,14 +22,12 @@ public partial class MainWindow
     private SurfaceMotion? _libraryMotion;
     private SurfaceMotion? _inspectorMotion;
     private SurfaceMotion? _bannerMotion;
-    private SurfaceMotion? _statusMotion;
 
     private void ConfigureSurfaceMotion()
     {
         _libraryMotion = new(Sidebar, ChromeMotionLayer, ReturnFromChrome);
         _inspectorMotion = new(RightPanel, ChromeMotionLayer, ReturnFromChrome);
         _bannerMotion = new(NotificationBanner, ChromeMotionLayer, ReturnFromChrome);
-        _statusMotion = new(StatusMessage, ChromeMotionLayer, ReturnFromChrome);
         MotionPolicy.Changed += OnMotionPolicyChanged;
     }
 
@@ -44,7 +42,6 @@ public partial class MainWindow
         _libraryMotion?.Cancel();
         _inspectorMotion?.Cancel();
         _bannerMotion?.Cancel();
-        _statusMotion?.Cancel();
     }
 
     internal bool LibraryAutoCollapsed => _libraryAutoCollapsed;

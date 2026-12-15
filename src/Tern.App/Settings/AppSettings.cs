@@ -93,6 +93,12 @@ public sealed class AppSettings
     public int AutoSaveIdleSeconds { get; set; } = 30;
     public ExportPreferences ExportPreferences { get; set; } = new();
 
+    public bool PromptForTypedCodeFence { get; set; } = true;
+    // Retain the saved value for compatibility with versions that expose this preference.
+    public string DefaultCodeLanguage { get; set; } = "text";
+    public int WorkspaceSearchPageSize { get; set; } = 40;
+    public int LibrarySearchPageSize { get; set; } = 50;
+
     public int TabSize { get; set; } = 4;
 
     /// <summary>Whether the Tab key inserts spaces (true) or a tab character.</summary>
@@ -168,6 +174,9 @@ public sealed class AppSettings
         EditorLineHeight = Bounded(EditorLineHeight, 1, 2, 1.16);
         ColumnRulerPosition = Math.Clamp(ColumnRulerPosition, 40, 240);
         ReadingWidth = Bounded(ReadingWidth, 360, 1600, 760);
+        DefaultCodeLanguage = FenceLanguages.SourceLanguage(DefaultCodeLanguage) ?? "text";
+        WorkspaceSearchPageSize = Math.Clamp(WorkspaceSearchPageSize, 10, 100);
+        LibrarySearchPageSize = Math.Clamp(LibrarySearchPageSize, 10, 100);
         TabSize = Math.Clamp(TabSize, 1, 16);
         AutoSaveIdleSeconds = Math.Clamp(AutoSaveIdleSeconds, 30, 3600);
         ExportPreferences ??= new();
@@ -183,9 +192,12 @@ public sealed class AppSettings
         if (string.IsNullOrWhiteSpace(PreviewFontFamily)) PreviewFontFamily = new AppSettings().PreviewFontFamily;
 
         KeyBindings ??= [];
-        WorkspaceExclusions ??= [];
+        WorkspaceExclusions = WorkspaceExclusions is null ? [] : [.. WorkspaceExclusions.Where(pattern => !string.IsNullOrWhiteSpace(pattern))];
         SkippedFolders = SkippedFolders is null ? [.. DefaultSkippedFolders]
-            : [.. SkippedFolders.Select(name => name.Trim().Trim('/', '\\')).Where(name => name.Length > 0 && name.IndexOfAny(['/', '\\', '*', '?']) < 0).Distinct(StringComparer.OrdinalIgnoreCase)];
+            : [.. SkippedFolders.Where(name => name is not null).Select(name => name.Trim())
+                .Select(name => IgnoreRules.IsExpression(name) ? name : name.Trim('/', '\\'))
+                .Where(name => name.Length > 0 && (IgnoreRules.IsExpression(name) || name.IndexOfAny(['/', '\\', '*', '?']) < 0))
+                .Distinct(StringComparer.Ordinal)];
         RemoteImageTrustedFiles ??= [];
         if (!Enum.IsDefined(Theme)) Theme = ThemeChoice.System;
         if (!TextEncodingIds.IsSupported(DefaultEncoding)) DefaultEncoding = TextEncodingKind.Utf8;

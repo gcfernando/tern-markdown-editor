@@ -9,6 +9,7 @@ public partial class MainWindow
 {
     private bool _workspacePrivacyPending;
     private bool _clearHistoryPending;
+    private bool _clearDiscardedPending;
 
     private async Task ChangeWorkspacePrivacyAsync(WorkspaceSession? requested = null)
     {
@@ -73,13 +74,40 @@ public partial class MainWindow
         {
             var scan = _shell.RecentlyDiscarded();
             if (scan.Corrupt.Count > 0) _shell.SetStatus("Some discarded drafts could not be unlocked or read. Their files were kept.", StatusSeverity.Warning);
-            ShowPicker("Recently discarded drafts — kept for seven days", "",
+            ShowPicker("Filter drafts by name…", "",
                 query => scan.Entries.Where(entry => entry.Record.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase))
                     .Select(entry => new PickerItem(entry.Record.DisplayName,
                         entry.Record.SavedAtUtc.ToLocalTime().ToString("g", System.Globalization.CultureInfo.CurrentCulture) + " · opens an unsaved copy", "", entry.Record)).ToArray(),
-                item => { if (item.Payload is RecoveryRecord record) _shell.ReopenDiscarded(record); });
+                item => { if (item.Payload is RecoveryRecord record) _shell.ReopenDiscarded(record); },
+                scopeStatusProvider: () => scan.Corrupt.Count == 0 ? "Recently discarded drafts · kept for seven days"
+                    : "Recently discarded drafts · Some copies could not be read and were kept.");
+            if (scan.Entries.Count > 0) _picker!.AddAction("Clear discarded drafts…", () => _ = ClearDiscardedDraftsAsync(scan));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { _shell.SetStatus("Discarded drafts could not be read: " + _shell.PlainProblem(ex), StatusSeverity.Error); }
+    }
+
+    private async Task ClearDiscardedDraftsAsync(RecoveryScan scan)
+    {
+        if (_clearDiscardedPending) return;
+        _clearDiscardedPending = true;
+        try
+        {
+            if (await PromptWindow.AskAsync(this, "Clear discarded drafts",
+                $"Permanently remove all {scan.Entries.Count} readable discarded draft copies shown in this tool? This includes drafts hidden by the search filter. This cannot be undone.",
+                ["Cancel", "Clear drafts"], 0, 0, 1) != 1) return;
+            HideOverlay();
+            var cleared = await _shell.ClearDiscardedDraftsAsync(scan.Entries);
+            if (_windowClosed) return;
+            RefreshRecentMenu();
+            if (cleared < scan.Entries.Count)
+            {
+                ShowDiscardedDrafts();
+                _shell.SetStatus($"Cleared {cleared} of {scan.Entries.Count} discarded drafts. Some copies could not be safely removed. Review the list and retry.", StatusSeverity.Warning);
+            }
+            else
+                _shell.SetStatus($"Cleared {cleared} discarded drafts.", StatusSeverity.Success);
+        }
+        finally { _clearDiscardedPending = false; }
     }
 }

@@ -1,3 +1,4 @@
+using Avalonia;
 using System.Diagnostics;
 using System.Text.Json;
 using Avalonia.Automation;
@@ -75,14 +76,17 @@ public sealed class CopilotWizardModelTests
                 Assert.Contains($"Enter '{effort}'", Find<TextBlock>(window, "Copilot connection status").Text);
                 var errorHelp = Button(window, "Help with this error");
                 Assert.True(errorHelp.IsEffectivelyVisible);
-                var modelActions = Assert.IsType<Grid>(errorHelp.Parent);
-                Assert.Contains(modelActions, Button(window, "Use recommended pair").GetVisualAncestors());
-                Assert.Equal(0, Grid.GetColumn(errorHelp));
-                Assert.Equal(1, Grid.GetColumn(Assert.IsType<WrapPanel>(Button(window, "Use recommended pair").Parent)));
+                var message = Find<TextBlock>(window, "Copilot connection status");
+                Pump(window);
+                var helpOrigin = errorHelp.TranslatePoint(default, window)!.Value;
+                var errorOrigin = message.TranslatePoint(default, window)!.Value;
+                Assert.InRange(Math.Abs(helpOrigin.X - errorOrigin.X), 0, 1);
+                Assert.True(errorOrigin.Y >= helpOrigin.Y + errorHelp.Bounds.Height);
                 Click(window, "Help with this error");
                 var help = Assert.Single(window.OwnedWindows.OfType<HelpWindow>());
                 var tutor = Assert.Single(help.GetVisualDescendants().OfType<HelpTutorView>());
-                Assert.Contains("correct a custom reasoning value", tutor.Question.Text, StringComparison.Ordinal);
+                Assert.Contains("Choose models", tutor.Question.Text, StringComparison.Ordinal);
+                Assert.Contains(message.Text!, tutor.Question.Text, StringComparison.Ordinal);
                 help.Close();
                 Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text =>
                     text.IsEffectivelyVisible && text.Text?.Contains("is not a reported reasoning level", StringComparison.Ordinal) == true);

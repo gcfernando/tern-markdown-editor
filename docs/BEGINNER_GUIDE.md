@@ -2,7 +2,7 @@
 
 Tern works with ordinary text files containing Markdown. Local notes need no account or internet connection; remote pictures, URL imports and optional connections have separate [network behavior](privacy.md).
 
-Press `F1` to open **Learn Tern**. Its fifteen lessons remain open while you practise. Reading a lesson does not save, send or change a note; the action you deliberately choose does that.
+Press `F1` to open **Learn Tern**. Tern University lessons remain open while you practise. Reading a lesson does not save, send or change a note; the action you deliberately choose does that.
 
 ![Ask and learn explains connection setup while offline Guides remain available](images/gui/tutor-setup-paper.png)
 
@@ -20,7 +20,7 @@ The `#` makes a heading. `Ctrl+2` shows source beside reading preview. Other tab
 
 ## 2. Open an existing file
 
-Press `Ctrl+O` and choose Markdown. Tern does not convert it into a private file format. Keep a backup when experimenting with important notes. Existing files can still have unsaved edits in their tabs.
+Press `Ctrl+O` and choose Markdown. Tern does not convert it into a private file format. Keep a backup when experimenting with important notes. Existing files can still have unsaved edits in their tabs. To revisit a file, choose **File → Open Recent → More…**, filter by name or path, and click an available file. If you closed a draft with **Don't save**, check **Recently Discarded Drafts…** in the same menu for a seven-day safety copy.
 
 ## 3. Open a Markdown link
 
@@ -43,7 +43,7 @@ Select words and use `Ctrl+B` for bold or `Ctrl+I` for italic. Format also inser
 
 Place the cursor on a paragraph and choose **Format → Paragraph style → Heading 2** to make it a section heading. Choose **Normal text** to turn it back into a paragraph. Select several lines to change them together. The Format menu shows a check beside the style that applies across the selection.
 
-Use **Inline code** for a name inside a sentence. For a whole example select the lines and choose **Code block** on the toolbar. Type the language over the selected label and press Down to reach your code. For the HTML page containing a PHP script, type `php`. The HTML tags, PHP keywords and quoted text have different colours. **F1 → Learn Tern** has the accepted labels in the Code block guide.
+Use **Inline code** for a name inside a sentence. For a whole example select the lines and choose **Code block** on the toolbar. Choose a language in the picker and select Insert code block. The caret moves inside the fence. For the HTML page containing a PHP script, type `php`. The HTML tags, PHP keywords and quoted text have different colours. **F1 → Learn Tern** has the accepted labels in the Code block guide.
 
 To tidy an existing example, click inside its code and choose **Format → Format Code Block**. Try the HTML page containing the PHP greeting first. Tern indents that example in place. If **Write with AI** opens for another language, choose a connection and review the proposed whitespace changes before applying them. **Edit → Undo** restores the previous layout.
 
@@ -67,7 +67,7 @@ Choose a File export command, select format and destination and review readiness
 
 ## 10. Print
 
-`Ctrl+P` opens the formatted print preview. Choose All, Current page or Pages in the paginated preview, then Open selected PDF. Press `Ctrl+P` in your PDF reader to choose a printer and settings. Physical printer behavior needs separate acceptance.
+`Ctrl+P` opens the formatted print preview. Choose **All**, **Current page** or **Pages**, then **Print…** to select a Windows printer and copies. Choose **Open selected PDF…** if you prefer to print from a PDF reader.
 
 ## 11. Recover interrupted work
 
@@ -87,11 +87,25 @@ AI is optional. Local writing, preview and export do not require an AI account. 
 
 ## 15. Connect and review a request
 
-Open Settings → AI connections → Manage AI connections. Follow **Choose service → Configure connection → Validate and save**. Enter a connection name, exact model ID and required key. **Validate connection** sends a fixed test message to check the selected endpoint, model and authentication; it sends no note, but provider usage may apply. Read success or the error, then **Save connection**. Saving alone makes no request and does not prove the settings work. Saved keys use Windows Credential Manager. Select the saved API or Copilot connection through the **AI** entry for writing, or expand **Try your own message (optional)** in setup to review and send a separate question. Select a paragraph in Source and press **F9**. Choose **Improve selected text** or enter your own instruction. Check **Selected text** and the connection, then choose **Generate for review**. Apply only the changes you want. Undo restores the previous draft. Guide questions do not automatically include your note.
+Open **Edit → Settings → AI connections → Manage AI connections**. Choose **Add a new connection**, select **Next**, and choose a service. For an API connection, follow **Connect**, **Choose models**, **Large input** and **Review and save**. Enter the required credential, discover the available models, and review the Fast and Smart choices. **Validate connection** sends synthetic test messages and may incur provider usage. Choose **Save connection** after the check passes. Windows Credential Manager stores the credential.
 
-The **AI service** menu includes **GitHub Copilot** and **MCP server** alongside APIs. It offers the appropriate setup fields for your choice. Use **Create connection** for a new profile; select any saved connection to modify, validate or delete it. API and Copilot connections appear in the **Connection** list of **Write with AI**. Copilot needs installed native copilot.exe, Copilot access and a fine-grained token with Copilot Requests permission. Choose **Edit → Connect with MCP** for an MCP connection. Connect and discover explicitly, then review the tool, exact JSON arguments and consent before running it once; external effects may not be undoable. MCP cannot generate a note. The writing composer puts the instruction first and shows the text scope and model below it. If no writing connection is saved, choose **Set up connection**. Copilot requests have an 8,192-character complete-request limit and do not accept @mentions or CLI commands. Live services are not certified merely by local protocol tests. Read [privacy and connections](privacy.md#optional-ai-connections), then continue with the [user guide](user-guide.md).
+Select a paragraph in Source and press **F9**. In **Write with AI**, choose **Improve selected text** or enter your own instruction. Check the connection and **Selected text** scope, then choose **Generate for review**. Use **Apply changes** to accept the reviewed edits. Undo restores the previous draft.
 
-For the current controls, both themes, recovery and conflict review, see the [GUI task guide](gui-tasks.md). Help → Ask & learn has its own connection choice. It sends no note text by default; Use selected text explicitly previews an optional selection before sending.
+The service list also includes GitHub Copilot and MCP server. Copilot needs the native CLI, Copilot access and a fine-grained token with Copilot Requests permission. Use **Edit → Connect with MCP** to review and run an MCP tool call. See [AI connection setup](ai-configuration.md) and [privacy and connections](privacy.md#optional-ai-connections).
+
+Press **F1** and open the **Ask & learn** tab for questions about Tern itself. Select **Use offline guides only**, then choose **Find guide steps** to use the installed guides. A service receives your current question and candidate guide descriptions when you choose **Send question**. Tern leaves your open notes, selections and file paths out of the request.
+
+## 16. Add a table column
+
+In Source or Split, place the caret in the table cell next to the new column. Choose **Format → Table → Insert Column Right** or **Insert Column Left**. Fill in the new heading and cells, then check the table in Reading. Use Undo to reverse the insertion.
+
+## 17. Start from a template
+
+Choose **File → New from Template…**, select a template, and choose **Use template**. Replace the sample fields in the new draft, then save it with a name and destination. The template and your other tabs stay available. See [templates and daily notes](user-guide.md#templates-and-daily-notes).
+
+## 18. Search across your notes
+
+Open a named workspace and choose **Edit → Find in Workspace…**. Type one or two distinctive words. Use quotes for an exact phrase, or try a filter such as `title:launch` or `tag:project`. Select a matching result to open the note at that location. If results are incomplete, check the indexing status, workspace scope and exclusion rules.
 
 
 ### Version 1.0.4 workflows

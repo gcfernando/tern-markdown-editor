@@ -23,8 +23,8 @@ public sealed class CopilotConnectionWindow : Window
         var executable = Field($"Installed native {AIConfig.Current.Copilot.ExecutableName}", CopilotTextClient.DefaultExecutable);
         var model = Field("Copilot model", ""); model.MaxLength = AIConfig.Limit("copilot.modelLength"); model.IsVisible = false;
         var fastModel = Field("Fast model", ""); fastModel.IsVisible = false; fastModel.MaxLength = model.MaxLength;
-        var fastPick = AIModelSelectionPanel.CreatePicker("Search or choose the Fast model");
-        var smartPick = AIModelSelectionPanel.CreatePicker("Search or choose the Smart model");
+        var fastPick = SearchablePicker.Create("Search or choose the Fast model");
+        var smartPick = SearchablePicker.Create("Search or choose the Smart model");
         AutomationProperties.SetName(fastPick, "Fast model choice"); AutomationProperties.SetName(smartPick, "Smart model choice");
         var reasoning = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(reasoning, "Reasoning effort");
@@ -79,16 +79,11 @@ public sealed class CopilotConnectionWindow : Window
             (executable.Text ?? "", model.Text ?? "", fastModel.Text ?? "", effort, token.Text ?? "", sendLimit.Value, profiles.LimitsJson);
         int page = 0;
         CancellationTokenSource? operation = null;
-        var reasoningHelp = AIModelSelectionPanel.ErrorHelp(this, () => page switch
-        {
-            1 when customSelected && ReasoningProblem() is not null => "How do I correct a custom reasoning value for my selected models in Tern?",
-            1 => "How do I troubleshoot a Copilot CLI connection that fails custom reasoning validation in Tern?",
-            0 => "How do I fix a GitHub Copilot CLI connection or token error on the Connect step in Tern?",
-            _ => "How do I troubleshoot validating or saving a GitHub Copilot connection in Tern?"
-        });
+        var reasoningHelp = ErrorHelpRow.CreateHelp(this, () => ConnectionTroubleshooting.For("GitHub Copilot connection",
+            page switch { 0 => "Connect", 1 => "Choose models", 2 => "Large input", _ => "Validate and save" }, status.Text ?? ""));
         void RefreshErrorHelp() => reasoningHelp.IsVisible =
             MessageTones.Classify(status.Text ?? "") is MessageTone.Error or MessageTone.Warning ||
-            page == 1 && customSelected && (ReasoningProblem() is not null || !reasoningPassed && reasoningResult is not null);
+            page == 1 && customSelected && !reasoningPassed && reasoningResult is not null;
         status.PropertyChanged += (_, change) => { if (change.Property == TextBlock.TextProperty) RefreshErrorHelp(); };
         void RefreshNext() => next.IsEnabled = operation is null && sendLimit.Problem is null && (page != 1 || !customSelected || reasoningPassed && ReasoningProblem() is null) && (page != 0 || connected == (executable.Text ?? "", token.Text ?? ""));
         var parallelNotice = Body(ParallelDescription());
@@ -211,8 +206,8 @@ public sealed class CopilotConnectionWindow : Window
             }
             SyncModels(); RefreshReasoning(); Invalidate();
         };
-        fastPick.PropertyChanged += (_, change) => { if (!syncingModels && !AIModelSelectionPanel.OpeningCatalog(fastPick) && change.Property == AutoCompleteBox.TextProperty) fastModel.Text = fastPick.Text; };
-        smartPick.PropertyChanged += (_, change) => { if (!syncingModels && !AIModelSelectionPanel.OpeningCatalog(smartPick) && change.Property == AutoCompleteBox.TextProperty) model.Text = smartPick.Text; };
+        fastPick.PropertyChanged += (_, change) => { if (!syncingModels && !SearchablePicker.OpeningCatalog(fastPick) && change.Property == AutoCompleteBox.TextProperty) fastModel.Text = fastPick.Text; };
+        smartPick.PropertyChanged += (_, change) => { if (!syncingModels && !SearchablePicker.OpeningCatalog(smartPick) && change.Property == AutoCompleteBox.TextProperty) model.Text = smartPick.Text; };
         reasoning.SelectionChanged += (_, _) =>
         {
             if (refreshingReasoning || reasoning.SelectedItem is not ComboBoxItem selected) return;
@@ -340,7 +335,7 @@ public sealed class CopilotConnectionWindow : Window
                 Label("GitHub token (stored securely when you save)", token), advanced,
                 GuideParts.ButtonRow(                connect), connectStatus)),
             AIModelSelectionPanel.Create(fastPick, smartPick, reasoning, customReasoning, validateReasoning, recommend, howItWorks,
-                modelHelp, modelsStatus, reasoningNote, modelNotes, out var modelActions, stateControls: [model, fastModel]),
+                modelHelp, modelsStatus, reasoningNote, modelNotes, stateControls: [model, fastModel]),
             GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Large input"),
                 sendLimit.View, Label("Parts sent at the same time", parts), parallelNotice)),
             GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Review and save"),
@@ -357,7 +352,6 @@ public sealed class CopilotConnectionWindow : Window
         void Page(int selected)
         {
             page = selected; for (var i = 0; i < pages.Length; i++) pages[i].IsVisible = i == page;
-            AIModelSelectionPanel.PlaceErrorHelp(reasoningHelp, modelActions, stack, page == 1);
             steps.Content = GuideParts.ConnectionSteps(page + 1, "Choose service", "Connect", "Choose models", "Large input", "Review and save");
             next.IsVisible = page < 3; save.IsVisible = validate.IsVisible = page == 3;
             actions.SetPrimary(page < 3 ? next : save);
@@ -474,7 +468,7 @@ public sealed class CopilotConnectionWindow : Window
             finally { operation = null; back.IsEnabled = connect.IsEnabled = true; RefreshNext(); cancel.IsEnabled = false; cancel.IsVisible = false; }
         };
         Content = GuideParts.Frame(GuideParts.Vertical(GuideParts.Title("AI connections"), steps), scroll,
-            GuideParts.Vertical(status, actions));
+            ErrorHelpRow.Create(status, reasoningHelp, actions));
         if (selectedProfileId is not null) profiles.Select(selectedProfileId);
         SyncModels(); RefreshReasoning(); Page(0);
     }

@@ -36,7 +36,16 @@ public partial class MainWindow
             {
                 items.Add(new(task.Marker.Start, task.Marker.Length, task.Line, () =>
                 {
-                    var box = new CheckBox { IsChecked = task.Checked, IsEnabled = !tab.IsReadOnly, MinHeight = 22, MinWidth = 24 };
+                    var view = Editor.TextArea.TextView;
+                    // The run sits on the baseline and takes the width of the three Markdown characters.
+                    // A fresh analysis or a caret move can replace this run with ordinary text.
+                    var box = new CheckBox
+                    {
+                        IsChecked = task.Checked, IsEnabled = !tab.IsReadOnly,
+                        MinHeight = 0, MinWidth = 0, Height = view.DefaultBaseline,
+                        Width = view.WideSpaceWidth * task.Marker.Length, Classes = { "source-task" }
+                    };
+                    TextBlock.SetBaselineOffset(box, box.Height);
                     AutomationProperties.SetName(box, "Source task: " + task.Text);
                     box.Click += (_, _) =>
                     {

@@ -4,6 +4,9 @@ namespace Tern.Desktop.Views;
 
 internal static class BrowserReadingPage
 {
+    private const string HtmlNamespace = "http://www.w3.org/1999/xhtml";
+    private const string SvgNamespace = "http://www.w3.org/2000/svg";
+
     // Parse in an inert document. URLs are rewritten before any element enters the live document.
     // The response's CSP and WebView2 request handler independently enforce the same resource boundary.
     internal static string Prepare(string markup, bool showEmptyAnchorNames) => $$"""
@@ -30,7 +33,7 @@ internal static class BrowserReadingPage
                 el.removeAttributeNode(attr);
             }
             const tag = el.localName.toLowerCase();
-            if ({{JsonSerializer.Serialize(showEmptyAnchorNames)}} && tag === 'a' && el.namespaceURI === 'http://www.w3.org/1999/xhtml'
+            if ({{JsonSerializer.Serialize(showEmptyAnchorNames)}} && tag === 'a' && el.namespaceURI === {{JsonSerializer.Serialize(HtmlNamespace)}}
                 && !el.hasAttribute('href') && !el.childElementCount && !el.textContent.trim()) {
               const name = el.id || el.getAttribute('name');
               if (name) {
@@ -47,7 +50,7 @@ internal static class BrowserReadingPage
             if ((tag === 'img' || (tag === 'input' && el.type === 'image')) && el.hasAttribute('src'))
               el.setAttribute('src', imageUrl(el.getAttribute('src')));
             if (tag === 'video' && el.hasAttribute('poster')) el.setAttribute('poster', imageUrl(el.getAttribute('poster')));
-            if (tag === 'image' && el.namespaceURI === 'http://www.w3.org/2000/svg') {
+            if (tag === 'image' && el.namespaceURI === {{JsonSerializer.Serialize(SvgNamespace)}}) {
               for (const attr of Array.from(el.attributes))
                 if (attr.localName === 'href' && !attr.value.startsWith('#')) attr.value = imageUrl(attr.value);
             }

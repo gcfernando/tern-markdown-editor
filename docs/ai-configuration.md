@@ -2,9 +2,13 @@
 
 Open **Edit → Settings → AI connections** to see saved API, Copilot and MCP connections. Double-click a name or select its card and press **F2** to rename it. Other connection pickers show the new name. To remove a connection and its stored credential, choose **Delete** on its card, check the name, then choose **Yes, delete**. **Cancel** keeps it. If you delete the active connection, choose another before sending a request.
 
+## Choose and check the active writer
+
+Choose **Active writing connection** in **Settings → AI connections**. **Write with AI** is disabled when the active provider has a known configuration or connection problem. Use **Check writing connection** to retry with a fixed test message or choose another provider. Provider usage can apply to the check.
+
 ## Add an API connection
 
-1. Choose **Manage AI connections**, then add a connection. The wizard initially selects the active connection’s service when available. Choose another from the alphabetical list if needed. Tern suggests an available name. If that name is already in use, it adds a number. For MCP, enter the actual server address. Successful validation fills the name from the server unless you have entered your own name.
+1. Choose **Manage AI connections**, then add a connection. The wizard initially selects the active connection’s service when available. Choose another from the alphabetical list if needed. Tern suggests an available name. If that name is already in use, it adds a number.
 2. On **Connect**, open **Advanced** to review the generation endpoint and model discovery URL. Tern fills the discovery URL from the selected service configuration. For a custom endpoint, enter its documented same-origin model-list URL if it has one. The standard request timeout is **300 seconds**. You can enter a different timeout for this connection.
 3. Choose **Validate key** or **Check connection**, then open **Choose models**. The pickers use the model catalog returned by that connection. When the provider publishes role recommendations for models on your account, Tern uses those first. It can also reuse a previously verified role when the saved connections for the same service, destination and workspace agree and the current account still lists that model. Otherwise, Tern proposes a pair using reported text-generation support and input limits, or catalog order when those details are unavailable. A catalog containing only IDs gives Tern no quality or speed measurements. Review the selections, change either model or enter an exact model ID permitted by your account. **Use recommended pair** restores the proposed Fast and Smart models and returns Reasoning to **Provider default**. If discovery returned no eligible models, the wizard explains what to enter.
 4. **Reasoning** starts at **Provider default**. Leave it there to use each model’s own default. To override it, choose a setting supported by both selected models. An existing connection keeps its saved choice while it is supported. Changing models can reset an unavailable choice to **Provider default**. Open **How it works** for details about the two model roles.
@@ -14,7 +18,20 @@ Open **Edit → Settings → AI connections** to see saved API, Copilot and MCP 
 
 With **Custom** selected, **Validate reasoning** stays available, including after a successful check. If the field is empty or the value conflicts with the model's published options, clicking it shows the correction locally. Enter the suggested spelling exactly and click again. If there is no close match, choose a listed level or **Provider default**. **Next** stays disabled for a custom value until the current pair accepts it.
 
-If the Copilot CLI exits with an error, try **Provider default** with an available model and validate the connection. If that also fails, go back to **Connect**, check the executable path and validate the token. Check the account's Copilot access and its token's Copilot Requests permission. For a provider rate limit, wait until the displayed retry time. On **Choose models**, select **Help with this error** directly below the validation message on the left. It opens a troubleshooting question in **Ask & learn**. Review it before asking your Help connection.
+If the Copilot CLI exits with an error, try **Provider default** with an available model and validate the connection. If that also fails, go back to **Connect**, check the executable path and validate the token. Check the account's Copilot access and its token's Copilot Requests permission. For a provider rate limit, wait until the displayed retry time. On **Choose models**, select **Help with this error** above the validation message in the wizard footer. It opens a troubleshooting question in **Ask & learn**. Review it before asking your Help connection.
+
+**Help with this error** opens **Ask & learn** with the exact message shown in the wizard and the step where it appeared. Read the installed troubleshooting steps immediately. If you choose a Help connection, review the question before sending it.
+
+### When Tern cannot load saved connections
+
+1. Open **Activity** and read the full reason. **Help with this error** opens **Ask & learn** with the reported message and installed steps. You can also find **Recover saved AI, Copilot and MCP connection settings** in **Guides · offline**.
+2. Save your notes and close all Tern windows. In File Explorer, open `%APPDATA%\Tern`. If you launched Tern with `TERN_DATA_ROOT`, open the `settings` subfolder of that data root. Turn on **View → Show → File name extensions**.
+3. Identify the affected file. AI providers use `ai-connections.json`, MCP and Copilot use `integration-connections.json`, and the active selection uses `active-ai-connection.json`.
+4. For a busy file, close the other app or wait for sync. For an access error, use the account that owns the profile or ask your administrator to restore access. For invalid or unsupported format, copy the file to a separate backup folder, then move the original out of the settings folder. If you have a compatible, known-good backup, restore it under the original filename.
+5. Restart Tern. With no working backup, recreate the affected profiles in **Settings → AI connections → Manage AI connections** and re-enter any required credentials. If only the selection was affected, pick the saved writer again. Keep the preserved file and keep its contents and your credentials out of Help questions.
+6. Confirm the saved profiles appear and the file-loading error is gone. For AI and Copilot, select the writer and choose **Check writing connection**. It sends a fixed test message and may use provider credits. For MCP, edit the saved server and choose **Validate** to check discovery.
+
+If the same error remains, provide support with Tern’s version, the affected filename and the Activity message. If the file now loads but validation reports a new error, use **Help with this error** on that result to troubleshoot the connection itself.
 
 ## Reasoning options by provider
 
@@ -43,6 +60,16 @@ For native Ollama connections, the explicit **Check connection** action also rea
 | Custom AI Connection | Choices come from metadata understood by the selected protocol. Use **Provider default** or validate a documented custom value when the catalog omits the options. |
 
 GitHub Copilot uses the same searchable Fast and Smart fields, Reasoning dropdown and **Use recommended pair** action. Validate key reads the available models through the configured CLI. MCP connections provide tools and have no Fast or Smart model selection. [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) · [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
+## Add an MCP server
+
+From **Manage AI connections**, add an **MCP server**. Select the connection type supplied by the administrator or installation guide.
+
+- **Streamable HTTP (server URL)** takes a full HTTPS URL, or an HTTP URL on localhost. Use an optional bearer token or HTTP Basic credentials if your server requires them. Use the hosted service's Streamable HTTP endpoint. Tern supports JSON and request-scoped SSE responses.
+- **Local command (stdio)** takes one JSON object with `command`, optional `args` and optional `env`. Use a trusted executable on your PATH or enter its full local path. Enter arguments as individual strings. On Windows, use an executable interpreter for scripts. Tern supports the standard Node.js/npm installation for `npx` configurations. The server handles its own sign-in. Tern saves the configuration, including any environment values, in Windows Credential Manager.
+- **Azure DevOps** uses the local option in Tern. Install Node.js 20 or later with npm, expand **Azure DevOps setup**, enter your organization name, and choose **Use Azure DevOps template**. Review the generated command before validation. npm can download the package on the first run. Microsoft's hosted endpoint requires Microsoft Entra sign-in. Hosted OAuth sign-in and the legacy standalone HTTP+SSE transport are unavailable in Tern. [Microsoft's Azure DevOps MCP setup guide](https://learn.microsoft.com/en-us/azure/devops/mcp-server/mcp-server-overview?view=azure-devops)
+
+Choose **Next**, then **Validate**. This contacts the server or starts the local command and lists its advertised tools. Choose **Save** after validation succeeds. Use **Edit → Connect with MCP** to review and authorize tool activity.
 
 ## Use automatic MCP method selection
 

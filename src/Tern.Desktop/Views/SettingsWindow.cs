@@ -16,6 +16,7 @@ using Tern.Markdown;
 using Tern.Desktop.Services;
 using Tern.Domain.Text;
 using Tern.Filesystem;
+using Tern.Workspaces;
 
 namespace Tern.Desktop.Views;
 
@@ -62,7 +63,8 @@ public sealed class SettingsWindow : Window
         Func<Window, Task>? configureAI = null, Func<IReadOnlyList<AIConnectionProfile>>? aiProfiles = null, string? initialCategory = null,
         Func<string, CancellationToken, Task<string>>? answerAI = null, Func<IReadOnlyList<WorkspaceConnection>>? workspaceConnections = null,
         Action? commit = null, Func<Task>? commitAsync = null, Func<Action, Action, Task>? commitTransactionAsync = null,
-        Func<string, string, string?>? renameConnection = null, Func<Window, Task>? manageTemplates = null, Func<string, string?>? deleteConnection = null)
+        Func<string, string, string?>? renameConnection = null, Func<Window, Task>? manageTemplates = null, Func<string, string?>? deleteConnection = null,
+        AIWorkspaceService? writingConnections = null)
     {
         var liveSettings = settings;
         settings = WorkingSettings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
@@ -203,9 +205,83 @@ public sealed class SettingsWindow : Window
             else if (openFeature is not null) await openFeature(CommandIds.AIConnections);
             RefreshAI();
         };
+        var writer = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var writerStatus = MessageTones.Follow(GuideParts.Body(""));
+        var checkWriter = new Button { Content = "Check writing connection" };
+        var writingTools = GuideParts.Vertical(GuideParts.Body("Active writing connection"), writer, writerStatus,
+            GuideParts.Caption("Checking sends a fixed test message to the selected provider. Provider usage may apply."),
+            checkWriter);
+        writingTools.IsVisible = writingConnections is not null;
+        if (writingConnections is { } service)
+        {
+            AutomationProperties.SetName(writer, "Active writing connection");
+            writer.ItemTemplate = new FuncDataTemplate<WorkspaceConnection>((item, _) =>
+                new TextBlock { Text = item?.Name ?? "", TextTrimming = TextTrimming.CharacterEllipsis });
+            bool refreshingWriters = false;
+            var lifetime = new CancellationTokenSource();
+            bool checkingWriter = false;
+            void UpdateWriter()
+            {
+                if (lifetime.IsCancellationRequested || checkingWriter) return;
+                refreshingWriters = true;
+                try
+                {
+                    writer.ItemsSource = service.Connections.Where(connection => connection.CanWrite).ToArray();
+                    writer.SelectedItem = service.ActiveWriter;
+                    writer.IsEnabled = service.ActiveWriter is not null;
+                    checkWriter.IsEnabled = writer.IsEnabled && service.NetworkAllowed?.Invoke() != false;
+                    writerStatus.Text = service.WritingUnavailableReason ??
+                        (service.ActiveWriter is { } active ? service.ValidationStatus(active) : "");
+                }
+                finally { refreshingWriters = false; }
+            }
+            void OnWritersChanged(object? sender, EventArgs args) => Dispatcher.UIThread.Post(UpdateWriter);
+            service.Reloaded += OnWritersChanged;
+            service.WritingAvailabilityChanged += OnWritersChanged;
+            Closed += (_, _) =>
+            {
+                service.Reloaded -= OnWritersChanged;
+                service.WritingAvailabilityChanged -= OnWritersChanged;
+                lifetime.Cancel();
+            };
+            writer.SelectionChanged += (_, _) =>
+            {
+                if (refreshingWriters || writer.SelectedItem is not WorkspaceConnection selected) return;
+                try { service.Select(selected.Id); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                { writerStatus.Text = "Could not save the selected connection. " + Tern.App.Shell.UserProblem.Plain(ex); }
+            };
+            checkWriter.Click += async (_, _) =>
+            {
+                if (checkingWriter) return;
+                checkingWriter = true;
+                checkWriter.IsEnabled = writer.IsEnabled = false;
+                writerStatus.Text = "Checking the active writing connection…";
+                string? failure = null;
+                try { await service.CheckActiveWriterAsync(lifetime.Token); }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException
+                    or JsonException or System.ComponentModel.Win32Exception)
+                { failure = "Connection check failed. " + Tern.App.Shell.UserProblem.Plain(ex); }
+                finally
+                {
+                    checkingWriter = false;
+                    UpdateWriter();
+                    if (failure is not null && !lifetime.IsCancellationRequested) writerStatus.Text = failure;
+                }
+            };
+            UpdateWriter();
+        }
+        Button ContextHelp(string featureId, string name)
+        {
+            var button = new Button { Content = "How to use", HorizontalAlignment = HorizontalAlignment.Left };
+            AutomationProperties.SetName(button, "Help for " + name);
+            button.Click += (_, _) => HelpWindow.ShowFor(this, () => new HelpWindow(registry, featureId), featureId);
+            return button;
+        }
         var aiHeading = GuideParts.Title("AI connections");
         var aiCards = GuideParts.Vertical(GuideParts.Card(GuideParts.Vertical(GuideParts.Caption("YOUR WRITING COMPANIONS"),
-            aiSummary, connections)), aiList);
+            aiSummary, connections, ContextHelp("settings.connectionHealth", "AI connections"))), writingTools, aiList);
         groups["AI connections"] = (aiHeading, aiCards);
         aiSection.Children.Add(aiHeading);
         aiSection.Children.Add(aiCards);
@@ -237,7 +313,7 @@ public sealed class SettingsWindow : Window
             GuideParts.Body("Open Markdown files from any Explorer folder"),
             GuideParts.Caption("Register this copy to add Open with Tern to Explorer. To open .md files with a double-click, select .md and choose Tern in Windows Default apps. Register again if you move this copy."),
             GuideParts.Caption("Remove Explorer integration removes Tern's registration for this user immediately. It does not change your default app or another application's registration."),
-            integrationStatus, GuideParts.ButtonRow(register, unregister)))));
+            integrationStatus, ContextHelp("settings.windowsIntegration", "Windows integration"), GuideParts.ButtonRow(register, unregister)))));
         sections.Children.Add(windowsSection);
         RefreshAI();
         Activated += (_, _) => RefreshAI();
@@ -299,6 +375,13 @@ public sealed class SettingsWindow : Window
         async Task<bool> CommitAsync()
         {
             if (committing) return false;
+            var problem = RuleProblem(settings.SkippedFolders, folders: true)
+                ?? RuleProblem(settings.WorkspaceExclusions, folders: false);
+            if (problem is not null)
+            {
+                applyStatus.Text = problem;
+                return false;
+            }
             committing = true;
             apply.IsEnabled = cancel.IsEnabled = resetCategory.IsEnabled = resetAll.IsEnabled = false;
             applyStatus.Text = "Saving settings...";
@@ -310,11 +393,9 @@ public sealed class SettingsWindow : Window
                 var staged = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
                 var stagedBindings = registry.Overrides.ToDictionary();
                 var stagedExplicit = registry.ExplicitOverrideIds;
-                var properties = FeatureCatalog.SettingsFeatures.Where(feature => feature.Property != nameof(AppSettings.ReportTemplates)).Select(feature => typeof(AppSettings).GetProperty(feature.Property)!)
-                    .Concat(new[] { nameof(AppSettings.WorkspaceExclusions), nameof(AppSettings.SkippedFolders), nameof(AppSettings.ExportPreferences),
-                        nameof(AppSettings.SavedWorkspaceSearches), nameof(AppSettings.RemoteImageTrustedFiles),
-                        nameof(AppSettings.KeyBindings) }.Select(name => typeof(AppSettings).GetProperty(name)!))
-                    .Distinct().ToArray();
+                var properties = FeatureCatalog.SettingsFeatures
+                    .Where(feature => feature.Property != nameof(AppSettings.ReportTemplates))
+                    .Select(feature => typeof(AppSettings).GetProperty(feature.Property)!).ToArray();
                 AppSettings? previous = null;
                 Dictionary<string, string>? previousBindings = null;
                 IReadOnlyCollection<string>? previousExplicit = null;
@@ -483,6 +564,39 @@ public sealed class SettingsWindow : Window
         };
     }
 
+    private static string? RuleProblem(IReadOnlyList<string> rules, bool folders)
+    {
+        for (var index = 0; index < rules.Count; index++)
+        {
+            if (IgnoreRules.ValidatePattern(rules[index], folders) is { } problem)
+                return $"{(folders ? "Folders to skip" : "Workspace exclusion patterns")}, line {index + 1}. {problem}";
+        }
+        return null;
+    }
+
+    private static StackPanel RulesEditor(IEnumerable<string> rules, Action<List<string>> change, bool folders)
+    {
+        var input = new TextBox { Text = string.Join('\n', rules), AcceptsReturn = true, MinHeight = 90, TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetName(input, folders ? "Folders to skip" : "Workspace exclusion patterns");
+        var feedback = new MessageBar();
+        void ShowValidation(IReadOnlyList<string> entries)
+        {
+            if (RuleProblem(entries, folders) is { } problem) feedback.Show(MessageTone.Error, problem);
+            else feedback.Clear();
+        }
+        input.PropertyChanged += (_, args) =>
+        {
+            if (args.Property != TextBox.TextProperty) return;
+            var text = input.Text ?? "";
+            List<string> entries = string.IsNullOrWhiteSpace(text) ? []
+                : [.. text.Split('\n', StringSplitOptions.TrimEntries)];
+            change(entries);
+            ShowValidation(entries);
+        };
+        ShowValidation(rules.ToArray());
+        return GuideParts.Vertical(input, feedback);
+    }
+
     private Control CreateEditor(AppSettings settings, string property, CommandRegistry registry)
     {
         switch (property)
@@ -584,13 +698,15 @@ public sealed class SettingsWindow : Window
             case nameof(AppSettings.SourceShare): return DialogParts.Number(settings.SourceShare, .15, .85, .05, v => settings.SourceShare = v);
             case nameof(AppSettings.OnboardingDismissed): return Check(settings.OnboardingDismissed, v => settings.OnboardingDismissed = v);
             case nameof(AppSettings.WorkspaceExclusions):
-                var exclusions = new TextBox { Text = string.Join('\n', settings.WorkspaceExclusions), AcceptsReturn = true, MinHeight = 90, TextWrapping = TextWrapping.Wrap };
-                exclusions.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) settings.WorkspaceExclusions = (exclusions.Text ?? "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList(); };
-                return exclusions;
+                return RulesEditor(settings.WorkspaceExclusions, rules => settings.WorkspaceExclusions = rules, folders: false);
             case nameof(AppSettings.SkippedFolders):
-                var skipped = new TextBox { Text = string.Join('\n', settings.SkippedFolders), AcceptsReturn = true, MinHeight = 90, TextWrapping = TextWrapping.Wrap };
-                skipped.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) settings.SkippedFolders = (skipped.Text ?? "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList(); };
-                return skipped;
+                return RulesEditor(settings.SkippedFolders, rules => settings.SkippedFolders = rules, folders: true);
+            case nameof(AppSettings.PromptForTypedCodeFence):
+                return Check(settings.PromptForTypedCodeFence, value => settings.PromptForTypedCodeFence = value);
+            case nameof(AppSettings.WorkspaceSearchPageSize):
+                return DialogParts.Number(settings.WorkspaceSearchPageSize, 10, 100, 1, value => settings.WorkspaceSearchPageSize = (int)value);
+            case nameof(AppSettings.LibrarySearchPageSize):
+                return DialogParts.Number(settings.LibrarySearchPageSize, 10, 100, 1, value => settings.LibrarySearchPageSize = (int)value);
             case nameof(AppSettings.KeyBindings):
                 var shortcuts = new Button { Content = "Edit keyboard shortcuts" };
                 shortcuts.Click += async (_, _) => await new ShortcutsWindow(registry, _openFeature, _askAI, _answerAI).ShowDialog(this);

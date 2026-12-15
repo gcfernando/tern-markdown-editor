@@ -10,6 +10,7 @@ public sealed record ActivityItem(Guid Id, string Kind, string? Identity, string
 {
     public IReadOnlyList<BannerAction> Actions { get; init; } = [];
     public string? UnitLabel { get; init; }
+    public bool ShowDetailsInline { get; init; }
     public DateTimeOffset? Finished { get; init; }
     public DateTimeOffset? RunningSince { get; init; }
     public bool IsActive => State is ActivityState.Active or ActivityState.Queued or ActivityState.WaitingForUser;
@@ -38,7 +39,7 @@ public sealed class ActivityFeed
     }
 
     /// <summary>Records a status-bar message so every user-visible outcome stays recoverable from Activity.</summary>
-    public void Post(string text, ActivitySeverity severity, IReadOnlyList<BannerAction>? actions = null, string? details = null)
+    public void Post(string text, ActivitySeverity severity, IReadOnlyList<BannerAction>? actions = null, string? details = null, bool showDetailsInline = false)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         lock (_gate)
@@ -47,13 +48,13 @@ public sealed class ActivityFeed
             if (_items.Count > 0 && _items[^1] is { Kind: "Status" } last && last.Phase == text && last.Severity == severity)
             {
                 var nextActions = actions?.ToArray() ?? [];
-                if (last.Actions.SequenceEqual(nextActions) && last.Details == details) return;
-                _items[^1] = last with { Actions = nextActions, Details = details };
+                if (last.Actions.SequenceEqual(nextActions) && last.Details == details && last.ShowDetailsInline == showDetailsInline) return;
+                _items[^1] = last with { Actions = nextActions, Details = details, ShowDetailsInline = showDetailsInline };
             }
             else _items.Add(new ActivityItem(Guid.NewGuid(), "Status", null, text,
                 severity == ActivitySeverity.Error ? ActivityState.Failed : ActivityState.Completed,
                 severity, DateTimeOffset.UtcNow, Details: details)
-                { Actions = actions?.ToArray() ?? [], Finished = DateTimeOffset.UtcNow });
+                { Actions = actions?.ToArray() ?? [], ShowDetailsInline = showDetailsInline, Finished = DateTimeOffset.UtcNow });
             Trim();
         }
         Changed?.Invoke(this, EventArgs.Empty);
@@ -106,9 +107,9 @@ public sealed class ActivityScope(ActivityFeed feed, Guid id) : IDisposable
     public void Queue(string phase) => feed.Update(Id, i => i with
         { State = ActivityState.Queued, Phase = ActivityFeed.DisplayText(phase, 512), Completed = null, Total = null });
     public void DisableCancellation() => feed.Update(Id, i => i with { Cancel = null });
-    public void Fail(string details) => feed.Update(Id, i => i with
+    public void Fail(string details, bool showDetailsInline = false) => feed.Update(Id, i => i with
         { State = ActivityState.Failed, Severity = ActivitySeverity.Error, Phase = i.Kind + " failed",
-            Details = ActivityFeed.DisplayText(details, 4000), Cancel = null, Finished = DateTimeOffset.UtcNow });
+            Details = ActivityFeed.DisplayText(details, 4000), ShowDetailsInline = showDetailsInline, Cancel = null, Finished = DateTimeOffset.UtcNow });
     public void Cancel(string? details = null) => feed.Update(Id, i => i with
         { State = ActivityState.Canceled, Phase = i.Kind + " canceled", Details = details is null ? null : ActivityFeed.DisplayText(details, 4000),
             Cancel = null, Finished = DateTimeOffset.UtcNow });

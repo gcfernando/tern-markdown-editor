@@ -25,7 +25,7 @@ public sealed class KeyboardAndSizingTests
     [AvaloniaFact]
     public void Ctrl_Alt_printable_command_is_ignored_while_AltGr_is_down_but_works_otherwise()
     {
-        using var f = new DesktopFixture();
+        using var f = new DesktopFixture(DesktopFixture.WithLocalWriter);
         f.Shell.NewDocument("A note");
         Assert.True(f.Shell.Registry.SetBinding(CommandIds.AskAI, "Ctrl+Alt+K").Succeeded);
         f.Window.ApplySettings(); Pump(f);
@@ -232,7 +232,7 @@ public sealed class KeyboardAndSizingTests
     [AvaloniaFact]
     public async Task Explicit_panel_choices_survive_repeated_resizes_across_compact_breakpoints()
     {
-        using var f = new DesktopFixture();
+        using var f = new DesktopFixture(DesktopFixture.WithLocalWriter);
         f.Shell.NewDocument("A note");
         f.Window.Width = 900;
         Pump(f);
@@ -262,7 +262,7 @@ public sealed class KeyboardAndSizingTests
     [AvaloniaFact]
     public async Task Library_explicitly_restored_on_a_wide_window_stays_requested_when_it_becomes_compact()
     {
-        using var f = new DesktopFixture();
+        using var f = new DesktopFixture(DesktopFixture.WithLocalWriter);
         f.Shell.NewDocument("A note");
         f.Window.Width = 1300; Pump(f);
         await f.Window.RunCommandAsync(CommandIds.ToggleSidebar);
@@ -339,7 +339,7 @@ public sealed class KeyboardAndSizingTests
     [InlineData(900, 2.5)]
     public async Task Pane_restore_buttons_remain_inside_the_caption_and_do_not_overlap_window_controls(double width, double scale)
     {
-        using var f = new DesktopFixture();
+        using var f = new DesktopFixture(DesktopFixture.WithLocalWriter);
         f.Shell.NewDocument("A note");
         f.Window.MinWidth = 0;
         f.Window.Width = width;
@@ -441,7 +441,7 @@ public sealed class KeyboardAndSizingTests
     [AvaloniaFact]
     public void Breakpoint_layout_is_path_independent_and_never_oscillates()
     {
-        using var f = new DesktopFixture();
+        using var f = new DesktopFixture(DesktopFixture.WithLocalWriter);
         f.Shell.NewDocument("A note");
         string Signature()
         {
@@ -482,7 +482,7 @@ public sealed class KeyboardAndSizingTests
     [AvaloniaFact]
     public void Scaled_compact_geometry_uses_the_same_visible_window_size_for_both_panels()
     {
-        using var f = new DesktopFixture();
+        using var f = new DesktopFixture(DesktopFixture.WithLocalWriter);
         f.Shell.NewDocument("A note");
         f.Shell.Settings.UiScale = 1.5;
         f.Window.Width = 1400;

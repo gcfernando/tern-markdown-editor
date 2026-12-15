@@ -121,6 +121,26 @@ public static class FormattingService
             start + prefix.Length + (code ? fence.Length + newline.Length : body.Length + newline.Length + newline.Length), code ? selected.Length : 0);
     }
 
+    public static EditResult InsertCodeFence(string text, int start, int length, string newline, string language,
+        bool replaceTypedFence = false)
+    {
+        if (language != "text" && FenceLanguages.Match(language) != language)
+            throw new ArgumentException("Choose a supported fence language.", nameof(language));
+        if (replaceTypedFence)
+        {
+            var lines = new LineIndex(text);
+            var indent = text[lines.LineStart(lines.LineOf(start))..start];
+            var opening = "```" + language + newline + indent;
+            return new([new(start, length, opening + newline + indent + "```")], start + opening.Length, 0);
+        }
+
+        var edit = InsertBlock(text, start, length, newline, code: true, selectLanguage: true);
+        var replacement = edit.Edits[0];
+        var labelOffset = edit.SelectionStart - start;
+        var insertion = replacement.NewText.Remove(labelOffset, edit.SelectionLength).Insert(labelOffset, language);
+        return new([replacement with { NewText = insertion }], edit.SelectionStart + language.Length + newline.Length, length);
+    }
+
     private static EditResult? ToggleTask(string text, int caret, MarkdownAnalysis? analysis)
     {
         if (analysis is null)

@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Tern.Desktop.Views;
@@ -11,6 +12,27 @@ namespace Tern.Desktop.Tests;
 
 public sealed class ResetViewportTests
 {
+    [AvaloniaFact]
+    public void Reset_and_learn_start_without_an_outline_and_keep_keyboard_focus_visible()
+    {
+        using var fixture = new DesktopFixture();
+        foreach (var window in new Window[] { new ResetWindow(fixture.Shell), fixture.Window.CreateHelpWindow() })
+        {
+            try
+            {
+                window.Show(fixture.Window);
+                Settle(window);
+                Assert.DoesNotContain(window.GetVisualDescendants().OfType<Control>(),
+                    control => control.Classes.Contains(":focus-visible"));
+                var button = window.GetVisualDescendants().OfType<Button>()
+                    .First(control => control.IsEffectivelyVisible && control.IsEffectivelyEnabled && control.Focusable && !control.IsFocused);
+                Assert.True(button.Focus(NavigationMethod.Tab));
+                Assert.Contains(":focus-visible", button.Classes);
+            }
+            finally { window.Close(); }
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(1.0)]
     [InlineData(1.5)]

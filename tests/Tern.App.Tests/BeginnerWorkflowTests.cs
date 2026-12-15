@@ -8,6 +8,19 @@ namespace Tern.App.Tests;
 
 public sealed class BeginnerWorkflowTests
 {
+    [Theory]
+    [InlineData("C#", "csharp", "C#")]
+    [InlineData("cs", "csharp", "C#")]
+    [InlineData("PYTHON3", "python", "Python")]
+    [InlineData("C++/CLI", "cpp", "C++")]
+    [InlineData("Plain text", "text", "Plain text")]
+    public void Fence_labels_and_existing_aliases_resolve_to_the_same_source_value(string input, string source, string label)
+    {
+        Assert.Equal(source, Tern.Markdown.FenceLanguages.SourceLanguage(input));
+        Assert.Equal(label, Tern.Markdown.FenceLanguages.DisplayLanguage(input));
+        Assert.Contains("```" + source, FormattingService.InsertCodeFence("", 0, 0, "\n", source).Edits.Single().NewText);
+    }
+
     [Fact]
     public void Every_catalog_label_can_target_a_code_block_without_selecting_the_rest_of_the_note()
     {

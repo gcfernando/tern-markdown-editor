@@ -381,6 +381,29 @@
     <Setter Property="Foreground" Value="{DynamicResource Tern.Text}" />
     <Setter Property="MinHeight" Value="{DynamicResource Tern.Size.CheckRow}" />
   </Style>
+  <Style Selector="CheckBox.source-task">
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border x:Name="TaskOutline" Width="11" Height="11" HorizontalAlignment="Center" VerticalAlignment="Center"
+                BorderBrush="{DynamicResource Tern.Muted}" BorderThickness="1" CornerRadius="2" Background="{DynamicResource Tern.Panel}">
+          <Path x:Name="TaskTick" IsVisible="False" Width="7" Height="6" Stretch="Uniform"
+                HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="{DynamicResource Tern.Accent}"
+                StrokeThickness="1.5" Data="M0,3 L2.5,5.5 L7,0" />
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="CheckBox.source-task:checked /template/ Path#TaskTick">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="CheckBox.source-task:pointerover /template/ Border#TaskOutline">
+    <Setter Property="BorderBrush" Value="{DynamicResource Tern.Accent}" />
+  </Style>
+  <Style Selector="CheckBox.source-task:focus-visible /template/ Border#TaskOutline">
+    <Setter Property="BorderBrush" Value="{DynamicResource Tern.Accent}" />
+    <Setter Property="BorderThickness" Value="2" />
+  </Style>
   <Style Selector="ComboBox">
     <Setter Property="MinHeight" Value="{DynamicResource Tern.Size.Input}" />
     <Setter Property="Background" Value="{DynamicResource Tern.Surface}" />

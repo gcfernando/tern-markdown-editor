@@ -32,7 +32,6 @@ public sealed partial class ShellViewModel
     private CancellationTokenSource? _statusResetCancellation;
     public StatusSeverity StatusSeverity { get; private set; }
     /// <summary>Set by the view while the pointer or keyboard focus is on the status area so the message is not cleared.</summary>
-    public bool IsStatusHeld { get; set; }
     private int _activeStatusOperations;
     public bool HasActiveStatusOperations => Volatile.Read(ref _activeStatusOperations) > 0;
 
@@ -232,7 +231,7 @@ public sealed partial class ShellViewModel
             await Task.Delay(minimum, cancellation).ConfigureAwait(true);
             while (!_disposed && generation == _statusGeneration)
             {
-                if (IsStatusHeld || IsBusy || IsIndexing || Volatile.Read(ref _activeStatusOperations) > 0 || StatusMessage.EndsWith('…'))
+                if (IsBusy || IsIndexing || Volatile.Read(ref _activeStatusOperations) > 0 || StatusMessage.EndsWith('…'))
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(500), cancellation).ConfigureAwait(true);
                     continue;

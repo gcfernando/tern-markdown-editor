@@ -25,7 +25,9 @@ public sealed class MarkdownTable
 
     public int Columns => Header.Count;
 
-    public static MarkdownTable? TryParse(string source)
+    public static MarkdownTable? TryParse(string source) => TryParse(source, preserveExtraCells: false);
+
+    internal static MarkdownTable? TryParse(string source, bool preserveExtraCells)
     {
         var lines = source.Split(["\r\n", "\n", "\r"], StringSplitOptions.None)
             .Where(l => l.Trim().Length > 0)
@@ -53,7 +55,7 @@ public sealed class MarkdownTable
                 cells.Add(string.Empty);
             }
 
-            table.Rows.Add(cells.Take(table.Columns).ToList());
+            table.Rows.Add(preserveExtraCells ? cells : cells.Take(table.Columns).ToList());
         }
 
         return table;
@@ -304,6 +306,9 @@ public sealed class MarkdownTable
             };
             builder.Append(' ').Append(' ', left).Append(cell).Append(' ', right).Append(" |");
         }
+        // The GFM renderer ignores excess cells. Keep their source text when only formatting whitespace.
+        for (var c = Columns; c < cells.Count; c++)
+            builder.Append(' ').Append(cells[c]).Append(" |");
     }
 
     private static void Move<T>(List<T> list, int from, int to)
@@ -344,7 +349,7 @@ public sealed class MarkdownTable
             cells.RemoveAt(0);
         }
 
-        if (trimmed.EndsWith('|') && !trimmed.EndsWith("\\|", StringComparison.Ordinal) && cells.Count > 0)
+        if (trimmed.EndsWith('|') && current.Length == 0 && cells.Count > 0)
         {
             cells.RemoveAt(cells.Count - 1);
         }
@@ -460,6 +465,16 @@ public static class TableEditor
         var row = line <= info.Line + 1 ? -1 : line - info.Line - 2;
         var cells = Cells(text, info).Where(cell => cell.Row == row).ToArray();
         return cells.LastOrDefault(cell => cell.Range.Start <= offset) ?? cells.FirstOrDefault();
+    }
+
+    public static TextEdit? Format(string text, TableInfo info, string newline)
+    {
+        var end = Math.Min(info.Range.End, text.Length);
+        var source = text[info.Range.Start..end];
+        var table = MarkdownTable.TryParse(source, preserveExtraCells: true);
+        if (table is null) return null;
+        var bodyEnd = source.TrimEnd('\r', '\n').Length;
+        return new TextEdit(info.Range.Start, source.Length, table.Render(newline) + source[bodyEnd..]);
     }
 
     /// <summary>Re-renders the table found at <paramref name="info"/> after applying <paramref name="change"/>; returns null if the source is not a parseable table.</summary>

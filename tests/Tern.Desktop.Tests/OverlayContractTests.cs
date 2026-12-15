@@ -33,8 +33,12 @@ public sealed class OverlayContractTests
             Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
             var filter = activity.GetVisualDescendants().OfType<ComboBox>().Single();
             filter.SelectedIndex = 1;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
             Assert.True(Button("Cancel").IsEffectivelyVisible);
             filter.SelectedIndex = 2;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
             Assert.True(Button("Dismiss").IsEffectivelyVisible);
             Assert.DoesNotContain(activity.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Cancel"));
         }

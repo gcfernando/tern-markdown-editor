@@ -82,7 +82,8 @@ public partial class MainWindow
     {
         if (_shown is not { IsReadOnly: false } tab || _shell.IsBusy) return;
         var snapshot = tab.Session.GetSnapshot();
-        var start = Editor.SelectionStart;
+        var start = Editor.CaretOffset;
+        var selectionStart = Editor.SelectionStart;
         var length = Editor.SelectionLength;
         var profile = tab.Profile;
         var newline = tab.Session.Format.NewLineText;
@@ -95,7 +96,7 @@ public partial class MainWindow
         });
         if (BeforeTableApplyAsync is { } prepared) await prepared();
         if (_windowClosed || !ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(snapshot.Revision) || tab.Profile != profile || tab.IsReadOnly || _shell.IsBusy
-            || Editor.SelectionStart != start || Editor.SelectionLength != length)
+            || Editor.CaretOffset != start || Editor.SelectionStart != selectionStart || Editor.SelectionLength != length)
         { _shell.SetStatus("The document or selection changed. Run the table action again.", StatusSeverity.Info); return; }
         if (result is null)
         { _shell.SetStatus(id is null ? "Place the cursor in a Markdown table first." : TableCommandDisabledReason(id) ?? "This table action is unavailable.", StatusSeverity.Info); return; }

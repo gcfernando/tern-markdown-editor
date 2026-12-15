@@ -325,7 +325,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     /// <summary>Skipped folder names become "name/" patterns that match at any depth, followed by the user's own patterns.</summary>
     private static string[] EffectiveExclusions(AppSettings settings) =>
-        [.. settings.SkippedFolders.Where(name => !name.Equals(".git", StringComparison.OrdinalIgnoreCase)).Select(name => name + "/"), .. settings.WorkspaceExclusions];
+        [.. settings.SkippedFolders.Where(name => !name.Equals(".git", StringComparison.OrdinalIgnoreCase)).Select(IgnoreRules.FolderPattern), .. settings.WorkspaceExclusions];
 
     private void ApplyPersistedExclusions(SettingsWriteResult saved)
     {

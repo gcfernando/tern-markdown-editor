@@ -37,12 +37,6 @@ public partial class MainWindow
     private async void OnDocumentContextClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem item) return;
-        if (Equals(item.Tag, "tab.reopen"))
-        {
-            await _shell.ReopenClosedTabAsync();
-            e.Handled = true;
-            return;
-        }
         var context = item.DataContext;
         var tab = await FindContextTabAsync(context);
         if (_windowClosed || !ReferenceEquals(context, item.DataContext)) return;

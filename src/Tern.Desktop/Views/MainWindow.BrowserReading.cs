@@ -10,6 +10,8 @@ namespace Tern.Desktop.Views;
 
 public sealed partial class MainWindow
 {
+    internal bool BrowserLayoutEnabled => BrowserLayoutCheck.IsChecked == true && !BrowserReading.HasFailed;
+
     private void ConfigureBrowserReading()
     {
         OverlayLayer.PropertyChanged += (_, e) =>
@@ -18,13 +20,17 @@ public sealed partial class MainWindow
             // Hide the native child HWND as well as WebView2 while Avalonia draws an in-window modal.
             BrowserReading.SetOverlayVisible(IsOverlayOpen);
             BrowserReadingLayer.IsVisible = !IsOverlayOpen;
-            Preview.IsVisible = IsOverlayOpen || !BrowserReading.IsVisible;
+            RefreshReadingRenderer();
         };
         BrowserReading.ProfileDirectory = Path.Combine(_shell.Paths.StateDirectory, "browser-reading");
         ActualThemeVariantChanged += (_, _) => UpdateBrowserAppearance();
+        BrowserReading.ReadinessChanged += RefreshReadingRenderer;
         BrowserReading.Unavailable += reason =>
         {
+            var returnFocus = PreviewHost.IsKeyboardFocusWithin;
             HideBrowserReading();
+            RetryBrowserLayout.IsVisible = BrowserLayoutCheck.IsChecked == true;
+            if (returnFocus) Preview.Focus();
             _shell.SetStatus("Browser layout is unavailable. Showing native Reading preview. " + reason, StatusSeverity.Warning);
         };
         BrowserReading.LinkRequested += async decision =>
@@ -33,6 +39,11 @@ public sealed partial class MainWindow
                 await _shell.ActivateLinkAsync(decision, null);
         };
         BrowserReading.FragmentVisited += ReportFragment;
+        BrowserReading.FocusExitRequested += backward =>
+        {
+            if (backward) ReadingOptionsButton.Focus();
+            else FocusNextRegion(false, PreviewHost);
+        };
         BrowserReading.ReadingLineChanged += line =>
         {
             if (!BrowserReading.IsVisible || _shown is not { } tab || !ReferenceEquals(_renderedPreviewTab, tab)
@@ -105,10 +116,25 @@ public sealed partial class MainWindow
     private void ShowBrowserReading(PreviewDocument document, PreviewOptions options)
     {
         if (document.BrowserMarkup is not { } markup) { HideBrowserReading(); return; }
-        BrowserReading.Present(markup, options, Preview.RemoteImageLoader);
+        if (!BrowserReading.Present(markup, options, Preview.RemoteImageLoader)) { HideBrowserReading(); return; }
         BrowserReading.IsVisible = true;
-        Preview.IsVisible = IsOverlayOpen;
+        RefreshReadingRenderer();
     }
 
-    private void OnBrowserLayoutClick(object? sender, RoutedEventArgs e) => RebuildPreview();
+    private void RefreshReadingRenderer() =>
+        Preview.IsVisible = IsOverlayOpen || !BrowserReading.IsVisible || !BrowserReading.IsReady;
+
+    private void OnBrowserLayoutClick(object? sender, RoutedEventArgs e)
+    {
+        RetryBrowserLayout.IsVisible = BrowserReading.HasFailed && BrowserLayoutCheck.IsChecked == true;
+        RebuildPreview();
+    }
+
+    private void OnRetryBrowserLayoutClick(object? sender, RoutedEventArgs e)
+    {
+        BrowserReading.Retry();
+        RetryBrowserLayout.IsVisible = false;
+        ReadingOptionsButton.Focus();
+        RebuildPreview();
+    }
 }

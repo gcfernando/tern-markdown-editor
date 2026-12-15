@@ -16,7 +16,7 @@ public sealed class ShortcutConsistencyTests
     [AvaloniaFact]
     public void Writing_panel_and_toggle_follow_a_remapped_shortcut()
     {
-        using var f = new DesktopFixture();
+        using var f = new DesktopFixture(DesktopFixture.WithLocalWriter);
         f.Shell.NewDocument("A note");
         Assert.True(f.Shell.Registry.SetBinding(CommandIds.AskAI, "Ctrl+Alt+F10").Succeeded);
         f.Window.ApplySettings(); Pump(f);
@@ -98,11 +98,18 @@ public sealed class ShortcutConsistencyTests
                 Assert.Equal(Enum.Parse<Key>(expected.Key), menu.InputGesture.Key);
             }
         }
-        var reference = f.Window.ApplicationMenu.GetLogicalDescendants().OfType<MenuItem>()
-            .Single(m => Equals(m.Tag, CommandIds.ToggleReference));
-        Assert.Equal(Key.D5, reference.InputGesture!.Key);
-        reference.ApplyTemplate();
-        Assert.Contains("Ctrl+Shift+5", string.Join("; ", reference.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Name + "=" + t.Text)), StringComparison.Ordinal);
+        var source = f.Window.ApplicationMenu.GetLogicalDescendants().OfType<MenuItem>()
+            .Single(m => Equals(m.Tag, CommandIds.ViewSource));
+        Assert.Equal(Key.D1, source.InputGesture!.Key);
+        source.ApplyTemplate();
+        Assert.Contains("Ctrl+1", string.Join("; ", source.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Name + "=" + t.Text)), StringComparison.Ordinal);
+
+        f.Shell.NewDocument("Note");
+        Assert.DoesNotContain(f.Window.ApplicationMenu.GetLogicalDescendants().OfType<MenuItem>(),
+            item => Equals(item.Tag, CommandIds.ToggleReference));
+        Assert.False(f.Window.ReferencePane.IsVisible);
+        Press(f.Window, Key.D5, KeyModifiers.Control | KeyModifiers.Shift);
+        Assert.True(f.Window.ReferencePane.IsVisible);
     }
 
     [AvaloniaFact]
@@ -116,9 +123,12 @@ public sealed class ShortcutConsistencyTests
         f.Window.ApplySettings();
         f.Shell.NewDocument("second");
         Pump(f);
-        var buttons = f.Window.GetVisualDescendants().OfType<Button>().ToList();
-        Assert.Contains("Ctrl+Alt+F10", ToolTip.GetTip(buttons.Single(b => AutomationProperties.GetName(b) == "New document"))!.ToString());
-        var closes = buttons.Where(b => AutomationProperties.GetName(b) == "Close tab").ToList();
+        var newTab = f.Window.FindControl<Button>("NewTabButton");
+        Assert.NotNull(newTab);
+        Assert.Equal("New document", AutomationProperties.GetName(newTab));
+        Assert.Contains("Ctrl+Alt+F10", ToolTip.GetTip(newTab)!.ToString());
+        var closes = f.Window.TabStrip.GetVisualDescendants().OfType<Button>()
+            .Where(b => AutomationProperties.GetName(b) == "Close tab").ToList();
         Assert.Equal(2, closes.Count);
         Assert.All(closes, b => Assert.Contains("Ctrl+Alt+F11", ToolTip.GetTip(b)!.ToString()));
         var labels = f.Window.TabStrip.GetVisualDescendants().OfType<TextBlock>()

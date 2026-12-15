@@ -2,6 +2,15 @@
 
 Use Find to locate text in the current note in Source, Split or Reading mode.
 
+
+## Workspace preferences
+
+Set the page sizes for **Find in Workspace** and **Library Search** under **Settings → Workspaces and search**. Each search can show between 10 and 100 matches per page.
+
+Use one exclusion per line. **Folders to skip** accepts literal folder names or a `regex:` expression, such as `regex:^build-[0-9]+$`. It matches a folder name at any depth. **Workspace exclusion patterns** accepts gitignore-style rules and expressions on workspace-relative paths with forward slashes, such as `regex:^drafts/old-[0-9]+[.]md$`. A later `!regex:` rule can re-include a matching path if its parent is still included. Applying changes rescans open workspaces and browsed folders.
+
+Tern validates expressions before applying settings. Expressions use the .NET non-backtracking engine, which rejects features such as lookaround and backreferences. Keep workspace-local `.ternignore` files in their usual gitignore-style format.
+
 ## Using Find
 
 Press **Ctrl+F**, type your search, and Tern selects a result near your current position. Reading starts from its visible position rather than the hidden source editor's selection. All source matches with visible text are highlighted in Source, Split and Reading; the active result has a stronger outline. Next navigation uses the result list, so moving the editor caret does not accidentally skip a result.

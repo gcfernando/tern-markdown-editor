@@ -5,7 +5,45 @@ using Tern.Recovery;
 using Tern.Search;
 using Tern.Workspaces;
 
-if (args.Length == 4 && args[1] is "save" or "recovery")
+if (args.Length == 2 && args[1] is "owner" or "worker")
+{
+    // These two test modes intentionally terminate through an unhandled exception.
+    if (OperatingSystem.IsWindows()) CrashDialog.SuppressForThisProcess();
+    var owner = new Thread(() => Crash(args[0], args[1]));
+    owner.Start();
+    owner.Join();
+    Console.Error.WriteLine("The synthetic fatal exception did not terminate the host.");
+    Environment.ExitCode = 1;
+    return;
+}
+
+try
+{
+    if (args.Length == 4 && args[1] is "save" or "recovery")
+    {
+        await HoldPersistencePhaseAsync(args);
+        return;
+    }
+    if (args.Length == 2 && args[1] == "index-rebuild")
+    {
+        await HoldRebuildAsync(args[0]);
+        return;
+    }
+    if (args.Length == 3 && args[1] == "gate")
+    {
+        await HoldRecoveryGateAsync(args[0], Guid.ParseExact(args[2], "N"));
+        return;
+    }
+    throw new ArgumentException("Expected a synthetic fixture directory and a supported fixture mode.");
+}
+catch (Exception error)
+{
+    // Fixture errors go to the parent test process. They must not block unattended runs in Windows Error Reporting.
+    Console.Error.WriteLine(error);
+    Environment.ExitCode = 1;
+}
+
+static async Task HoldPersistencePhaseAsync(string[] args)
 {
     void Reached(string phase)
     {
@@ -14,12 +52,15 @@ if (args.Length == 4 && args[1] is "save" or "recovery")
         Console.Out.Flush();
         Thread.Sleep(Timeout.Infinite);
     }
+
     if (args[1] == "save")
     {
         var path = Path.Combine(args[0], "source.md");
         var files = new Tern.Filesystem.DocumentFileService { SavePhase = Reached };
         var loaded = await files.LoadAsync(path);
-        await files.SaveAsync(path, "new saved revision\n", loaded.Format, loaded.Baseline, overwriteExisting: false);
+        var outcome = await files.SaveAsync(path, "new saved revision\n", loaded.Format, loaded.Baseline, overwriteExisting: false);
+        if (outcome is Tern.Filesystem.SaveFailed failure)
+            throw new InvalidOperationException($"The test save stopped before phase '{args[2]}'. {failure.Reason}");
     }
     else
     {
@@ -27,27 +68,8 @@ if (args.Length == 4 && args[1] is "save" or "recovery")
         await store.WriteCheckpointAsync(new RecoveryRecord(Guid.Parse(args[3]), null, "crash-fixture.md", 3, DateTime.UtcNow, null,
             TextFileFormat.NewFileDefault, "new durable checkpoint"));
     }
-    throw new InvalidOperationException("The selected persistence phase was not reached.");
+    throw new InvalidOperationException($"The selected persistence phase '{args[2]}' was not reached.");
 }
-
-if (args.Length == 2 && args[1] == "index-rebuild")
-{
-    await HoldRebuildAsync(args[0]);
-    return;
-}
-if (args.Length == 3 && args[1] == "gate")
-{
-    await HoldRecoveryGateAsync(args[0], Guid.ParseExact(args[2], "N"));
-    return;
-}
-if (args.Length != 2 || args[1] is not ("owner" or "worker"))
-    throw new ArgumentException("Expected a synthetic fixture directory and owner or worker mode.");
-// Only the deliberate fatal-error fixture runs unattended with crash dialogs disabled.
-if (OperatingSystem.IsWindows()) CrashDialog.SuppressForThisProcess();
-var owner = new Thread(() => Crash(args[0], args[1]));
-owner.Start();
-owner.Join();
-throw new InvalidOperationException("The synthetic fatal exception did not terminate the host.");
 
 static async Task HoldRebuildAsync(string root)
 {

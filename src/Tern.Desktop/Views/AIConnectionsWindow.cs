@@ -82,8 +82,8 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		HorizontalAlignment = HorizontalAlignment.Stretch
 	};
 
-    private readonly AutoCompleteBox _fastPick = AIModelSelectionPanel.CreatePicker("Search or choose the Fast model");
-    private readonly AutoCompleteBox _smartPick = AIModelSelectionPanel.CreatePicker("Search or choose the Smart model");
+    private readonly AutoCompleteBox _fastPick = SearchablePicker.Create("Search or choose the Fast model");
+    private readonly AutoCompleteBox _smartPick = SearchablePicker.Create("Search or choose the Smart model");
     private readonly TextBlock _modelNotes = GuideParts.Caption("");
     private readonly TextBlock _modelUseNotes = GuideParts.Body("");
     private readonly Button _recommend = new() { Content = "Use recommended pair" };
@@ -164,7 +164,6 @@ public sealed class AIConnectionsWindow : Window, IDisposable
     private bool _customReasoningMode;
     private readonly Button _validateReasoning = new() { Content = "Validate reasoning" };
     private readonly Button _reasoningHelp;
-    private readonly Grid _modelActions;
     private bool _reasoningPassed;
     private string? _reasoningResult;
     private string? CustomProblem() => AIModelSelectionPanel.CustomProblem(_customEffort.Text ?? "",
@@ -543,13 +542,9 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 	public AIConnectionsWindow(string? settingsDirectory = null, IAICredentialStore? credentialStore = null, Func<Window, Task>? openCopilot = null, AIConnectionClient? connectionClient = null, Func<string, Task<bool>>? confirmDiscard = null, Func<string, Task<bool>>? confirmDelete = null, string? writingShortcut = null, Func<string, Task<bool>>? confirmAnother = null, string? activeConnectionId = null)
 	{
 		DialogParts.SetupWizard(this, "AI connections", DialogGuidance.Connections, DialogSizeFamily.AIConnections);
-        _reasoningHelp = AIModelSelectionPanel.ErrorHelp(this, () => _page switch
-        {
-            2 when CustomProblem() is not null && _customReasoningMode => "How do I correct a custom reasoning value for my selected models in Tern?",
-            2 => "How do I troubleshoot model selection and reasoning validation in a Tern AI connection?",
-            1 => "How do I fix connection, key or model discovery errors on the Connect step in Tern?",
-            _ => "How do I troubleshoot validating or saving an AI connection in Tern?"
-        });
+        _reasoningHelp = ErrorHelpRow.CreateHelp(this, () => ConnectionTroubleshooting.For("AI connections",
+            _page switch { 0 => "Start", 1 => "Connect", 2 => "Choose models", 3 => "Large input", _ => "Review and save" },
+            _status.Text ?? ""));
 		_confirmDiscard = confirmDiscard;
 		_confirmDelete = confirmDelete;
 		_confirmAnother = confirmAnother;
@@ -691,7 +686,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 				SyncServiceList();
 			}
 		};
-		_servicePanel = GuideParts.Vertical(GuideParts.Title("Choose an AI service"), GuideParts.Caption("Pick the service you have an account with. Choose Custom endpoint for any other service."), GuideParts.Card(GuideParts.Vertical(_serviceSearch, _serviceList)), GuideParts.Card(GuideParts.Vertical(_prerequisites, docs)));
+		_servicePanel = GuideParts.Vertical(GuideParts.Title("Choose an AI service"), GuideParts.Caption("Pick the service you have an account with. Choose Custom endpoint for any other service."), GuideParts.Card(GuideParts.Vertical(_serviceSearch, _serviceList)), GuideParts.Card(_prerequisites));
 		_pages[0] = GuideParts.Vertical(_startPanel, _servicePanel, new Border
 		{
 			Height = 0.0,
@@ -743,7 +738,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
         AccessibleName(_modelNotes, "Feature availability");
         AccessibleName(_limitNote, "Effective model input budgets");
 		_pages[2] = AIModelSelectionPanel.Create(_fastPick, _smartPick, _effort, _customEffort, _validateReasoning, _recommend, _howItWorks,
-            _howCard, _modelsStatus, _effortNote, _modelNotes, out _modelActions, Error("model"), _inspectModels, _fastModel, _model);
+            _howCard, _modelsStatus, _effortNote, _modelNotes, Error("model"), _inspectModels, _fastModel, _model);
 		_pages[3] = GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Large input"), GuideParts.Caption("These limits belong to this connection and apply to every feature. Part size and total size are different things."), grid, _limitError, _limitNote, _totalLine));
 		_pages[4] = GuideParts.Card(GuideParts.Vertical(GuideParts.Title("Review and save"), _summary, GuideParts.Caption("Validate sends a synthetic generation request for each distinct model and reasoning setting. When one role is configured, the request also checks structured answers. Provider usage charges may apply. Your documents are not sent."), new Expander
 		{
@@ -773,7 +768,12 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		};
 		_stepper = GuideParts.ConnectionSteps(0, StepNames);
 		stackPanel4.Children.Add(_stepper);
-		Content = GuideParts.FrameWithReachableFooter(this, stackPanel4, _scroll, GuideParts.Vertical(_status, _actions));
+		var serviceFooter = GuideParts.Vertical(docs, ErrorHelpRow.Create(_status, _reasoningHelp, _actions));
+        docs.HorizontalAlignment = HorizontalAlignment.Left;
+        void SyncSetupGuide() => docs.IsVisible = _servicePanel.IsVisible;
+        _servicePanel.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) SyncSetupGuide(); };
+        SyncSetupGuide();
+        Content = GuideParts.FrameWithReachableFooter(this, stackPanel4, _scroll, serviceFooter);
 		TextBox[] array = new TextBox[7] { _model, _fastModel, _endpoint, _discovery, _workspace, _timeout, _settings };
 		foreach (TextBox field in array)
 		{
@@ -1135,7 +1135,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException || ex is JsonException || ex is InvalidOperationException || ex is ArgumentException) ? true : false)
 		{
 			_persistenceAvailable = false;
-			Status("Saved connections could not be loaded and have been preserved. You can use an unsaved connection; saving is disabled.");
+			Status(ConnectionTroubleshooting.SavedSettingsProblem("AI provider", ex) + " Saving AI providers is paused until these settings can be read.");
 		}
 		RefreshProfiles();
         var initialService = 0;
@@ -1246,7 +1246,6 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 	{
 		int page2 = _page;
 		_page = Math.Clamp(page, 0, 4);
-        if (_scroll.Content is Panel pageStack) AIModelSelectionPanel.PlaceErrorHelp(_reasoningHelp, _modelActions, pageStack, _page == 2);
 		_scroll.Offset = default;
 		_scroll.VerticalScrollBarVisibility = ((_page != 0 || _stage != 0) ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled);
 		for (int i = 0; i < _pages.Length; i++)
@@ -1722,7 +1721,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 
 	private void PickChanged(AutoCompleteBox pick, TextBox box)
 	{
-		if (!_syncingPicks && !_loading && !AIModelSelectionPanel.OpeningCatalog(pick))
+		if (!_syncingPicks && !_loading && !SearchablePicker.OpeningCatalog(pick))
 		{
             _syncingPicks = true;
             try { box.Text = pick.Text ?? ""; }
@@ -2087,7 +2086,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 			ResetChecks();
             SyncServiceList();
 			SetPage(0);
-			_prerequisites.Text = ((index == AIServices.All.Count) ? "Install the native GitHub Copilot CLI and use an account with Copilot access. Create a fine-grained token owned by your personal account with the Copilot Requests account permission. Enter the token, choose Validate key, then validate and save. Setup guide opens GitHub's official authentication instructions." : "Ask the server owner for a Streamable HTTP endpoint supporting MCP 2025-11-25 and any required bearer token. Enter the server address, connect and discover tools, then save. Use Edit → Connect with MCP to review individual tool calls. Tern does not support stdio or OAuth sign-in. Setup guide opens the matching official transport specification.");
+			_prerequisites.Text = ((index == AIServices.All.Count) ? "Install the native GitHub Copilot CLI and use an account with Copilot access. Create a fine-grained token owned by your personal account with the Copilot Requests account permission. Enter the token, choose Validate key, then validate and save. Setup guide opens GitHub's official authentication instructions." : "Choose a Streamable HTTP endpoint or a local stdio command. The MCP wizard includes a local Azure DevOps template. Validate to discover tools, then save. Use Edit → Connect with MCP to review individual tool calls.");
 			Status("Configure " + ((index == AIServices.All.Count) ? "GitHub Copilot" : "an MCP server") + ". API-only fields are disabled for this service.");
 		}
 		else
@@ -2669,7 +2668,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 		}
 		catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException || ex is JsonException || ex is InvalidOperationException || ex is ArgumentException) ? true : false)
 		{
-			Status("Saved tool and Copilot connections could not be loaded: " + UserProblem.Plain(ex));
+			Status(ConnectionTroubleshooting.SavedSettingsProblem("MCP and Copilot", ex));
 		}
 		_saved.ItemsSource = _profiles.Select((AIConnectionProfile p) => p.Name).Concat(_integrations.Select((IntegrationProfile p) => p.Name + " · " + AIConfig.Message(ConnectionKinds.IsMcp(p.Kind) ? "ui.providerMcp" : "ui.providerCopilot"))).ToArray();
 		_saved.IsVisible = _profiles.Count + _integrations.Count > 0;
@@ -2734,7 +2733,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 
 	private void RefreshErrorHelp() => _reasoningHelp.IsVisible =
         MessageTones.Classify(_status.Text ?? "") is MessageTone.Error or MessageTone.Warning ||
-        _page == 2 && _customReasoningMode && (CustomProblem() is not null || !_reasoningPassed && _reasoningResult is not null);
+        _page == 2 && _customReasoningMode && _reasoningResult is not null && !_reasoningPassed;
 
     private void Status(string text)
 	{

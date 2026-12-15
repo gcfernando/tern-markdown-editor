@@ -36,6 +36,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
     private readonly bool _writingOnly;
     private bool _refreshingConnections;
     private Action _checkConfiguration = () => { };
+    private Action _refresh = () => { };
     private string? _validationFailure;
     private readonly Func<string, string, CancellationToken, Task<string?>>? _validate;
     internal ActivityScope? CurrentActivity { get; private set; }
@@ -153,6 +154,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
             if (_disposed) return "This writing panel is closed.";
             if (connections.SelectedItem is not WorkspaceConnection profile) return "Choose an AI connection before generating.";
             if (!profile.CanWrite) return "MCP connections provide tools. Open the tool workspace to select a tool and review its arguments.";
+            if (_writingOnly && workspace.WritingConnectionProblem(profile) is { } connectionProblem) return connectionProblem;
             var instruction = question.Text ?? "";
             if (string.IsNullOrWhiteSpace(instruction)) return "Enter a question or instruction before generating.";
             if (profile.TextPolicy.Problem(instruction) is { } problem) return problem;
@@ -167,7 +169,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
             ToolTip.SetTip(send, error ?? "Generate a suggestion to review before applying it.");
             ToolTip.SetShowOnDisabled(send, true);
             retry.IsVisible = failure is not null;
-            retry.IsEnabled = !_busy && !_disposed;
+            retry.IsEnabled = !_busy && !_disposed && (profile is null || !_writingOnly || workspace.WritingConnectionProblem(profile) is null);
             send.Opacity = send.IsEnabled ? 1 : .45;
             var isTool = profile is { CanWrite: false };
             var selected = Equals(scope?.SelectedItem, "Selected text");
@@ -233,7 +235,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
         {
             try
             {
-                var error = await Task.Run(async () =>
+                var error = _writingOnly ? await workspace.CheckWritingConfigurationAsync(profileId, token) : await Task.Run(async () =>
                 {
                     await ConfigurationChecks.WaitAsync(token).ConfigureAwait(false);
                     try
@@ -324,7 +326,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
                 {
                     _validationFailure = validationError;
                     status.Text = validationError;
-                    activity?.Fail(validationError);
+                    activity?.Fail(validationError, showDetailsInline: true);
                     return;
                 }
 
@@ -343,7 +345,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
                 }
                 else
                 {
-                    activity?.Fail("The model request timed out. No suggestion was applied.");
+                    activity?.Fail("The provider took too long to reply. Check the connection and try again. Your note was kept.", showDetailsInline: true);
                     status.Text = failure = "The model request timed out. Your note has not changed. Retry after checking the connection.";
                     if (_partial.IsVisible) _partialLabel.Text = "Incomplete suggestion: generation timed out. Nothing has been applied.";
                 }
@@ -351,15 +353,22 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException
                 or System.Text.Json.JsonException or System.ComponentModel.Win32Exception or PlatformNotSupportedException)
             {
-                activity?.Fail(ex.Message);
-                status.Text = "Generation failed. Your note has not changed. " + Tern.App.Shell.UserProblem.Plain(ex);
-                failure = "Generation stopped. " + Tern.App.Shell.UserProblem.Plain(ex);
+                var explanation = ConnectionTroubleshooting.RequestProblem(ex);
+                activity?.Fail(explanation, showDetailsInline: true);
+                status.Text = "Generation failed. Your note has not changed. " + explanation;
+                failure = "Generation stopped. " + explanation;
                 if (_partial.IsVisible) _partialLabel.Text = "Incomplete suggestion: generation failed. Nothing has been applied.";
                 activities?.Post("AI generation failed. Your note has not changed.", ActivitySeverity.Error,
                     [new BannerAction("Retry", Retry), new BannerAction("Manage connections", async () => { if (!_disposed) await ConfigureAsync(); })],
-                    Tern.App.Shell.UserProblem.Plain(ex));
+                    explanation);
             }
-            catch (Exception ex) { activity?.Fail(ex.Message); throw; }
+            catch (Exception ex)
+            {
+                activity?.Fail("Tern hit an unexpected error while generating a suggestion. The note was kept. Try again or check the connection in Settings.");
+                status.Text = "Tern could not finish the suggestion. Your note has not changed.";
+                failure = status.Text;
+                System.Diagnostics.Trace.TraceError("Unexpected AI generation failure: {0}", ex.GetType().Name);
+            }
             finally
             {
                 activity?.Dispose();
@@ -402,8 +411,11 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
         Grid.SetRow(contentScroll, 1); Grid.SetRow(footer, 2);
         CheckConfiguration();
         _checkConfiguration = CheckConfiguration;
+        _refresh = Refresh;
         AttachedToVisualTree += (_, _) => FocusQuestion();
     }
+
+    internal void RefreshAvailability() { if (!_disposed) _refresh(); }
 
     internal void RefreshConnections(AIWorkspaceService workspace)
     {
@@ -420,7 +432,7 @@ public sealed class AIPromptPanel : Border, IDisposable, IDismissibleOverlay
         var available = _writingOnly ? workspace.Connections.Where(profile => profile.CanWrite).ToArray() : workspace.Connections;
         _connections.ItemsSource = available;
         _connections.SelectedItem = workspace.SelectedConnection is { } current && available.Contains(current)
-            ? current : null;
+            ? current : _writingOnly ? workspace.ActiveWriter : null;
     }
 
     internal void FocusQuestion() => DispatcherTimer.RunOnce(() =>

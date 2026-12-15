@@ -238,7 +238,9 @@ public sealed class DocumentTabAnalysisRecoveryTests
         try
         {
             foreach (var tab in tabs) await UntilAnalyzed(tab, TimeSpan.FromSeconds(60));
-            Assert.InRange(WorkspaceAnalysisBudget.PeakWorkers, 1, 4);
+            Assert.Equal(Math.Max(1, Environment.ProcessorCount - 1), WorkspaceAnalysisBudget.WorkerCapacity);
+            Assert.InRange(WorkspaceAnalysisBudget.PeakWorkers, 1, WorkspaceAnalysisBudget.WorkerCapacity);
+            Assert.InRange(WorkspaceAnalysisBudget.PeakReservedBytes, 1L, WorkspaceAnalysisBudget.CapacityBytes);
             // The budget is process-wide and other test classes run in parallel, so let their workers drain.
             var settle = DateTime.UtcNow.AddSeconds(30);
             while (WorkspaceAnalysisBudget.ActiveWorkers != 0 && DateTime.UtcNow < settle) await Task.Delay(20);

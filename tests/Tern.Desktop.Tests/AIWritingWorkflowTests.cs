@@ -16,6 +16,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Tern.App;
 using Tern.App.Commands;
+using Tern.App.Help;
 using Tern.App.Shell;
 using Tern.Desktop.Services;
 using Tern.Desktop.Views;
@@ -1121,6 +1122,44 @@ public sealed partial class AIWritingWorkflowTests
         Assert.Equal("PRIVATE EXISTING NOTE", tab.CurrentText);
     }
 
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Tutor_keeps_exact_saved_connection_recovery_steps_online(bool providerConfirmsGuide)
+    {
+        var requests = new List<string>();
+        var featureId = FeatureCatalog.SavedConnectionRecovery.Id;
+        var response = JsonSerializer.Serialize(new { featureIds = new[] { providerConfirmsGuide ? featureId : CommandIds.ExportAs } });
+        using var f = Fixture(async (request, token) => { requests.Add(await request.Content!.ReadAsStringAsync(token)); return Reply(response); });
+        f.Shell.NewDocument("PRIVATE NOTE CANARY");
+        using var tutor = new HelpTutorView(f.Window.AIWorkspace, f.Shell.Registry, () => Task.CompletedTask, null, null, _ => { }, null);
+        var window = new Window { Content = tutor };
+        window.Show(f.Window);
+        Pump(window);
+        try
+        {
+            tutor.Connections.SelectedIndex = 0;
+            const string error = "Tern could not open saved AI provider settings. The saved file has an invalid or unsupported format.";
+            var help = ConnectionTroubleshooting.For("AI connection setup", "Start", error);
+            await tutor.ShowTroubleshootingAsync(help);
+            Assert.Empty(requests);
+            Assert.Contains("recreate", tutor.Transcript.Text);
+            Assert.Equal("Send question", tutor.SendButton.Content);
+            Click(tutor.SendButton);
+            await Until(() => requests.Count == 1 && tutor.SendButton.IsEnabled && tutor.Transcript.IsVisible);
+            Assert.Contains(error, requests[0]);
+            Assert.Contains(featureId, requests[0]);
+            Assert.DoesNotContain("PRIVATE NOTE CANARY", requests[0]);
+            Assert.DoesNotContain(f.Shell.Paths.SettingsDirectory, requests[0]);
+            Assert.Contains("ai-connections.json", tutor.Transcript.Text);
+            Assert.Contains("known-good backup", tutor.Transcript.Text);
+            Assert.Contains("Check writing connection", tutor.Transcript.Text);
+            Assert.Equal(!providerConfirmsGuide,
+                Find<TextBlock>(tutor, "Tern help status").Text?.Contains("did not confirm", StringComparison.Ordinal) == true);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public async Task Tutor_requests_are_independent_and_never_attach_previous_answers_or_document_selections()
     {
@@ -2039,6 +2078,7 @@ public sealed partial class AIWritingWorkflowTests
         await Until(() => Find<TextBlock>(panel, "AI writing status").Text?.Contains("not changed", StringComparison.Ordinal) == true);
         Assert.Equal(0, listCalls);
         Assert.Equal("Keep me", tab.CurrentText);
+        Assert.False(f.Window.CanRunCommand(CommandIds.AskAI));
         f.Window.HideOverlay();
     }
     [AvaloniaFact]
@@ -2075,7 +2115,7 @@ public sealed partial class AIWritingWorkflowTests
 
     [AvaloniaTheory]
     [InlineData(true)]
-    public void Missing_key_blocks_every_submission_path(bool missingKey)
+    public async Task Missing_key_blocks_every_submission_path(bool missingKey)
     {
         var calls = 0;
         Task<HttpResponseMessage> Unexpected(HttpRequestMessage _, CancellationToken __)
@@ -2086,16 +2126,15 @@ public sealed partial class AIWritingWorkflowTests
         store.Save([missingKey
             ? profile with { ServiceId = "openai", Endpoint = "https://api.openai.com/v1/chat/completions", DiscoveryEndpoint = null }
             : profile with { DiscoveryEndpoint = null }]);
+        f.Window.AIWorkspace.Reload();
+        await f.Window.AIWorkspace.CheckWritingConfigurationAsync(profile.Id, TestContext.Current.CancellationToken);
         var tab = f.Shell.NewDocument("Keep me");
         f.Window.ShowAIWritingPrompt(); Pump(f.Window);
-        var panel = f.Window.WritingPanel!;
-        var question = Find<ProseBox>(panel, "AI writing question");
-        question.Text = "Rewrite";
-        var send = Find<Button>(panel, "Generate AI suggestion");
-        Assert.False(send.IsEnabled);
-        Assert.True(send.Opacity < 1);
-        Click(send);
-        question.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter, KeyModifiers = KeyModifiers.Control });
+        Assert.Null(f.Window.WritingPanel);
+        Assert.False(f.Window.CanRunCommand(CommandIds.AskAI));
+        f.Window.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F9 });
+        Pump(f.Window);
+        Assert.Null(f.Window.WritingPanel);
         Assert.Equal(0, calls);
         Assert.Equal("Keep me", tab.CurrentText);
     }

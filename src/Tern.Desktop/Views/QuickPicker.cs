@@ -224,7 +224,7 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
         _previousPage.Click += (_, _) => _goToPreviousPage?.Invoke();
         _nextPage.Click += (_, _) => _goToNextPage?.Invoke();
         _paging.Children.Add(_pageStatus);
-        _paging.Children.Add(new WrapPanel { Margin = new Thickness(14, 4), Children = { _previousPage, _nextPage } });
+        _paging.Children.Add(new WrapPanel { Margin = new Thickness(14, 4), ItemSpacing = 8, LineSpacing = 8, Children = { _previousPage, _nextPage } });
         _scopeViewport.Content = _scope;
         _optionsViewport.Content = new StackPanel { Children = { _syntax, _actions } };
         _footerViewport.Content = new StackPanel { Children = { _paging, _empty, _recovery } };

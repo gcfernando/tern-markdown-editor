@@ -158,6 +158,14 @@ public class FeatureHelpTests
     }
 
     [Fact]
+    public void Open_recent_search_prioritizes_the_files_window()
+    {
+        var feature = FeatureCatalog.Search(CommandRegistry.CreateDefault(), "How do I open recent files?")[0];
+        Assert.Equal(CommandIds.LibraryRecent, feature.Id);
+        Assert.Contains("Open Recent → More…", feature.Description, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Heading_navigation_guide_matches_its_workspace_wide_search_scope()
     {
         var feature = FeatureCatalog.Search(CommandRegistry.CreateDefault(), null)
@@ -326,7 +334,14 @@ public class FeatureHelpTests
             + FeatureCatalog.BeginnerFeatures(registry).Count, help.Count);
         Assert.Equal(help.Count, help.Select(f => f.Id).Distinct(StringComparer.Ordinal).Count());
         Assert.All(registry.Commands, c => Assert.Contains(help, f => f.Id == c.Id && f.LaunchCommandId == c.Id && f.Name == c.Title));
-        Assert.All(help, f => { Assert.NotEmpty(f.Description); Assert.NotEmpty(f.Prerequisite); Assert.True(f.Steps.Count >= 3); });
+        var settingIds = FeatureCatalog.SettingsFeatures.Select(setting => setting.Id).ToHashSet(StringComparer.Ordinal);
+        Assert.All(help, f =>
+        {
+            Assert.NotEmpty(f.Description);
+            Assert.NotEmpty(f.Prerequisite);
+            if (settingIds.Contains(f.Id)) Assert.Single(f.Steps);
+            else Assert.True(f.Steps.Count >= 3, f.Id);
+        });
         Assert.Equal("Ctrl+Alt+F12", help.Single(f => f.Id == CommandIds.Save).Shortcut);
     }
 
@@ -441,7 +456,7 @@ public class FeatureHelpTests
         Assert.Contains("discard", help, StringComparison.Ordinal);
         var settings = string.Join(" ", features.Single(item => item.Name == "Keyboard shortcut bindings").Steps);
         Assert.Contains("shortcut editor choose Apply or Done", settings, StringComparison.Ordinal);
-        Assert.Contains("Settings choose Apply or Done", settings, StringComparison.Ordinal);
+        Assert.Contains("choose Apply in Settings", settings, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -498,7 +513,6 @@ public class FeatureHelpTests
 
     [Theory]
     [InlineData("BOM", "editor.encoding", CommandIds.ChangeEncoding)]
-    [InlineData("reading width", "settings.ReadingWidth", CommandIds.Settings)]
     [InlineData("tags", "inspector.tags", CommandIds.ToggleRightPanel)]
     public void Individual_subfeatures_have_help_lessons_and_launch_their_parent(string query, string id, string command)
     {
@@ -512,17 +526,34 @@ public class FeatureHelpTests
     [Fact]
     public void Every_exposed_setting_has_valid_property_individual_explanation_and_safe_steps()
     {
-        var configurable = typeof(Tern.App.Settings.AppSettings).GetProperties().Where(p => p.CanWrite && p.Name != nameof(Tern.App.Settings.AppSettings.Version)).Select(p => p.Name).Order(StringComparer.Ordinal).ToArray();
+        var configurable = typeof(Tern.App.Settings.AppSettings).GetProperties()
+            .Where(p => p.CanWrite && p.Name is not (nameof(Tern.App.Settings.AppSettings.Version)
+                or nameof(Tern.App.Settings.AppSettings.DefaultCodeLanguage)))
+            .Select(p => p.Name).Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(configurable, FeatureCatalog.SettingsFeatures.Select(f => f.Property).Order(StringComparer.Ordinal).ToArray());
         Assert.All(FeatureCatalog.SettingsFeatures, setting =>
         {
             Assert.NotNull(typeof(Tern.App.Settings.AppSettings).GetProperty(setting.Property));
             Assert.NotEmpty(setting.Description);
             Assert.NotEmpty(setting.How);
-            Assert.Equal(4, setting.Help.Steps.Count);
+            Assert.Equal(setting.How, Assert.Single(setting.Help.Steps));
             Assert.Equal(CommandIds.Settings, setting.Help.LaunchCommandId);
-            Assert.Contains("Done", setting.Help.Steps[^1], StringComparison.Ordinal);
+            if (setting.Property == nameof(Tern.App.Settings.AppSettings.ReportTemplates))
+                Assert.Contains("immediately", setting.Help.ExpectedResult, StringComparison.Ordinal);
+            else Assert.Contains("Apply", setting.Help.ExpectedResult, StringComparison.Ordinal);
         });
+    }
+
+    [Fact]
+    public void Reading_width_help_explains_the_full_width_setting_and_apply()
+    {
+        var registry = CommandRegistry.CreateDefault();
+        var help = Assert.Single(FeatureCatalog.Search(registry, "reading width"), item => item.Id == "settings.ReadingWidth");
+        Assert.Equal(CommandIds.Settings, help.LaunchCommandId);
+        Assert.Contains("Reading and views", help.Prerequisite, StringComparison.Ordinal);
+        Assert.Contains("Turn off Use full preview width", Assert.Single(help.Steps), StringComparison.Ordinal);
+        Assert.Contains("Apply", help.ExpectedResult, StringComparison.Ordinal);
+        Assert.Contains(CommandPaletteModel.Filter(registry, "reading width"), item => item.CommandId == CommandIds.Settings);
     }
 
     [Fact]
@@ -645,7 +676,7 @@ public class FeatureHelpTests
         Assert.Contains(workflow.Steps, s => s.Contains("All saved API and GitHub Copilot", StringComparison.Ordinal)
             && s.Contains("Connect with MCP", StringComparison.Ordinal));
         var setup = Assert.Single(help, f => f.Id == "ai.guidedSetup");
-        Assert.Contains(setup.Steps, s => s.Contains("New connection", StringComparison.Ordinal)
+        Assert.Contains(setup.Steps, s => s.Contains("Add a new connection", StringComparison.Ordinal)
             && s.Contains("Manage a saved connection", StringComparison.Ordinal));
         var copilot = Assert.Single(help, f => f.Id == "ai.copilot");
         Assert.Contains(copilot.Steps, s => !s.Contains("Characters to send at one time", StringComparison.Ordinal)
@@ -665,7 +696,8 @@ public class FeatureHelpTests
         foreach (var id in new[] { "ai.guidedSetup", "ai.profiles", "ai.copilot", "ai.mcp" })
         {
             var feature = Assert.Single(help, f => f.Id == id);
-            Assert.Contains(feature.Steps, s => s.Contains("Manage a saved connection", StringComparison.Ordinal) || s.Contains("New connection", StringComparison.Ordinal));
+            Assert.Contains(feature.Steps, s => s.Contains("Manage a saved connection", StringComparison.Ordinal)
+                || s.Contains("Add a new connection", StringComparison.Ordinal));
             Assert.DoesNotContain(feature.Steps, s => s.Contains("Configure connection", StringComparison.Ordinal));
         }
         foreach (var name in new[] { "Save a GitHub Copilot connection", "Save an MCP tool server", "Manage saved AI and tool connections" })
