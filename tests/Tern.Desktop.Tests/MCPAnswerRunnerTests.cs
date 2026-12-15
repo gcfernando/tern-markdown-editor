@@ -93,19 +93,36 @@ public sealed class MCPAnswerRunnerTests
         public void Dispose() => Directory.Delete(Folder, true);
     }
 
+    [Fact]
+    public async Task Manual_run_ignores_a_saved_writer_and_returns_the_servers_reply()
+    {
+        using var setup = new Setup(true, _ => throw new InvalidOperationException("Unexpected AI request."));
+        setup.Service.Select(setup.AiId);
+        using var runner = new MCPAnswerRunner(setup.Service, setup.Client);
+        var token = TestContext.Current.CancellationToken;
+        var tool = Assert.Single((await runner.ListWizardMethodsAsync(setup.McpId, token)).Tools);
+        var answer = await runner.RunReviewedMethodAsync(setup.McpId, tool, """{"id":4821}""",
+            _ => Task.FromResult(true), token);
+        Assert.Empty(setup.AiPrompts);
+        Assert.Equal("Order 4821 shipped on 3 Dec.", answer.DirectReply);
+        Assert.Equal("""{"id":4821}""", setup.CalledArguments);
+    }
+
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Reviewed_MCP_call_works_with_no_writer_and_still_requires_consent(bool allow)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    public async Task Reviewed_MCP_call_works_with_no_writer_and_still_requires_consent(bool? readOnly, bool allow)
     {
         const string args = """{"id":4821}""";
-        using var setup = new Setup(true, _ => throw new InvalidOperationException("A manual call must not use AI."),
+        using var setup = new Setup(readOnly, _ => throw new InvalidOperationException("A manual call must not use AI."),
             toolReply: "![](https://example.test/untrusted.png)\n~~~~", includeWriter: false);
         using var runner = new MCPAnswerRunner(setup.Service, setup.Client);
         var token = TestContext.Current.CancellationToken;
-        var tool = Assert.Single((await runner.ListToolsAsync(setup.McpId, token)).ReadOnly);
+        var tool = Assert.Single((await runner.ListWizardMethodsAsync(setup.McpId, token)).Tools);
         Assert.Null(setup.Service.ActiveWriter);
-        var run = runner.RunReviewedReadOnlyAsync(setup.McpId, tool, args, endpoint =>
+        var run = runner.RunReviewedMethodAsync(setup.McpId, tool, args, endpoint =>
         {
             Assert.Equal(new Uri("https://tools.example/mcp"), endpoint);
             Assert.Null(setup.CalledArguments);
@@ -366,9 +383,11 @@ public sealed class MCPAnswerRunnerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Unclassified_named_method_requires_review_of_its_exact_arguments(bool allow)
+    [InlineData(true, "get_order")]
+    [InlineData(false, "get_order")]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    public async Task Unclassified_method_requires_review_of_its_exact_arguments(bool allow, string? selectedMethod)
     {
         using var setup = new Setup(null, input => Reply(input, "get_order"));
         using var runner = new MCPAnswerRunner(setup.Service, setup.Client);
@@ -377,7 +396,7 @@ public sealed class MCPAnswerRunnerTests
         Assert.True(Assert.Single(catalog.Tools).RequiresManualReview);
         string? reviewed = null;
         var run = runner.RunAsync(setup.McpId, setup.AiId, "status of order 4821", new Progress<int>(), token,
-            "get_order", reviewCall: (uri, choice) =>
+            selectedMethod, reviewCall: (uri, choice) =>
             {
                 Assert.Equal("https://tools.example/mcp", uri.AbsoluteUri);
                 Assert.Equal("get_order", choice.Tool.Name);

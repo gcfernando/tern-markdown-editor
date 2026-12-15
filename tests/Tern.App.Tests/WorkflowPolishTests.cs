@@ -7,7 +7,7 @@ namespace Tern.App.Tests;
 public sealed class WorkflowPolishTests
 {
     [Fact]
-    public async Task First_save_keeps_an_unexpected_error_visible_and_records_the_reveal_separately()
+    public async Task First_save_keeps_an_unexpected_error_visible()
     {
         using var f = new ShellFixture();
         var tab = f.Shell.NewDocument("Keep the writing");
@@ -17,27 +17,20 @@ public sealed class WorkflowPolishTests
         Assert.Equal("Keep the writing", await File.ReadAllTextAsync(f.Dialogs.SavePath));
         Assert.False(tab.IsDirty);
         Assert.Equal(StatusSeverity.Error, f.Shell.Banner!.Severity);
-        var saved = Assert.Single(f.Shell.Activities.Items, item => item.Phase.StartsWith("Saved to ", StringComparison.Ordinal));
-        Assert.Single(saved.Actions).Invoke();
-        Assert.Equal([f.Dialogs.SavePath], f.Launcher.Revealed);
+        Assert.DoesNotContain(f.Shell.Activities.Items, item => item.Phase.StartsWith("Saved to ", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task First_save_reveal_is_nonmodal_and_retained_in_activity()
+    public async Task First_save_writes_the_document_without_a_success_notification()
     {
         using var f = new ShellFixture();
         var tab = f.Shell.NewDocument("Keep the writing");
         f.Dialogs.SavePath = Path.Combine(f.Docs, "saved.md");
         Assert.True(await f.Shell.SaveTabAsync(tab));
         Assert.Equal("Keep the writing", await File.ReadAllTextAsync(f.Dialogs.SavePath));
-        Assert.Equal(StatusSeverity.Success, f.Shell.Banner!.Severity);
-        Assert.Contains("Saved to " + f.Docs, f.Shell.Banner.Text);
-        var reveal = Assert.Single(f.Shell.Banner.Actions);
-        Assert.Equal("Show in folder", reveal.Label);
-        reveal.Invoke();
-        Assert.Equal([f.Dialogs.SavePath], f.Launcher.Revealed);
-        f.Shell.DismissBanner();
-        Assert.Contains(f.Shell.Activities.Items, item => item.Actions.Any(action => action.Label == "Show in folder"));
+        Assert.False(tab.IsDirty);
+        Assert.Null(f.Shell.Banner);
+        Assert.DoesNotContain(f.Shell.Activities.Items, item => item.Actions.Any(action => action.Label == "Show in folder"));
         Assert.Empty(f.Dialogs.Messages);
     }
 

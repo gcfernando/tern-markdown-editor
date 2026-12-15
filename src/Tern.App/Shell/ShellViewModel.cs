@@ -798,20 +798,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         var saveWarnings = new List<string>();
         var saved = await HandleSaveOutcomeAsync(tab, outcome, activity,
             finishActivity: previousPath is null || SamePath(previousPath, tab.FilePath ?? string.Empty), completionWarnings: saveWarnings).ConfigureAwait(true);
-        if (saved && previousPath is null && tab.FilePath is { } firstPath)
-        {
-            var warning = StatusSeverity == StatusSeverity.Warning ? " · " + StatusMessage : "";
-            var message = "Saved to " + Path.GetDirectoryName(firstPath) + warning;
-            var reveal = new BannerAction("Show in folder", () =>
-                {
-                    try { _launcher.RevealInFileManager(firstPath); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-                    { ShowBanner("The file is saved, but its folder could not be opened: " + PlainProblem(ex), StatusSeverity.Warning); }
-                });
-            if (Banner?.Severity == StatusSeverity.Error)
-                Activities.Post(message, warning.Length > 0 ? ActivitySeverity.Warning : ActivitySeverity.Success, [reveal]);
-            else ShowBanner(message, warning.Length > 0 ? StatusSeverity.Warning : StatusSeverity.Success, reveal);
-        }
         if (saved && previousPath is not null && tab.FilePath is { } savedPath && !SamePath(previousPath, savedPath))
         {
             activity.Report("Updating references for the new document path");

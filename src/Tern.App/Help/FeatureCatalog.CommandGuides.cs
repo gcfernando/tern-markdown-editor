@@ -343,9 +343,9 @@ public static partial class FeatureCatalog
             "If the Library is empty, choose File → Folders and workspaces → Open Folder… and select a folder."),
         CommandIds.LibraryRecent => new(
             ["Choose File → Open Recent → More… to browse every retained local file reference.",
-             "Filter by file name or path, then click an available file or select it and press Enter.",
+             "Filter by file name or path, select the available files you want, then choose Open.",
              open + " Recent workspaces and online links are also available there."],
-            "Your selected file opens in a document tab.",
+            "Each selected file opens in a document tab.",
             "More… is disabled when file history is empty. An error marks a missing file. Warnings cover unavailable locations and online-only files. Restore access and reopen the list to check again."),
         CommandIds.LibrarySearch => new(
             ["Open a named workspace.",
@@ -669,7 +669,7 @@ public static partial class FeatureCatalog
              "Step 4: wait for the answer, read it and its source, then choose Close to add it to the note.",
              "Choose Back to change a step, Start over to begin again, or Cancel to leave the note unchanged."],
             "The Answer step shows the server, methods and inputs used. Close adds the answer to the note as one change. Undo removes it. The note is unsaved until you save.",
-            "If Connect with MCP is unavailable, save an MCP server. To use it without AI, choose Run a read-only method without AI, enter the JSON arguments, and review the endpoint, method and values before running it."),
+            "If Connect with MCP is unavailable, save an MCP server. To use it without AI, choose Run without AI, enter the JSON arguments, and review the endpoint, method and values before running it."),
         CommandIds.AskAI => new(
             ["Open a writable note and select an AI connection. Select text first if you want to work on that selection.",
              open,

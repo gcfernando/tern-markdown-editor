@@ -1,3 +1,4 @@
+using Avalonia;
 ﻿using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -98,6 +99,54 @@ public sealed class UnifiedWorkspaceConnectionTests
             Assert.Empty(requested);
             selector.SelectedItem = servers[1];
             Assert.Equal(servers[1].Id, Assert.Single(requested));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("Note")]
+    [InlineData("")]
+    public void Manual_mcp_keeps_the_editor_aligned_and_disables_the_writer_for_the_request(string note)
+    {
+        using var fixture = new DesktopFixture();
+        var server = new WorkspaceConnection("orders", "Orders", ConnectionKinds.Mcp, "", "https://tools.example/mcp");
+        const string schema = """{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}""";
+        var lookup = new MCPTool("get_order", "Look up an order", schema) { RequiresManualReview = true };
+        var list = new MCPTool("list_orders", "List orders", "{}") { RequiresManualReview = true };
+        var window = new MCPConnectWindow(new(fixture.Window.AIWorkspace, [server], server.Id, note, 1, false, false, false,
+            (_, _, _) => false, (_, _) => Task.FromResult<(IReadOnlyList<MCPTool>, int)>(([lookup, list], 0))));
+        window.Show(fixture.Window);
+        try
+        {
+            var controls = window.GetVisualDescendants().ToArray();
+            var toggle = controls.OfType<CheckBox>().Single(c => Equals(c.Content, "Run without AI"));
+            var picker = controls.OfType<ComboBox>().Single(c => AutomationProperties.GetName(c) == "Method to run");
+            var editor = controls.OfType<TextBox>().Single(c => AutomationProperties.GetName(c) == "Details for this method");
+            var writer = controls.OfType<ComboBox>().Single(c => AutomationProperties.GetName(c) == "AI connection");
+            var next = controls.OfType<Button>().Single(c => Equals(c.Content, "Next") && c.IsEffectivelyVisible);
+            toggle.IsChecked = false;
+            window.UpdateLayout();
+            var question = controls.OfType<ProseBox>().Single();
+            var questionSize = question.Bounds.Size;
+            var questionOrigin = question.TranslatePoint(default, window);
+            Assert.Null(Assert.IsType<MethodChoice>(picker.SelectedItem).Tool);
+
+            toggle.IsChecked = true;
+            Assert.Equal(2, picker.ItemCount);
+            Assert.All(picker.Items.Cast<MethodChoice>(), choice => Assert.NotNull(choice.Tool));
+            picker.SelectedItem = picker.Items.Cast<MethodChoice>().Single(choice => choice.Tool == lookup);
+            window.UpdateLayout();
+            Assert.Equal(questionSize, editor.Bounds.Size);
+            Assert.Equal(questionOrigin, editor.TranslatePoint(default, window));
+            Assert.Contains("\"id\": null", editor.Text);
+            Assert.False(next.IsEnabled);
+            editor.Text = """{"id":4821}""";
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(next.IsEnabled);
+            next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(writer.IsEffectivelyVisible);
+            Assert.False(writer.IsEffectivelyEnabled);
         }
         finally { window.Close(); }
     }

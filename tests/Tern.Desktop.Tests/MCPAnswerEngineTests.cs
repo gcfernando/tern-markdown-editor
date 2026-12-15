@@ -8,6 +8,24 @@ public sealed class MCPAnswerEngineTests
         new(name, "does " + name, schema) { ReadOnly = readOnly };
 
     [Fact]
+    public void Manual_template_uses_required_nested_fields_and_advertised_defaults()
+    {
+        const string schema = """
+            {"type":"object","properties":{
+                "filter":{"type":"object","properties":{"topic":{"type":"string"}},"required":["topic"]},
+                "limit":{"type":"integer","default":10},
+                "sort":{"const":"name"},
+                "dates":{"type":"array"},
+                "optional":{"type":"string"}},
+             "required":["filter","limit","sort","dates"]}
+            """;
+        var tool = new MCPTool("search", "Search records", schema);
+        var template = System.Text.Json.Nodes.JsonNode.Parse(MCPAnswerEngine.ArgumentTemplate(tool));
+        Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(template,
+            System.Text.Json.Nodes.JsonNode.Parse("""{"filter":{"topic":null},"limit":10,"sort":"name","dates":[]}""")));
+    }
+
+    [Fact]
     public void Auto_distinguishes_methods_with_identical_descriptions_by_their_inputs()
     {
         var stock = Tool("method_a", """{"type":"object","properties":{"warehouse":{"type":"string"}}}""") with { Description = "Look up a record" };
@@ -68,7 +86,7 @@ public sealed class MCPAnswerEngineTests
         Assert.Equal(["get"], tools.Select(t => t.Name));
         Assert.DoesNotContain("delete", MCPAnswerEngine.BuildChoiceRequest("order status", tools).CurrentInput, StringComparison.Ordinal);
         var error = Assert.Throws<MCPAnswerException>(() => MCPAnswerEngine.ParseChoice("{\"tool\":\"delete\",\"arguments\":{\"id\":1}}", tools));
-        Assert.Contains("not on the server's read-only list", error.Message, StringComparison.Ordinal);
+        Assert.Contains("outside the list of eligible methods", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

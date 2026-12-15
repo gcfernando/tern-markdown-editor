@@ -18,11 +18,14 @@ public sealed record MCPTarget(string Name, Uri Endpoint, string Key, string Use
 /// <summary>The tool the AI picked, already checked against the server's own list.</summary>
 public sealed record MCPToolChoice(MCPTool Tool, string ArgumentsJson);
 
-/// <summary>One read-only call already made while answering, with the text the server returned.</summary>
+/// <summary>One MCP call already made while answering, with the text the server returned.</summary>
 public sealed record MCPStep(string Tool, string ArgumentsJson, string Reply, bool Succeeded = true);
 
 /// <summary>A finished answer: Markdown for the note plus how it was found.</summary>
-public sealed record MCPAnswer(string Markdown, string Server, string Tool, string ArgumentsJson);
+public sealed record MCPAnswer(string Markdown, string Server, string Tool, string ArgumentsJson)
+{
+    internal string? DirectReply { get; init; }
+}
 
 public enum MCPInsertMode { Cursor, ReplaceSelection, EndOfDocument, NewSection }
 
@@ -30,7 +33,7 @@ public enum MCPInsertMode { Cursor, ReplaceSelection, EndOfDocument, NewSection 
 public sealed class MCPAnswerException(string message) : Exception(message);
 
 /// <summary>
-/// Rules for Connect with MCP. Local question matching and schema checks guide the AI's next read-only method,
+/// Rules for Connect with MCP. Local question matching and schema checks guide the AI's next method,
 /// and gathered replies supply evidence for follow-up calls and the final answer.
 /// </summary>
 public static class MCPAnswerEngine
@@ -211,7 +214,7 @@ public static class MCPAnswerEngine
         catch (JsonException) { return null; }
     }
 
-    /// <summary>Requires arguments for the selected, advertised read-only method.</summary>
+    /// <summary>Requires arguments for the selected, eligible method.</summary>
     public static MCPToolChoice ParseChoice(string reply, IReadOnlyList<MCPTool> readOnlyTools, MCPTool? chosen = null, string? question = null)
     {
         JsonObject root;
@@ -221,7 +224,7 @@ public static class MCPAnswerEngine
         if (string.IsNullOrWhiteSpace(name)) throw new MCPAnswerException(AIConfig.Message("err.mcpNoTool"));
         if (chosen is not null && chosen.Name != name)
             throw new MCPAnswerException(AIConfig.Message("err.mcpDifferentMethod", ("tool", chosen.Name)));
-        var tool = readOnlyTools.FirstOrDefault(t => t.Name == name && (t.ReadOnly || t.RequiresManualReview && ReferenceEquals(t, chosen)))
+        var tool = readOnlyTools.FirstOrDefault(t => t.Name == name && (t.ReadOnly || t.RequiresManualReview))
             ?? throw new MCPAnswerException(AIConfig.Message("err.mcpToolNotListed"));
         if (root["arguments"] is not JsonObject arguments)
             throw new MCPAnswerException(AIConfig.Message("err.mcpPickFormat"));
@@ -262,6 +265,55 @@ public static class MCPAnswerEngine
                 throw new MCPAnswerException(AIConfig.Message("err.mcpMissingInput", ("key", name), ("tool", tool.Name)));
         if (InvalidArgument(schema, result) is { } invalid)
             throw new MCPAnswerException(AIConfig.Message("err.mcpWrongKind", ("key", invalid), ("tool", tool.Name)));
+        return result;
+    }
+
+    // Build the editable shape from the advertised schema. Unknown scalar values are
+    // left null so the user supplies them instead of silently sending guessed values.
+    internal static string ArgumentTemplate(MCPTool tool)
+    {
+        var schema = JsonNode.Parse(tool.InputSchema) as JsonObject;
+        var template = ObjectTemplate(schema);
+        return template.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    internal static string ArgumentHint(MCPTool tool)
+    {
+        var schema = JsonNode.Parse(tool.InputSchema) as JsonObject;
+        if (schema?["required"] is JsonArray { Count: > 0 } keys)
+        {
+            if (keys.Count == 1 && keys[0] is JsonValue field && field.TryGetValue<string>(out var name))
+            {
+                var definition = (schema["properties"] as JsonObject)?[name] as JsonObject;
+                var kind = definition?["type"]?.ToString() switch
+                {
+                    "integer" => "a whole number", "number" => "a number", "string" => "text in double quotes",
+                    "boolean" => "true or false", _ => "the requested value",
+                };
+                return AIConfig.Message("ui.mcpFillValue", ("kind", kind), ("name", name));
+            }
+            return AIConfig.Message("ui.mcpFillValues", ("inputs", Inputs(tool)));
+        }
+        return AIConfig.Message("ui.mcpOptionalValues", ("inputs", Inputs(tool)));
+    }
+
+    private static JsonObject ObjectTemplate(JsonObject? schema)
+    {
+        var result = new JsonObject();
+        if (schema?["required"] is not JsonArray required) return result;
+        var properties = schema["properties"] as JsonObject;
+        foreach (var item in required.OfType<JsonValue>())
+        {
+            if (!item.TryGetValue<string>(out var name)) continue;
+            var field = properties?[name] as JsonObject;
+            result[name] = field?["const"]?.DeepClone() ?? field?["default"]?.DeepClone()
+                ?? (field?["type"]?.ToString() switch
+                {
+                    "object" => ObjectTemplate(field),
+                    "array" => new JsonArray(),
+                    _ => null,
+                });
+        }
         return result;
     }
 
@@ -504,7 +556,7 @@ public static class MCPAnswerEngine
     }
 }
 
-/// <summary>Connects, analyzes the advertised read-only methods with the AI, gathers evidence and writes the answer.</summary>
+/// <summary>Connects, analyzes the eligible methods with the AI, gathers evidence and writes the answer.</summary>
 public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionClient>? createClient = null) : IDisposable
 {
     private static int MaxCalls => AIConfig.Limit("mcp.maxCalls");
@@ -647,30 +699,31 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
         return session ?? await DiscoverAsync(mcpId, target, token).ConfigureAwait(false);
     }
 
-    internal async Task<MCPAnswer> RunReviewedReadOnlyAsync(string mcpId, MCPTool reviewed, string arguments,
+    internal async Task<MCPAnswer> RunReviewedMethodAsync(string mcpId, MCPTool reviewed, string arguments,
         Func<Uri, Task<bool>> confirm, CancellationToken token)
     {
         if (ai.NetworkAllowed?.Invoke() == false)
-            throw new MCPAnswerException("Offline mode is on. Turn Offline off to connect to the MCP server.");
+            throw new MCPAnswerException(AIConfig.Message("err.mcpManualOffline"));
         var target = ai.ReadMcp(mcpId) ?? throw new MCPAnswerException(AIConfig.Message("err.mcpRemoved"));
         using var settings = ai.RequestSettings(mcpId);
         var session = await StartRunSessionAsync(mcpId, target, token).ConfigureAwait(false);
         try
         {
-            var tool = session.Tools.FirstOrDefault(tool => tool.Name == reviewed.Name && tool.InputSchema == reviewed.InputSchema)
-                ?? throw new MCPAnswerException("The read-only method or its inputs changed. Go back and reload methods.");
+            var tool = session.Advertised.FirstOrDefault(tool => (tool.ReadOnly || tool.RequiresManualReview)
+                && tool == reviewed)
+                ?? throw new MCPAnswerException(AIConfig.Message("err.mcpMethodChanged"));
             if (!await confirm(target.Endpoint).ConfigureAwait(false))
                 throw new OperationCanceledException("Method call declined.");
             token.ThrowIfCancellationRequested();
             if (ai.ReadMcp(mcpId) != target)
-                throw new MCPAnswerException("The saved MCP destination changed. Reload methods before running this call.");
+                throw new MCPAnswerException(AIConfig.Message("err.mcpDestinationChanged"));
             var raw = await session.Client.CallToolAsync(tool, arguments, token).ConfigureAwait(false);
             var result = MCPAnswerEngine.ResultText(raw, out var failed);
             if (failed || string.IsNullOrWhiteSpace(result))
-                throw new MCPAnswerException(failed ? "The MCP method returned an error." : "The MCP method returned no content.");
+                throw new MCPAnswerException(failed ? AIConfig.Message("err.mcpManualFailed") : AIConfig.Message("err.mcpManualEmpty"));
             // An untrusted server reply is displayed and inserted as literal text.
             var delimiter = new string('~', Math.Max(3, result.Split('\n').Max(line => line.TrimStart().TakeWhile(c => c == '~').Count()) + 1));
-            return new MCPAnswer(delimiter + "text\n" + result + "\n" + delimiter, target.Name, tool.Name, arguments);
+            return new MCPAnswer(delimiter + "text\n" + result + "\n" + delimiter, target.Name, tool.Name, arguments) { DirectReply = result };
         }
         finally { _ = ReleaseAsync(session.Client); }
     }
@@ -691,7 +744,8 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
         try
         {
             token.ThrowIfCancellationRequested();
-            var tools = session.Tools;
+            IReadOnlyList<MCPTool> tools = reviewCall is null ? session.Tools
+                : [.. session.Advertised.Where(t => t.ReadOnly || t.RequiresManualReview)];
             if (tools.Count == 0 && string.IsNullOrEmpty(toolName))
                 throw new MCPAnswerException(AIConfig.Message("mcp.noReadOnlyTools", ("server", target.Name)));
             MCPTool? chosen = null;
@@ -741,7 +795,7 @@ public sealed class MCPAnswerRunner(AIWorkspaceService ai, Func<MCPConnectionCli
                 if (choice is null) break;
                 if (calls.Any(c => c.Tool.Name == choice.Tool.Name && Same(choice.Tool, c.Arguments, choice.ArgumentsJson))) break;
 
-                if (!choice.Tool.ReadOnly && (reviewCall is null || !ReferenceEquals(chosen, choice.Tool)
+                if (!choice.Tool.ReadOnly && (reviewCall is null || !choice.Tool.RequiresManualReview
                     || !await reviewCall(target.Endpoint, choice).ConfigureAwait(false)))
                     throw new OperationCanceledException("Method call declined.");
                 token.ThrowIfCancellationRequested();

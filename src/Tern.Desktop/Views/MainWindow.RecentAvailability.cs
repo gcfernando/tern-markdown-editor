@@ -145,7 +145,10 @@ public partial class MainWindow
         _recentProbeLifetime.Dispose();
     }
 
-    private static RecentReferenceProbeResult ProbeRecentReference(string path, bool workspace, CancellationToken cancellationToken)
+    private static RecentReferenceProbeResult ProbeRecentReference(string path, bool workspace, CancellationToken cancellationToken) =>
+        ProbeRecentReference(path, workspace, verifyReadable: false, cancellationToken);
+
+    private static RecentReferenceProbeResult ProbeRecentReference(string path, bool workspace, bool verifyReadable, CancellationToken cancellationToken)
     {
         RecentReferenceProbeResult Found(RecentReferenceAvailability availability, string? name = null, string? problem = null) =>
             new(availability, DateTimeOffset.UtcNow, name, problem);
@@ -157,6 +160,12 @@ public partial class MainWindow
             if (CloudFiles.IsOnlineOnly(attributes)) return Found(RecentReferenceAvailability.OnlineOnly);
             if (((attributes & FileAttributes.Directory) != 0) != workspace)
                 return Found(RecentReferenceAvailability.Unreachable, problem: workspace ? "The location is not a folder." : "The location is not a file.");
+            if (!workspace && verifyReadable)
+            {
+                // Attributes alone can still be readable when another app has locked the document.
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                return Found(RecentReferenceAvailability.Available);
+            }
             if (!workspace) return Found(RecentReferenceAvailability.Available);
 
             var descriptor = Path.Combine(path, WorkspaceDefinition.FileName);

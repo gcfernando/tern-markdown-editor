@@ -73,8 +73,8 @@ Choose **Next**, then **Validate**. This contacts the server or starts the local
 
 ## Use automatic MCP method selection
 
-Open **Edit → Connect with MCP**, select a server, and leave **Let Tern choose the best method** selected. Describe what you need and include any identifier or URL you already have. After you review the destination and consent, your selected AI compares the question with the server’s read-only method names, descriptions and expected inputs. Tern checks the arguments before running the method. The AI can use a result to choose a follow-up call. The Answer step shows which methods ran.
+Open **Edit → Connect with MCP**, select a server, and leave **Let Tern choose the best method** selected. Describe what you need and include any identifier or URL you already have. After you review the destination and consent, your selected AI compares the question with the server’s eligible method names, descriptions and expected inputs. Tern checks the arguments before running the method. The AI can use a result to choose a follow-up call. The Answer step shows which methods ran.
 
-If the server omits its read-only annotation, choose the method by name. Tern shows the destination, method name and proposed arguments before the call. Choose **Run once** to send those values or **Cancel** to stop. Methods explicitly marked writable or destructive are excluded. **Reload methods** refreshes the catalog for the selected server.
+When an automatically or explicitly selected method has no read-only declaration, Tern shows the destination, method name and proposed arguments before the call. Choose **Run once** to send those values or **Cancel** to stop. Methods explicitly marked writable or destructive are excluded. **Reload methods** refreshes the catalog for the selected server.
 
 The same setup instructions are available in **Learn Tern → Guides · offline**. In **Ask & learn**, try “How do I change the Fast model?” or “How do I delete a saved connection?”

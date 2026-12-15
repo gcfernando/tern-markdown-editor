@@ -72,7 +72,9 @@ public partial class MainWindow
         }
 
         var files = _shell.Recent.Files;
-        if (files.Count > 0) new RecentFilesWindow(files, RecentReferenceProbe, path => OpenDocumentPathAsync(path)).Show(this);
+        if (files.Count > 0) new RecentFilesWindow(files,
+            (path, workspace, ct) => ProbeRecentReference(path, workspace, verifyReadable: true, ct),
+            path => OpenDocumentPathAsync(path)).Show(this);
     }
 
     private void RefreshRecentMenu()

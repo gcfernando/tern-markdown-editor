@@ -120,14 +120,22 @@ public sealed class CommandSurfaceTests
 
         var path = await f.WriteAsync("recent.md", "Recently opened document");
         f.Shell.Recent.AddFile(path);
+        var locked = await f.WriteAsync("locked.md", "Locked by another process");
+        using var exclusive = File.Open(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        f.Shell.Recent.AddFile(locked);
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent));
         Assert.True(entries[0].IsEnabled);
         entries[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         var window = Assert.Single(f.Window.OwnedWindows.OfType<RecentFilesWindow>());
         Dispatcher.UIThread.RunJobs();
-        var list = Assert.Single(window.GetVisualDescendants().OfType<ListBox>());
-        list.SelectedIndex = 0;
-        var open = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Open"));
+        window.UpdateLayout();
+        var check = window.GetVisualDescendants().OfType<CheckBox>().Single(box => AutomationProperties.GetName(box) == "recent.md");
+        for (var attempt = 0; attempt < 100 && !check.IsEnabled; attempt++)
+        { await Task.Delay(20, TestContext.Current.CancellationToken); Dispatcher.UIThread.RunJobs(); }
+        Assert.True(check.IsEnabled);
+        Assert.False(window.GetVisualDescendants().OfType<CheckBox>().Single(box => AutomationProperties.GetName(box) == "locked.md").IsEnabled);
+        check.IsChecked = true;
+        var open = Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Open (1)"));
         open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         for (var attempt = 0; attempt < 100 && f.Shell.ActiveTab?.FilePath != path; attempt++)
         { await Task.Delay(20, TestContext.Current.CancellationToken); Dispatcher.UIThread.RunJobs(); }
