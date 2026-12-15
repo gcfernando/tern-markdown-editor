@@ -35,7 +35,7 @@ public sealed class AIWorkspaceService
         get
         {
             if (NetworkAllowed?.Invoke() == false) return AIConfig.Message("err.offlineWorkspace");
-            if (ActiveWriter is not { } writer) return "Add a writing connection in Settings → AI connections.";
+            if (ActiveWriter is not { } writer) return AIConfig.Message("writer.addConnection");
             return WritingConnectionProblem(writer);
         }
     }
@@ -45,12 +45,12 @@ public sealed class AIWorkspaceService
         if (NetworkAllowed?.Invoke() == false) return AIConfig.Message("err.offlineWorkspace");
         if (NetworkAvailable?.Invoke() == false && (!ConnectionKinds.IsApi(writer.Kind)
             || !Uri.TryCreate(writer.Destination, UriKind.Absolute, out var endpoint) || !endpoint.IsLoopback))
-            return "A network connection is required to reach this writing provider.";
-        if (IsWaitingToRetry(writer.Id)) return "The provider requested a pause. Try again after its retry deadline.";
+            return AIConfig.Message("writer.networkRequired");
+        if (IsWaitingToRetry(writer.Id)) return AIConfig.Message("writer.retryPending");
         if (_writingConfigurationChecks.GetValueOrDefault(writer.Id) is { IsValueCreated: true } check
             && check.Value.IsCompletedSuccessfully && check.Value.Result is { } problem) return problem;
         return CheckFor(writer)?.Outcome is { Unavailable: true }
-            ? "This writing connection failed its last request. Check it in Settings → AI connections." : null;
+            ? AIConfig.Message("writer.lastRequestFailed") : null;
     }
 
     internal DateTimeOffset? WritingRetryDeadline => ActiveWriter is { } writer ? ProviderDeadline(new RetryTarget(writer.Id)) : null;
@@ -59,7 +59,7 @@ public sealed class AIWorkspaceService
 
     internal Task<string?> CheckWritingConfigurationAsync(string writerId, CancellationToken token = default) =>
         _writingConfigurationChecks.TryGetValue(writerId, out var check) ? check.Value.WaitAsync(token)
-            : Task.FromResult<string?>("Choose an available writing connection.");
+            : Task.FromResult<string?>(AIConfig.Message("writer.chooseConnection"));
 
     private Lazy<Task<string?>> ConfigurationCheck(WorkspaceConnection writer) => new(() => Task.Run(() =>
     {
@@ -80,7 +80,7 @@ public sealed class AIWorkspaceService
     public async Task CheckActiveWriterAsync(CancellationToken token)
     {
         if (ActiveWriter is not { } writer)
-            throw new InvalidOperationException("Add a writing connection in Settings → AI connections.");
+            throw new InvalidOperationException(AIConfig.Message("writer.addConnection"));
         var checks = _writingConfigurationChecks;
         var check = ConfigurationCheck(writer);
         var refreshed = new Dictionary<string, Lazy<Task<string?>>>(checks, StringComparer.Ordinal) { [writer.Id] = check };
@@ -648,7 +648,7 @@ public sealed class AIWorkspaceService
         catch (Exception ex) { FinishCheck(apiCheck, "status.requestFailed", IsWriterFailure(ex)); throw; }
     }
 
-    private static bool IsWriterFailure(Exception ex) => ex.InnerException is HttpRequestException or IOException or OperationCanceledException || ex is
+    private static bool IsWriterFailure(Exception ex) => AIConnectionClient.IsTransportFailure(ex.InnerException) || ex is
         AIServiceException { AuthenticationInvalid: true } or AIServiceException { ModelInvalid: true }
         or AIServiceException { StatusCode: 402 or 403 or 404 or 408 or 410 or >= 500 };
 

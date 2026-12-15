@@ -823,9 +823,8 @@ public class WindowTests
     public void Desktop_networking_references_and_state_are_confined_to_reviewed_integrations()
     {
         var assembly = typeof(MainWindow).Assembly;
-        // The user explicitly enabled actual remote image retrieval. This permits four
-        // BCL assemblies for the one audited service, not general networking in the UI.
-        var allowed = new[] { "System.Net.Http", "System.Net.Sockets", "System.Net.NameResolution", "System.Net.Primitives" };
+        // OfflineAuditTests separately checks the exact passive network availability calls and retrieval owners.
+        var allowed = new[] { "System.Net.Http", "System.Net.Sockets", "System.Net.NameResolution", "System.Net.Primitives", "System.Net.NetworkInformation" };
         var networkReferences = assembly.GetReferencedAssemblies().Select(reference => reference.Name!)
             .Where(name => name.StartsWith("System.Net", StringComparison.Ordinal)).ToList();
         Assert.Contains("System.Net.Http", networkReferences);

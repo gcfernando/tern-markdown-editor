@@ -764,7 +764,7 @@ public sealed class WorkspacePreparationTests
         }
 
         var ignoreFile = Path.Combine(f.Docs, WorkspaceScanOptions.IgnoreFileName);
-        var excluded = WatchForRescan(workspace);
+        var excluded = WatchForRescan(workspace, policy => !policy.IsRelevantChange(path));
         await File.WriteAllTextAsync(ignoreFile, "private.md\n");
         await excluded.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.DoesNotContain(workspace.Snapshot.Files, file => WorkspacePaths.PathsEqual(file.FullPath, path));
@@ -785,7 +785,7 @@ public sealed class WorkspacePreparationTests
         var excludedTasks = await workspace.Tasks.ScanAsync(workspace.Snapshot.Files, workspace.Profile, buffers);
         Assert.Empty(excludedTasks.Entries);
 
-        var admitted = WatchForRescan(workspace);
+        var admitted = WatchForRescan(workspace, policy => policy.IsRelevantChange(path));
         File.Delete(ignoreFile);
         await admitted.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.Equal("Latestdraft", workspace.Graph.GetDocument(path)!.Title);
@@ -870,13 +870,13 @@ public sealed class WorkspacePreparationTests
             WorkspaceSession.OpenAsync(f.Docs, f.Root.File("index"), cancellationToken: cancelled.Token));
     }
 
-    private static Task WatchForRescan(WorkspaceSession session)
+    private static Task WatchForRescan(WorkspaceSession session, Func<WorkspaceFilter, bool>? matches = null)
     {
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         EventHandler<WorkspaceChangeSet>? handler = null;
         handler = (_, changes) =>
         {
-            if (!changes.RescanRequired) return;
+            if (!changes.RescanRequired || matches is not null && (session.Snapshot.Policy is not { } policy || !matches(policy))) return;
             session.FilesChanged -= handler;
             completed.TrySetResult();
         };

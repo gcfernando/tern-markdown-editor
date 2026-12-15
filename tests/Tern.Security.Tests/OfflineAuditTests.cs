@@ -39,6 +39,13 @@ public class OfflineAuditTests
         "System.Net.Sockets.AddressFamily", "System.Net.Sockets.NetworkStream", "System.Net.Sockets.SocketException",
     };
 
+    // Passive Windows connectivity observation refreshes command availability without sending a request.
+    private static readonly HashSet<string> AvailabilityTypes =
+    [
+        "System.Net.NetworkInformation.NetworkInterface", "System.Net.NetworkInformation.NetworkChange",
+        "System.Net.NetworkInformation.NetworkAvailabilityChangedEventHandler", "System.Net.NetworkInformation.NetworkAvailabilityEventArgs"
+    ];
+
     // Explicit consent, manually reviewed text only. No credential persistence, no
     // redirect/cookie/proxy handling, and no background connection attempts.
     private static readonly HashSet<string> AIConnectionTypes = new(StringComparer.Ordinal)
@@ -176,7 +183,7 @@ public class OfflineAuditTests
             var (assemblies, _, _) = Inspect(path);
             foreach (var reference in assemblies.Where(a => ForbiddenAssemblyPrefixes.Any(p => a.StartsWith(p, StringComparison.OrdinalIgnoreCase))))
             {
-                if (Path.GetFileNameWithoutExtension(path) == "Tern" && ImageCacheAssemblies.Contains(reference)) continue;
+                if (Path.GetFileNameWithoutExtension(path) == "Tern" && (ImageCacheAssemblies.Contains(reference) || reference == "System.Net.NetworkInformation")) continue;
                 problems.Add($"{Path.GetFileName(path)} -> {reference}");
             }
         }
@@ -201,7 +208,7 @@ public class OfflineAuditTests
                 var forbiddenName = ForbiddenTypeNames.Contains(name, StringComparer.Ordinal) && ns.StartsWith("System", StringComparison.Ordinal);
                 if (isNet || forbiddenNamespace || forbiddenName)
                 {
-                    if (Path.GetFileNameWithoutExtension(path) == "Tern" && (ImageCacheTypes.Contains(type) || AIConnectionTypes.Contains(type) || MCPConnectionTypes.Contains(type))) continue;
+                    if (Path.GetFileNameWithoutExtension(path) == "Tern" && (AvailabilityTypes.Contains(type) || ImageCacheTypes.Contains(type) || AIConnectionTypes.Contains(type) || MCPConnectionTypes.Contains(type))) continue;
                     problems.Add($"{Path.GetFileName(path)} uses {type}");
                 }
             }
@@ -460,9 +467,27 @@ public class OfflineAuditTests
                             && reader.GetString(reader.GetTypeDefinition(owner).Name) == "AIConnectionClient"
                             && reader.GetString(method.Name) == "ResponseMediaType"
                             && target == "System.Net.Http.Headers.MediaTypeHeaderValue";
+                        var availabilityCall = false;
+                        if (AvailabilityTypes.Contains(target) && token.Kind == HandleKind.MemberReference
+                            && Path.GetFileNameWithoutExtension(path) == "Tern"
+                            && reader.GetString(outer.Namespace) == "Tern.Desktop.Views" && reader.GetString(outer.Name) == "MainWindow")
+                        {
+                            var member = reader.GetString(reader.GetMemberReference((MemberReferenceHandle)token).Name);
+                            availabilityCall = (reader.GetString(method.Name), target, member) switch
+                            {
+                                ("ObserveAIConnections", "System.Net.NetworkInformation.NetworkInterface", "GetIsNetworkAvailable") => true,
+                                ("ObserveAIConnections", "System.Net.NetworkInformation.NetworkChange", "add_NetworkAvailabilityChanged") => true,
+                                ("StopObservingAIConnections", "System.Net.NetworkInformation.NetworkChange", "remove_NetworkAvailabilityChanged") => true,
+                                ("ObserveAIConnections" or "StopObservingAIConnections", "System.Net.NetworkInformation.NetworkAvailabilityChangedEventHandler", ".ctor") => true,
+                                ("OnNetworkAvailabilityChanged", "System.Net.NetworkInformation.NetworkAvailabilityEventArgs", "get_IsAvailable") => true,
+                                _ => false
+                            };
+                        }
+                        var transportFailureCheck = aiOwner && reader.GetString(method.Name) == "IsTransportFailure"
+                            && opcode == OpCodes.Isinst && target == "System.Net.Http.HttpRequestException";
                         if (target.StartsWith("System.Net", StringComparison.Ordinal) && !AllowedSystemNetTypes.Contains(target)
                             && !(reviewedOwner && ImageCacheTypes.Contains(target) || aiOwner && AIConnectionTypes.Contains(target) || mcpOwner && MCPConnectionTypes.Contains(target)
-                                || markdownUrlOwner && MarkdownUrlTypes.Contains(target) || aiResponseMediaType))
+                                || markdownUrlOwner && MarkdownUrlTypes.Contains(target) || aiResponseMediaType || availabilityCall || transportFailureCheck))
                             problems.Add($"{Path.GetFileName(path)} {reader.GetString(reader.GetTypeDefinition(owner).Name)}.{reader.GetString(method.Name)} -> {target}");
                     }
                     position += opcode.OperandType switch

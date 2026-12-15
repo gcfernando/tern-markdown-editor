@@ -30,26 +30,27 @@ public sealed class MCPProcessTransportTests
         var directory = Directory.CreateTempSubdirectory("tern-mcp-test-");
         try
         {
-            var script = Path.Combine(directory.FullName, "server.ps1");
+            var script = Path.Combine(directory.FullName, "server.py");
             await File.WriteAllTextAsync(script, """
-                while ($null -ne ($line = [Console]::ReadLine())) {
-                    $message = ConvertFrom-Json $line;
-                    if ($message.method -eq 'initialize') {
-                        $result = @{
-                            protocolVersion = $message.params.protocolVersion;
-                            serverInfo = @{name='Fixture';version='1'};
-                            capabilities = @{tools=@{}}
-                        };
-                    } elseif ($message.method -eq 'tools/list') {
-                        $result = @{tools=@(@{name='show';description='Read data';inputSchema=@{type='object'};annotations=@{readOnlyHint=$true}})};
-                    } elseif ($message.method -eq 'notifications/initialized') {
-                        continue;
-                    } else { throw 'Unexpected request'; }
-                    [Console]::WriteLine((@{jsonrpc='2.0';id=$message.id;result=$result} | ConvertTo-Json -Compress -Depth 10));
-                }
+                import json
+                import sys
+
+                for line in sys.stdin.buffer:
+                    request = json.loads(line)
+                    method = request["method"]
+                    if method == "initialize":
+                        result = {"protocolVersion": request["params"]["protocolVersion"],
+                                  "serverInfo": {"name": "Fixture", "version": "1"}, "capabilities": {"tools": {}}}
+                    elif method == "notifications/initialized":
+                        continue
+                    elif method == "tools/list":
+                        result = {"tools": [{"name": "show", "description": "Read data", "inputSchema": {"type": "object"},
+                                             "annotations": {"readOnlyHint": True}}]}
+                    else:
+                        raise ValueError(method)
+                    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
                 """, TestContext.Current.CancellationToken);
-            var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-            var configuration = new MCPProcessSettings(powershell, ["-NoProfile", "-NonInteractive", "-File", script], null);
+            var configuration = new MCPProcessSettings("python", ["-I", script], null);
             using var client = new MCPConnectionClient();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(12));

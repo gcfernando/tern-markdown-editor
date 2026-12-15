@@ -424,6 +424,7 @@ public sealed class DialogSizingCatalogTests
             new("move-to", () => new MoveToWindow("meeting.md", fixture.Docs, [fixture.Docs, Path.Combine(fixture.Docs, "Archive")]), "Move", "Cancel"),
             new("mcp", () => new MCPConnectionsWindow(), "Next", "Cancel and close"),
             new("merge", () => new MergeWindow("meeting.md", ThreeWayMerger.Merge("one\ntwo\n", "one\nmy change\n", "one\ndisk change\n")), "Accept merged text", "Cancel"),
+            new("recent-files", () => new RecentFilesWindow([], (_, _, _) => throw new InvalidOperationException(), _ => Task.CompletedTask), "Open", "Close"),
             new("open-url", () => new OpenUrlWindow(), "Save portable copy…", "Close"),
             new("prompt", () => new PromptWindow("Close document", "Save changes to meeting.md before closing?", ["Save", "Don't save", "Cancel"], 0, 2), "Save", "Cancel"),
             new("rename-links", () => new RenameLinksWindow(repair), "Apply reviewed link updates", "Keep links unchanged"),

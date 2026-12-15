@@ -107,11 +107,13 @@ public partial class MainWindow
         _aiWatcher?.Dispose();
     }
 
-    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) =>
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) => UpdateNetworkAvailability(e.IsAvailable);
+
+    private void UpdateNetworkAvailability(bool available) =>
         Dispatcher.UIThread.Post(() =>
         {
             if (_windowClosed) return;
-            _networkAvailable = e.IsAvailable;
+            _networkAvailable = available;
             RefreshAICommandState();
             WritingPanel?.RefreshAvailability();
         });
@@ -132,7 +134,9 @@ public partial class MainWindow
         _writingRetryTimer.Stop();
         if (_aiWorkspace.WritingRetryDeadline is { } deadline)
         {
-            _writingRetryTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp((deadline - DateTimeOffset.UtcNow).TotalMilliseconds, 50, 60_000));
+            var minimum = AIConfig.Limit("writer.retryTimerMinMs");
+            var maximum = Math.Max(minimum, AIConfig.Limit("writer.retryTimerMaxMs"));
+            _writingRetryTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp((deadline - DateTimeOffset.UtcNow).TotalMilliseconds, minimum, maximum));
             _writingRetryTimer.Start();
         }
     }

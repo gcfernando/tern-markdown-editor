@@ -683,8 +683,9 @@ public class FeatureHelpTests
             && s.Contains("active note", StringComparison.Ordinal) && s.Contains("Undo", StringComparison.Ordinal));
         var mcp = Assert.Single(help, f => f.Id == "ai.mcp");
         Assert.Contains(mcp.Steps, s => s.Contains("Connect with MCP", StringComparison.Ordinal)
-            && s.Contains("loads its advertised read-only methods", StringComparison.Ordinal));
-        Assert.Contains(mcp.Steps, s => s.Contains("read-only methods after consent", StringComparison.Ordinal));
+            && s.Contains("loads its eligible methods", StringComparison.Ordinal));
+        Assert.Contains(mcp.Steps, s => s.Contains("Approve each call to an unclassified method separately", StringComparison.Ordinal)
+            && s.Contains("excludes methods marked writable or destructive", StringComparison.Ordinal));
                 Assert.DoesNotContain(help.SelectMany(f => f.Steps), s => s.Contains("AI entry", StringComparison.Ordinal)
                     || s.Contains("Open MCP tools", StringComparison.Ordinal) || s.Contains("main toolbar", StringComparison.OrdinalIgnoreCase));
     }

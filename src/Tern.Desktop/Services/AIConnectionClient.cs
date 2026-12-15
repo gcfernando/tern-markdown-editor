@@ -10,6 +10,8 @@ namespace Tern.Desktop.Services;
 /// <summary>Explicit text requests with bounded replies. No persistence or logging.</summary>
 public sealed class AIConnectionClient : IDisposable
 {
+    internal static bool IsTransportFailure(Exception? error) => error is HttpRequestException or IOException or OperationCanceledException;
+
     private sealed record TransportOptions(int MaximumConnections, int LifetimeMinutes, int IdleMinutes, int ConnectSeconds);
     private sealed class TransportPool(TransportOptions options) : IDisposable
     {

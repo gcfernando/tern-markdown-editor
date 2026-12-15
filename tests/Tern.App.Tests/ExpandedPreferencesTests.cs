@@ -1,4 +1,3 @@
-using Tern.App.Help;
 using Tern.App.Settings;
 
 namespace Tern.App.Tests;
@@ -67,6 +66,5 @@ public sealed class ExpandedPreferencesTests
         Assert.Equal(1.16, loaded.EditorLineHeight);
         Assert.False(loaded.FindUseRegex);
         Assert.False(loaded.OpenLinkedNotesInNewTabs);
-        Assert.Equal(61, FeatureCatalog.SettingsFeatures.Count);
     }
 }

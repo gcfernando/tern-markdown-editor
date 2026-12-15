@@ -93,8 +93,8 @@ public sealed class ContextCoverageTests
         var list = f.Window.FindControl<ListBox>("SideList")!;
         var online = Assert.Single(list.Items.OfType<SideRow>(), row => row.IsOnline);
         var container = Assert.IsType<ListBoxItem>(list.ContainerFromItem(online));
-        var title = Assert.Single(container.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == online.Title);
-        var detail = Assert.Single(container.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == online.Detail);
+        var title = Assert.Single(container.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == online.Title);
+        var detail = Assert.Single(container.GetVisualDescendants().OfType<TextBlock>(), text => text.IsEffectivelyVisible && text.Text == online.Detail);
         var download = Assert.Single(container.GetVisualDescendants().OfType<Button>(), button => AutomationProperties.GetName(button) == "Save portable copy");
         var remove = Assert.Single(container.GetVisualDescendants().OfType<Button>(), button => AutomationProperties.GetName(button) == "File reference actions");
         foreach (var (control, point) in new (Control, Point)[]

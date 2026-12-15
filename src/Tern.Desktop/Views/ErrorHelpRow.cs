@@ -19,21 +19,24 @@ internal static class ErrorHelpRow
             [!Layoutable.MaxHeightProperty] = GuideParts.Space(140).ToBinding(),
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
         };
-        var row = new Grid { Children = { viewport, actions } };
+        var row = new Grid { Children = { help, viewport, actions } };
         row[!Grid.ColumnSpacingProperty] = GuideParts.Space(12).ToBinding();
         void Arrange()
         {
             var beside = help.IsVisible && row.Bounds.Width >= GuideParts.Scaled(540);
-            row.ColumnDefinitions = new(beside ? "3*,2*" : "*");
-            row.RowDefinitions = new(beside ? "Auto" : "Auto,Auto");
-            row.RowSpacing = beside ? 0 : GuideParts.Scaled(8);
-            Grid.SetRow(actions, beside ? 0 : 1);
-            Grid.SetColumn(actions, beside ? 1 : 0);
+            var compact = help.IsVisible && !beside;
+            row.ColumnDefinitions = new(beside ? "3*,2*" : compact ? "Auto,*" : "*");
+            row.RowDefinitions = new("Auto,Auto");
+            row.RowSpacing = GuideParts.Scaled(8);
+            Grid.SetRow(viewport, help.IsVisible ? 1 : 0);
+            Grid.SetColumnSpan(viewport, compact ? 2 : 1);
+            Grid.SetRow(actions, compact ? 0 : 1);
+            Grid.SetColumn(actions, help.IsVisible ? 1 : 0);
         }
         row.SizeChanged += (_, e) => { if (e.WidthChanged) Arrange(); };
         help.PropertyChanged += (_, change) => { if (change.Property == Visual.IsVisibleProperty) Arrange(); };
         Arrange();
-        return GuideParts.Vertical(help, row);
+        return row;
     }
 
     internal static Button CreateHelp(Window owner, Func<ConnectionTroubleshooting> snapshot)

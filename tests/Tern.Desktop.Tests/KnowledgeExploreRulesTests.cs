@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.VisualTree;
 using Tern.App.Knowledge;
+using Tern.Desktop.Views;
 using Tern.Export;
 
 namespace Tern.Desktop.Tests;
@@ -105,8 +106,16 @@ public sealed partial class AIWritingWorkflowTests
         f.Shell.Recent.AddFile(file);
         var menu = f.Window.FindControl<MenuItem>("OpenRecentMenu")!;
         menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent));
-        var item = Assert.Single(menu.Items.OfType<MenuItem>(), entry => entry.Tag is Tern.Workspaces.RecentEntry recent && recent.Path == file);
-        Assert.Equal("REPOSITORY_STANDARDS.md", Assert.IsType<TextBlock>(item.Header).Text);
+        var more = f.Window.FindControl<MenuItem>("RecentMoreMenuItem")!;
+        more.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        var window = Assert.Single(f.Window.OwnedWindows.OfType<RecentFilesWindow>());
+        try
+        {
+            Pump(window);
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), label =>
+                label.IsEffectivelyVisible && label.Text == Path.GetFileName(file));
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]

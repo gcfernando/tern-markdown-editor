@@ -110,7 +110,7 @@ internal static class GuideQuestionPrompt
                 .OrderByDescending(item => item.Name.Length).FirstOrDefault();
             if (named.Command is not null) return named.Command.Id;
         }
-        if (Has("saved") && Has("connection", "connections", "provider", "copilot", "mcp")
+        if (Has("saved") && Has("connection", "connections", "provider", ConnectionKinds.Copilot, ConnectionKinds.Mcp)
             && Has("invalid", "unsupported", "load", "loaded", "open", "read", "denied", "recover", "restore"))
             return FeatureCatalog.SavedConnectionRecovery.Id;
         if (PrefersOffline(question, cancellationToken)) return "help.offline";

@@ -164,6 +164,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
     private bool _customReasoningMode;
     private readonly Button _validateReasoning = new() { Content = "Validate reasoning" };
     private readonly Button _reasoningHelp;
+    private bool _offerStatusHelp;
     private bool _reasoningPassed;
     private string? _reasoningResult;
     private string? CustomProblem() => AIModelSelectionPanel.CustomProblem(_customEffort.Text ?? "",
@@ -1234,7 +1235,7 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 				_modelsStatus.Text = "Models are loaded when you validate your key on the Connect step.";
 			}
 			UpdateControls();
-			Status("Settings changed. Validate the current connection before using it.");
+			Status("Validate the updated connection before using it.", offerHelp: false);
 			if (_showErrors)
 			{
 				ShowLocalErrors();
@@ -2732,11 +2733,12 @@ public sealed class AIConnectionsWindow : Window, IDisposable
 	}
 
 	private void RefreshErrorHelp() => _reasoningHelp.IsVisible =
-        MessageTones.Classify(_status.Text ?? "") is MessageTone.Error or MessageTone.Warning ||
+        _offerStatusHelp && MessageTones.Classify(_status.Text ?? "") is (MessageTone.Error or MessageTone.Warning) ||
         _page == 2 && _customReasoningMode && _reasoningResult is not null && !_reasoningPassed;
 
-    private void Status(string text)
+    private void Status(string text, bool offerHelp = true)
 	{
+        _offerStatusHelp = offerHelp;
 		_status.Text = text;
         RefreshErrorHelp();
 		ToolTip.SetTip(_status, text);

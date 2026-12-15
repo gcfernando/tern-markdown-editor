@@ -62,8 +62,13 @@ public sealed class DocumentTabAnalysisRecoveryTests
         const string startingText = "# Original words\n\none two";
         var session = new DocumentSession(null, startingText, TextFileFormat.NewFileDefault, null);
         using var tab = new DocumentTab(session, new DocumentFileService(), (MarkdownProfile)999);
-        var work = (Task)typeof(DocumentTab).GetField("_analysisWork", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tab)!;
-        await work.WaitAsync(TimeSpan.FromSeconds(10));
+        var failurePublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        tab.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(DocumentTab.AnalysisError) && tab.AnalysisError is not null)
+                failurePublished.TrySetResult();
+        };
+        if (tab.AnalysisError is null) await failurePublished.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Null(tab.Analysis);
         Assert.Contains("could not finish", tab.AnalysisError);
 

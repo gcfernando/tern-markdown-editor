@@ -116,7 +116,7 @@ public sealed class SettingsWindow : Window
             {
                 var editor = CreateEditor(settings, feature.Property, registry);
                 if (editor is CheckBox check) check.Content = feature.Name;
-                AutomationProperties.SetName(editor, feature.Property == nameof(AppSettings.EditorFontFamily) ? "Editor font options" : feature.Name);
+                AutomationProperties.SetName(editor, EditorName(feature));
                 ToolTip.SetTip(editor, feature.Description);
                 var help = new Button { Content = "How to use", HorizontalAlignment = HorizontalAlignment.Right };
                 AutomationProperties.SetName(help, "Help for " + feature.Name);
@@ -135,7 +135,7 @@ public sealed class SettingsWindow : Window
                     {
                         var replacement = CreateEditor(settings, feature.Property, registry);
                         if (replacement is CheckBox check) check.Content = feature.Name;
-                        AutomationProperties.SetName(replacement, feature.Property == nameof(AppSettings.EditorFontFamily) ? "Editor font options" : feature.Name); ToolTip.SetTip(replacement, feature.Description); host.Child = replacement;
+                        AutomationProperties.SetName(replacement, EditorName(feature)); ToolTip.SetTip(replacement, feature.Description); host.Child = replacement;
                     };
                 var card = GuideParts.Card(GuideParts.Vertical(top, GuideParts.Body(feature.Description), host));
                 cards.Add((feature, card));
@@ -574,6 +574,13 @@ public sealed class SettingsWindow : Window
         return null;
     }
 
+    private static string EditorName(SettingFeature feature) => feature.Property switch
+    {
+        nameof(AppSettings.EditorFontFamily) => "Editor font options",
+        nameof(AppSettings.SkippedFolders) or nameof(AppSettings.WorkspaceExclusions) => feature.Name + " options",
+        _ => feature.Name
+    };
+
     private static StackPanel RulesEditor(IEnumerable<string> rules, Action<List<string>> change, bool folders)
     {
         var input = new TextBox { Text = string.Join('\n', rules), AcceptsReturn = true, MinHeight = 90, TextWrapping = TextWrapping.Wrap };
@@ -589,7 +596,7 @@ public sealed class SettingsWindow : Window
             if (args.Property != TextBox.TextProperty) return;
             var text = input.Text ?? "";
             List<string> entries = string.IsNullOrWhiteSpace(text) ? []
-                : [.. text.Split('\n', StringSplitOptions.TrimEntries)];
+                : [.. text.TrimEnd('\r', '\n').Split('\n', StringSplitOptions.TrimEntries)];
             change(entries);
             ShowValidation(entries);
         };
