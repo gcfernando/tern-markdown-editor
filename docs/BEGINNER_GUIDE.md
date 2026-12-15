@@ -20,7 +20,7 @@ The `#` makes a heading. `Ctrl+2` shows source beside reading preview. Other tab
 
 ## 2. Open an existing file
 
-Press `Ctrl+O` and choose Markdown. Tern does not convert it into a private file format. Keep a backup when experimenting with important notes. Existing files can still have unsaved edits in their tabs. To revisit a file, choose **File → Open Recent → More…**, filter by name or path, and click an available file. If you closed a draft with **Don't save**, check **Recently Discarded Drafts…** in the same menu for a seven-day safety copy.
+Press `Ctrl+O` and choose Markdown. Tern does not convert it into a private file format. Keep a backup when experimenting with important notes. Existing files can still have unsaved edits in their tabs. To revisit a file, choose **File → Open Recent → More…**, filter by name or path, and select one or more available files. Clicking a row selects it. Choose **Open** to open the selection. If a file is unavailable, hover over its status icon or focus it with the keyboard to see why. If you closed a draft with **Don't save**, check **Recently Discarded Drafts…** in the same menu for a seven-day safety copy.
 
 ## 3. Open a Markdown link
 

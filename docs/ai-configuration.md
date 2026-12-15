@@ -77,4 +77,8 @@ Open **Edit → Connect with MCP**, select a server, and leave **Let Tern choose
 
 When an automatically or explicitly selected method has no read-only declaration, Tern shows the destination, method name and proposed arguments before the call. Choose **Run once** to send those values or **Cancel** to stop. Methods explicitly marked writable or destructive are excluded. **Reload methods** refreshes the catalog for the selected server.
 
+## Run an MCP method without AI
+
+In **Edit → Connect with MCP**, select your saved server and check **Run without AI**. Choose a method by name and fill in the values in its JSON template. You can use this mode without a saved writing connection. Review the destination, method and values, then choose **Run once**. The result is the server’s reply. With an editable note you can insert it, or use **Copy and close** when the result is offered for copying. Offline mode blocks MCP requests in either mode.
+
 The same setup instructions are available in **Learn Tern → Guides · offline**. In **Ask & learn**, try “How do I change the Fast model?” or “How do I delete a saved connection?”

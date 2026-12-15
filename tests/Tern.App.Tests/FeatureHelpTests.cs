@@ -8,6 +8,21 @@ namespace Tern.App.Tests;
 public class FeatureHelpTests
 {
     [Theory]
+    [InlineData("Why is my image missing from this note?", "problem.missingImage", "Locate image")]
+    [InlineData("What should I do when my file says changed on disk?", "problem.diskConflict", "Compare")]
+    [InlineData("Help, I lost my unsaved edits", "problem.lostDraft", "Recently Discarded Drafts")]
+    [InlineData("Why am I getting strange characters?", "problem.encoding", "Reopen with Encoding")]
+    [InlineData("My workspace search has no results", "problem.noResults", "Rebuild")]
+    [InlineData("Why is my preview truncated?", "problem.previewLimit", "Source")]
+    [InlineData("My restored tab is unavailable", "problem.unavailableTab", "Load document")]
+    public void Symptom_search_returns_the_recovery_steps_first(string question, string id, string action)
+    {
+        var result = FeatureCatalog.Search(CommandRegistry.CreateDefault(), question)[0];
+        Assert.Equal(id, result.Id);
+        Assert.Contains(result.Steps, step => step.Contains(action, StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("paste an image", "images")]
     [InlineData("print", "print")]
     [InlineData("recover work", "recover")]

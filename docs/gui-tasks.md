@@ -106,7 +106,7 @@ Grounded cards offer Show lesson, Open this tool and Try in practice document us
 
 For writing, review the scope before generation: **Selected text** or **Instruction only** when text is selected, and **Entire document** or **Instruction only** when it is not. **Apply changes** replaces the reviewed range, including any selection; **Insert result** adds a whole-note summary, explanation, task list or instruction-only result without replacing existing text. Both use one undoable, unsaved edit. A response arriving after an edit or tab switch remains available with **Copy result**, but Apply is disabled. **Insert at cursor** opens a fresh insertion review for the current writable note and cursor; nothing changes until you approve **Insert result**.
 
-The toolbar's **AI** entry opens a bounded panel with a labelled connection picker, a concise status summary and expandable **Connection details**. The header and action buttons stay visible while long details scroll vertically. **Write with AI** is the primary action; **Connections** is the secondary button.
+Choose **Edit → Write with AI** (default shortcut **F9**) to work on a note with a saved writing connection. For an MCP server, choose **Edit → Connect with MCP**. Use **Let Tern choose the best method** to ask a question with AI, or select **Run without AI** to choose a method and review its inputs yourself.
 
 ## Settings and activity
 

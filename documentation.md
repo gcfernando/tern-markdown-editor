@@ -14,9 +14,13 @@ Tern edits ordinary Markdown files on Windows. Start with the practical guides, 
 | --- | --- |
 | [Overview and download](README.md) | Features, package requirements and first steps |
 | [Beginner guide](docs/BEGINNER_GUIDE.md) | Beginner lessons and practice workflows |
+| [Troubleshooting](docs/troubleshooting.md) | Find a remedy by symptom, from lost edits to missing search results |
 | [Practice note](docs/practice/practice-note.md) | A small Markdown file to copy, edit and save |
 | [Current GUI task guide](docs/gui-tasks.md) | Current controls, task screenshots and verification limits |
 | [User guide](docs/user-guide.md) | Editor modes, files, attachments, workspaces, export and shortcuts |
+| [AI and MCP connections](docs/ai-configuration.md) | Set up a writer or tool server, choose a method and review what you send |
+
+Inside Tern, open **Learn Tern → Guides · offline** to search the installed lessons and feature reference without a connection.
 
 ## Data, safety and support
 

@@ -343,10 +343,10 @@ public static partial class FeatureCatalog
             "If the Library is empty, choose File → Folders and workspaces → Open Folder… and select a folder."),
         CommandIds.LibraryRecent => new(
             ["Choose File → Open Recent → More… to browse every retained local file reference.",
-             "Filter by file name or path, select the available files you want, then choose Open.",
+             "Filter by file name or path and select one or more available files. Filtering keeps your selection. Choose Open to open the selected files.",
              open + " Recent workspaces and online links are also available there."],
             "Each selected file opens in a document tab.",
-            "More… is disabled when file history is empty. An error marks a missing file. Warnings cover unavailable locations and online-only files. Restore access and reopen the list to check again."),
+            "More… is disabled when file history is empty. An error marks a missing file. Warnings cover unavailable locations and online-only files. Focus or hover over the status for details. If a file becomes unavailable when you choose Open, review the remaining selection and choose Open again."),
         CommandIds.LibrarySearch => new(
             ["Open a named workspace.",
              "Choose Edit → Find in Workspace… and search for a word or phrase.",
@@ -661,14 +661,14 @@ public static partial class FeatureCatalog
             "A list of files ranked by relevance, each with a score, a short excerpt and its folder, plus a short cited answer when the AI is used. Nothing in your notes changes.",
             "If Explore your notes is unavailable, add an AI connection and open a workspace. With no Smart model, or in a Private workspace, results appear in keyword order without AI ranking."),
         CommandIds.ConnectWithMcp => new(
-            ["Open a writable note, then save an MCP server and an AI connection under Edit → Settings → AI connections.",
+            ["Save an MCP server under Edit → Settings → AI connections. For an AI-written answer, also save a writing connection.",
              open,
-             "Step 1: choose the MCP server and type your question. Choose a method, or keep Let Tern choose the best method. Tern compares your question with method names, descriptions and parameter names, then checks the required inputs. Your AI chooses the next method and adapts after each reply. Then choose Next.",
+             "For a literal server reply, select Run without AI, choose a method and fill in its JSON arguments. Review the destination and values before choosing Run once. For an AI-written answer, choose the MCP server and type your question. Choose a method, or keep Let Tern choose the best method. Tern compares your question with method names, descriptions and parameter names, then checks the required inputs. Your AI chooses the next method and adapts after each reply. Then choose Next.",
              "Step 2: choose where the answer goes and which AI connection writes it, then choose Next.",
              "Step 3: read what will be sent and tick the box to agree, then choose Next.",
              "Step 4: wait for the answer, read it and its source, then choose Close to add it to the note.",
              "Choose Back to change a step, Start over to begin again, or Cancel to leave the note unchanged."],
-            "The Answer step shows the server, methods and inputs used. Close adds the answer to the note as one change. Undo removes it. The note is unsaved until you save.",
+            "The Answer step shows the server, methods and inputs used. With an editable note, Close adds the answer as one change. Undo removes it. When copying is offered, choose Copy and close. The note is unsaved until you save.",
             "If Connect with MCP is unavailable, save an MCP server. To use it without AI, choose Run without AI, enter the JSON arguments, and review the endpoint, method and values before running it."),
         CommandIds.AskAI => new(
             ["Open a writable note and select an AI connection. Select text first if you want to work on that selection.",

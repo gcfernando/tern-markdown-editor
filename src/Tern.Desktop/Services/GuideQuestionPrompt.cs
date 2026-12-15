@@ -99,6 +99,8 @@ internal static class GuideQuestionPrompt
         var raw = rawWords.ToHashSet(StringComparer.Ordinal);
         var terms = words.ToHashSet(StringComparer.Ordinal);
         bool Has(params string[] values) => values.Any(value => raw.Contains(value) || terms.Contains(value));
+        if (FeatureCatalog.FindProblem(GuideQuery.Words(question, cancellationToken)) is { } problem)
+            return problem.Id;
         if (Has("inline") && Has("code")) return CommandIds.InlineCode;
         if (Has("button") && Has("grey", "gray", "disabled", "unavailable"))
         {

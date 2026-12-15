@@ -4,6 +4,8 @@ Tern edits ordinary Markdown files on Windows with a native preview. Start with 
 
 ## Interface and modes
 
+If you are stuck, look up the message or symptom in [Troubleshooting Tern](troubleshooting.md). The same topics are installed in **Learn Tern → Guides · offline → Feature reference**.
+
 The Library holds files, folders and workspaces. Tabs select the active note. The canvas shows Source (`Ctrl+1`), Split (`Ctrl+2`) or Reading (`Ctrl+3`). The optional inspector presents outline, backlinks, broken links and statistics. Use **Ctrl+Shift+P** and search for **Reference Pane** to compare another document alongside the active note.
 
 Reading fills its pane by default. To use a centered text column, open **Reading and views** in Settings, turn off **Use full preview width**, set **Reading width**, and choose **Apply**.
@@ -112,7 +114,7 @@ Inspector **Links → Unlinked mentions** finds title/alias text in documents th
 
 **Go** contains Quick Open, Go to Line, Go to Heading, Next/Previous Tab and Reopen Closed Tab. **View** includes zoom controls and **Theme**. The theme menu includes Follow System, the Tern themes, and Windows and Office choices. Switch Theme always changes the currently displayed appearance, including when following Windows. **File → Encoding and line endings** contains reopen, save-encoding and line-ending choices. Edit includes Cut, Copy, Paste and Select All with customizable shortcuts; Cut removes text only after copying succeeds.
 
-**File → Open Recent → More…** opens a separate window with every local file in the retained history. Filter by file name or path. Select one or more available files, then choose **Open**. Filtering keeps your selection. Hover over a status or focus it with the keyboard for details. Missing files show an error. Unavailable locations and online-only files show warnings. Restore access and reopen the list to check again. **More…** is disabled when file history is empty. The **Recent** view in the Library also includes workspaces and URL references. **Clear Recent History…** asks before removing unpinned references and the Reopen Closed Tab list. It keeps pinned items, physical documents and open tabs.
+**File → Open Recent → More…** opens a separate window with every local file in the retained history. Filter by file name or path. Select one or more available files, then choose **Open**. Filtering keeps your selection, including files hidden by the filter. Tern checks the selected files again when you choose **Open**. If one has become unavailable, the window stays open and shows the updated status. Review the remaining selection and choose **Open** again. Hover over a status or focus it with the keyboard for details. Missing files show an error. Unavailable locations and online-only files show warnings. Restore access and reopen the list to check again. **More…** is disabled when file history is empty. The **Recent** view in the Library also includes workspaces and URL references. **Clear Recent History…** asks before removing unpinned references and the Reopen Closed Tab list. It keeps pinned items, physical documents and open tabs.
 
 The Command Palette lists unavailable commands too, with their actionable reasons. Selecting one does not execute it or dismiss the palette. Settings and export choices show readable names such as **GitHub Flavored Markdown (GFM)**, **PDF document** and **Follow system**, without changing their saved enum values.
 
