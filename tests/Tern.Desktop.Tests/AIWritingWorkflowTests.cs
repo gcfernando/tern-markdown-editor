@@ -56,12 +56,15 @@ public sealed partial class AIWritingWorkflowTests
         await Until(() => generate.IsEnabled);
         Click(generate);
         var status = Find<TextBlock>(panel, "AI writing status");
-        for (var i = 0; i < 250 && !f.Window.OverlayLayer.Children.OfType<AIEditReview>().Any(); i++)
+        bool ApplyButtonIsReady() => f.Window.OverlayLayer.Children.OfType<AIEditReview>()
+            .SelectMany(review => review.GetVisualDescendants().OfType<Button>())
+            .Any(button => Equals(button.Content, "Apply changes") && button.IsEffectivelyEnabled);
+        for (var i = 0; i < 250 && !ApplyButtonIsReady(); i++)
         {
             Pump(f.Window);
             await Task.Delay(20, TestContext.Current.CancellationToken);
         }
-        Assert.True(f.Window.OverlayLayer.Children.OfType<AIEditReview>().Any(), $"Requests: {requests.Count}. {status.Text}");
+        Assert.True(ApplyButtonIsReady(), $"Requests: {requests.Count}. {status.Text}");
         var review = Assert.Single(f.Window.OverlayLayer.Children.OfType<AIEditReview>());
         Assert.Equal(source, tab.CurrentText);
         Assert.All(requests, body => Assert.DoesNotContain("surrounding-private-prose", body));

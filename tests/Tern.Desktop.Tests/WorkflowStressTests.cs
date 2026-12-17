@@ -104,7 +104,10 @@ public sealed class WorkflowStressTests
     }
 
     [AvaloniaFact]
-    public async Task Large_batch_and_soak_survive_memory_pressure_cancellation_and_interrupted_save_recovery()
+    public Task Large_batch_and_soak_survive_memory_pressure_cancellation_and_interrupted_save_recovery() =>
+        IsolatedStressProcess.RunAsync(typeof(WorkflowStressTests), RunBatchAndSoakAsync);
+
+    private static async Task RunBatchAndSoakAsync()
     {
         using var evidence = new StressEvidence();
         using var f = new DesktopFixture();

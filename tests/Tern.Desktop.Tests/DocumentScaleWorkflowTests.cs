@@ -146,7 +146,10 @@ public sealed class DocumentScaleWorkflowTests
     }
 
     [AvaloniaFact]
-    public async Task Thousand_open_documents_preserve_input_undo_search_session_and_bounded_tab_chrome()
+    public Task Thousand_open_documents_preserve_input_undo_search_session_and_bounded_tab_chrome() =>
+        IsolatedStressProcess.RunAsync(typeof(DocumentScaleWorkflowTests), RunDocumentScaleAsync);
+
+    private static async Task RunDocumentScaleAsync()
     {
         using var f = new DesktopFixture();
         using var process = Process.GetCurrentProcess();

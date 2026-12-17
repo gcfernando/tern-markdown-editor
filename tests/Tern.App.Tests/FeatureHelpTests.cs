@@ -43,20 +43,22 @@ public class FeatureHelpTests
     }
 
     [Fact]
-    public async Task Long_guide_search_can_be_canceled_while_processing()
+    public void Guide_search_observes_cancellation_between_features()
     {
-        var question = string.Join(' ', Enumerable.Range(0, 100_000).Select(index => $"token{index:D6}"));
         using var cancel = new CancellationTokenSource();
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var search = Task.Run(() =>
+        var feature = new FeatureHelp("print", "Print", "File", "Print this note.", "", "");
+
+        IEnumerable<FeatureHelp> Candidates()
         {
-            started.TrySetResult();
-            return FeatureCatalog.Search(CommandRegistry.CreateDefault(), question, cancel.Token);
-        });
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Task.Delay(20);
-        cancel.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => search.WaitAsync(TimeSpan.FromSeconds(5)));
+            yield return feature;
+            cancel.Cancel();
+            yield return feature with { Id = "print-preview" };
+            Assert.Fail("Search requested another candidate after cancellation.");
+        }
+
+        var error = Assert.ThrowsAny<OperationCanceledException>(() =>
+            FeatureCatalog.SearchFeatures(Candidates(), ["print"], cancel.Token));
+        Assert.Equal(cancel.Token, error.CancellationToken);
     }
 
     [Fact]

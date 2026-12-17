@@ -53,8 +53,6 @@ public static partial class FeatureCatalog
     public static IReadOnlyList<FeatureHelp> Search(CommandRegistry registry, string? query, CancellationToken cancellationToken)
     {
         var words = GuideQuery.Words(query, cancellationToken);
-        var recentFilesRequest = GuideQuery.IsRecentFilesRequest(words);
-        var problem = FindProblem(words);
         var features = registry.Commands.Select(c => CommandFeature(c, registry))
             .Concat(Subfeatures)
             .Concat(TutorialFeatures)
@@ -63,6 +61,13 @@ public static partial class FeatureCatalog
                 TutorialSteps = f.TutorialSteps?.Select(step => WithWritingShortcut(step, registry)).ToArray(),
                 Description = WithWritingShortcut(f.Description, registry) })
             .ToArray();
+        return SearchFeatures(features, words, cancellationToken);
+    }
+
+    internal static IReadOnlyList<FeatureHelp> SearchFeatures(IEnumerable<FeatureHelp> features, string[] words, CancellationToken cancellationToken)
+    {
+        var recentFilesRequest = GuideQuery.IsRecentFilesRequest(words);
+        var problem = FindProblem(words);
         FeatureHelp[] Find(IReadOnlyList<string> terms) => features
             .Where(f =>
             {
