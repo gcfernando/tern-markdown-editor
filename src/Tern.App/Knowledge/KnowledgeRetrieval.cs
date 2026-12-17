@@ -380,20 +380,6 @@ public sealed class KnowledgeRetrieval
     }
 
     /// <summary>The line covering the most question words. Body text beats a heading, so an excerpt carries the actual content.</summary>
-    private static int BestLine(string[] lines, string[] terms)
-    {
-        var best = -1;
-        var bestScore = 0;
-        for (var index = 0; index < lines.Length; index++)
-        {
-            var matched = terms.Count(term => KnowledgeRanking.HasWordStart(lines[index], term));
-            if (matched == 0) continue;
-            var score = matched * 2 - (lines[index].TrimStart().StartsWith('#') ? 1 : 0);
-            if (score > bestScore) { best = index; bestScore = score; }
-        }
-        return best;
-    }
-
     public Task ValidateAsync(WorkspaceSession workspace, IEnumerable<KnowledgeSource> sources, KnowledgeLimits limits,
         CancellationToken token = default)
     {

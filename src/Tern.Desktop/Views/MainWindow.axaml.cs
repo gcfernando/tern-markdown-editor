@@ -1,4 +1,4 @@
-﻿using System.Collections.Specialized;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Automation;
@@ -158,7 +158,6 @@ public sealed partial class MainWindow : Window, IDisposable
         ConfigureAuthoringToolbar();
         _shell.Activities.Changed += OnActivityChanged;
         OnActivityChanged(this, EventArgs.Empty);
-        _shell.BannerChanged += OnBannerChanged;
         _shell.ErrorReportRequested += OnErrorReportRequested;
         _shell.SaveFragmentsReviewRequested += OnSaveFragmentsReviewRequested;
         ConfigureContextMenus();
@@ -251,7 +250,6 @@ public sealed partial class MainWindow : Window, IDisposable
         MotionPolicy.Changed -= OnMotionPolicyChanged;
         _libraryMotion?.Dispose();
         _inspectorMotion?.Dispose();
-        _bannerMotion?.Dispose();
         _spellingCancellation?.Cancel();
         foreach (var cancellation in _headingRepairs.Values) cancellation.Cancel();
         _headingRepairs.Clear();
@@ -261,7 +259,6 @@ public sealed partial class MainWindow : Window, IDisposable
         _activeTaskScan?.Cancel();
         ActualThemeVariantChanged -= OnActualThemeChanged;
         _shell.Activities.Changed -= OnActivityChanged;
-        _shell.BannerChanged -= OnBannerChanged;
         _shell.ErrorReportRequested -= OnErrorReportRequested;
         _shell.SaveFragmentsReviewRequested -= OnSaveFragmentsReviewRequested;
         StopObservingAIConnections();
@@ -302,7 +299,6 @@ public sealed partial class MainWindow : Window, IDisposable
 
     internal PreviewView.PreviewView PreviewControl => Preview;
 
-    private void OnBannerChanged(object? sender, EventArgs e) => RefreshNotificationBanner();
 
     private void OnSaveFragmentsReviewRequested(object? sender, EventArgs e) =>
         Dispatcher.UIThread.Post(async () => { if (!_windowClosed) await ShowSaveFragmentsAsync(); });

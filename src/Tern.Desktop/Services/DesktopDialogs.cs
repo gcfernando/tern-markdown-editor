@@ -180,6 +180,8 @@ public sealed class DesktopDialogs : IShellDialogs
     public async Task<bool> ConfirmOpenExternalAsync(Uri uri) =>
         await Ask("Open link outside Tern?", $"This opens your default application for:\n{uri}", ["Open", "Cancel"], 1, 1) == 0;
 
+    public async Task<bool> AcknowledgeMissingFileAsync(string message) => await Ask("Cannot open file", message, ["OK"], 0, -1) == 0;
+
     public void ShowMessage(string title, string message) => _ = Ask(title, message, ["OK"], 0, 0);
 
     private Task<int> Ask(string title, string message, string[] buttons, int defaultIndex, int cancelIndex, int destructiveIndex = -1) =>

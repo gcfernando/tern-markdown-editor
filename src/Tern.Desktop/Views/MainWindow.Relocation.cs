@@ -18,6 +18,8 @@ public partial class MainWindow
     private static string? LibraryPathOf(object? context) => context switch
     {
         TreeRow { IsSection: false } row => row.FullPath,
+        SideRow { IsOnline: false } row => row.Path,
+        Tern.App.Documents.DocumentTab tab => tab.FilePath,
         _ => null,
     };
 
@@ -46,10 +48,10 @@ public partial class MainWindow
     internal async Task MoveWithPickerAsync(string path)
     {
         var workspace = _shell.WorkspaceForPath(path);
-        if (workspace is null) { _shell.SetStatus("Only items inside an open workspace can be moved.", Tern.App.Shell.StatusSeverity.Warning); return; }
-        var destinations = _shell.MoveDestinations(path);
         var name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
-        var destination = await new MoveToWindow(name, workspace.Root, destinations).ShowDialog<string?>(this);
+        var destination = workspace is null
+            ? await _dialogs!.PickFolderAsync("Move " + name + " to folder")
+            : await new MoveToWindow(name, workspace.Root, _shell.MoveDestinations(path)).ShowDialog<string?>(this);
         if (destination is null) return;
         await RunRelocationAsync(() => _shell.MovePathAsync(path, destination), "Cannot move");
     }

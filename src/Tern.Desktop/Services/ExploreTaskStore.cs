@@ -255,16 +255,6 @@ internal sealed class ExploreTaskStore(string directory, long residentByteLimit 
         return store;
     });
     public string? Problem { get; private set; }
-    public WorkspaceSession? ResumeWorkspace(IEnumerable<WorkspaceSession> workspaces)
-    {
-        var available = workspaces.ToArray();
-        string? lastRoot;
-        lock (_gate) lastRoot = _lastRoot;
-        var recent = available.FirstOrDefault(root => lastRoot is not null && WorkspacePaths.PathsEqual(root.Root, lastRoot));
-        if (recent is not null && Load(recent.Root, recent.IsPrivate)?.HasPending == true) return recent;
-        return available.Where(root => Load(root.Root, root.IsPrivate)?.HasPending == true)
-            .OrderByDescending(root => File.Exists(FileFor(root.Root)) ? File.GetLastWriteTimeUtc(FileFor(root.Root)) : DateTime.MinValue).FirstOrDefault();
-    }
     internal string FileFor(string root)
     {
         var normalized = WorkspacePaths.Normalize(root);

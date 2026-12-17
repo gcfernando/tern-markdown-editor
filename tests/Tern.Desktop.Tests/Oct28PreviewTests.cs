@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Avalonia.Interactivity;
@@ -17,8 +18,25 @@ public sealed class Oct28PreviewTests
     public async Task Capture_url_choices_and_actual_tab_context_for_user_review()
     {
         using var fixture = new DesktopFixture();
+        fixture.Shell.Settings.Theme = Tern.App.Settings.ThemeChoice.Midnight;
+        fixture.Window.ApplyTheme();
         var folder = Path.Combine(Screenshots.Folder, "oct28-preview");
         Directory.CreateDirectory(folder);
+        var subfolder = Directory.CreateDirectory(Path.Combine(fixture.Docs, "folder-test", "archive"));
+        await File.WriteAllTextAsync(Path.Combine(subfolder.FullName, "notes.md"), "# Notes", TestContext.Current.CancellationToken);
+        Assert.True(await fixture.Shell.OpenFolderAsync(subfolder.Parent!.FullName));
+        await fixture.Window.ShowNavAsync("Files");
+        Assert.Single(fixture.Window.FileTree.Items.OfType<TreeRow>()).IsExpanded = true;
+        Settle(fixture.Window);
+        var folderRow = fixture.Window.FileTree.GetVisualDescendants().OfType<Grid>()
+            .Single(grid => grid.DataContext is TreeRow row && row.FullPath == subfolder.FullName && grid.ContextMenu is not null);
+        folderRow.BringIntoView();
+        Settle(fixture.Window);
+        await Task.Delay(150, TestContext.Current.CancellationToken);
+        Settle(fixture.Window);
+        RightClick(folderRow, document: false);
+        Capture(TopLevel.GetTopLevel(folderRow.ContextMenu!)!, Path.Combine(folder, "folder-context-menu.png"));
+        folderRow.ContextMenu!.Close();
         var url = new OpenUrlWindow();
         try
         {
@@ -39,18 +57,48 @@ public sealed class Oct28PreviewTests
         Capture(fixture.Window, Path.Combine(folder, "tab-navigation.png"));
         var panel = Assert.Single(fixture.Window.FindControl<ListBox>("TabStrip")!.GetVisualDescendants().OfType<StackPanel>(),
             p => ReferenceEquals(p.DataContext, tab) && p.ContextMenu is not null);
-        panel.ContextMenu!.Open(panel);
+        RightClick(panel);
         Settle(fixture.Window);
         await Task.Delay(150, TestContext.Current.CancellationToken); Settle(fixture.Window);
-        var popup = Assert.IsAssignableFrom<TopLevel>(TopLevel.GetTopLevel(panel.ContextMenu));
+        var popup = Assert.IsAssignableFrom<TopLevel>(TopLevel.GetTopLevel(panel.ContextMenu!));
         Capture(popup, Path.Combine(folder, "tab-context-menu.png"));
-        panel.ContextMenu.Close();
+        panel.ContextMenu!.Close();
         var rowPanel = Assert.Single(fixture.Window.FindControl<ListBox>("SideList")!.GetVisualDescendants().OfType<Grid>(),
             grid => grid.DataContext is SideRow row && row.Path == path && grid.ContextMenu is not null);
-        rowPanel.ContextMenu!.Open(rowPanel);
+        RightClick(rowPanel);
         await Task.Delay(150, TestContext.Current.CancellationToken); Settle(fixture.Window);
-        Capture(Assert.IsAssignableFrom<TopLevel>(TopLevel.GetTopLevel(rowPanel.ContextMenu)), Path.Combine(folder, "library-context-menu.png"));
-        rowPanel.ContextMenu.Close();
+        Capture(Assert.IsAssignableFrom<TopLevel>(TopLevel.GetTopLevel(rowPanel.ContextMenu!)), Path.Combine(folder, "library-context-menu.png"));
+        rowPanel.ContextMenu!.Close();
+
+        var onlineRow = fixture.Window.SideList.GetVisualDescendants().OfType<Grid>()
+            .First(grid => grid.DataContext is SideRow { IsOnline: true } && grid.ContextMenu is not null);
+        onlineRow.BringIntoView();
+        Settle(fixture.Window);
+        RightClick(onlineRow);
+        Capture(TopLevel.GetTopLevel(onlineRow.ContextMenu!)!, Path.Combine(folder, "online-context-menu.png"));
+        onlineRow.ContextMenu!.Close();
+
+        void RightClick(Control target, bool document = true)
+        {
+            var point = target.TranslatePoint(document ? new Point(8, target.Bounds.Height / 2) : new Point(35, 15), fixture.Window)!.Value;
+            fixture.Window.MouseMove(point);
+            fixture.Window.MouseDown(point, Avalonia.Input.MouseButton.Right);
+            fixture.Window.MouseUp(point, Avalonia.Input.MouseButton.Right);
+            Settle(fixture.Window);
+            Assert.True(target.ContextMenu!.IsOpen, $"Menu did not open at {point} for {target.DataContext}; hit {fixture.Window.InputHitTest(point)}, hit row {((fixture.Window.InputHitTest(point) as Control)?.DataContext as TreeRow)?.FullPath}, target {(target.DataContext as TreeRow)?.FullPath}");
+            var actions = target.ContextMenu.Items.OfType<MenuItem>().Where(item => item.IsVisible).ToArray();
+            if (document) Assert.Equal(14, actions.Length);
+            Assert.All(actions, item => Assert.NotNull(item.Icon));
+            var host = TopLevel.GetTopLevel(target.ContextMenu)!;
+            foreach (var item in actions)
+            {
+                var origin = item.TranslatePoint(default, host)!.Value;
+                Assert.InRange(origin.Y, -1, host.Bounds.Height - item.Bounds.Height + 1);
+                Assert.InRange(origin.X, -1, host.Bounds.Width - item.Bounds.Width + 1);
+            }
+            Assert.DoesNotContain(target.ContextMenu.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>(), bar => bar.IsEffectivelyVisible);
+        }
+
         var add = fixture.Window.FindControl<Button>("WorkspaceAddButton")!;
         var flyout = Assert.IsType<MenuFlyout>(add.Flyout);
         flyout.ShowAt(add);
@@ -86,6 +134,8 @@ public sealed class Oct28PreviewTests
             Capture(rename, Path.Combine(folder, "rename-collision.png"));
         }
         finally { rename.Close(); }
+
+
     }
 
     private static void Settle(Window window)

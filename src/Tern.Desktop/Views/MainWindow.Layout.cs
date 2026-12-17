@@ -21,13 +21,11 @@ public partial class MainWindow
     private bool _shortScreen;
     private SurfaceMotion? _libraryMotion;
     private SurfaceMotion? _inspectorMotion;
-    private SurfaceMotion? _bannerMotion;
 
     private void ConfigureSurfaceMotion()
     {
         _libraryMotion = new(Sidebar, ChromeMotionLayer, ReturnFromChrome);
         _inspectorMotion = new(RightPanel, ChromeMotionLayer, ReturnFromChrome);
-        _bannerMotion = new(NotificationBanner, ChromeMotionLayer, ReturnFromChrome);
         MotionPolicy.Changed += OnMotionPolicyChanged;
     }
 
@@ -41,7 +39,6 @@ public partial class MainWindow
     {
         _libraryMotion?.Cancel();
         _inspectorMotion?.Cancel();
-        _bannerMotion?.Cancel();
     }
 
     internal bool LibraryAutoCollapsed => _libraryAutoCollapsed;

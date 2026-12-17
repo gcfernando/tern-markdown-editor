@@ -216,12 +216,6 @@ public static partial class KnowledgeReportBuilder
         }
     }
 
-    /// <summary>Asks AI to compare the person's final wording with the facts read from the ticked notes.</summary>
-    public static string CheckPrompt(DecisionReport report, string material)
-    {
-        return CheckRequest(report, material).Text;
-    }
-
     internal static string CheckInstructions() =>
         AIConfig.Prompt("report.check");
 

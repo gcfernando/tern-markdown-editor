@@ -623,7 +623,7 @@ public sealed class PreviewView : Decorator
     private void UpdatePageWidth()
     {
         var padding = UseFullWidth ? FullWidthPadding : PagePadding;
-        _page.Padding = new Thickness(padding, 20, padding, 48);
+        _page.Padding = new Thickness(padding, 0, padding, 48);
         _page.MaxWidth = UseFullWidth ? double.PositiveInfinity : ReadingWidth + (padding * 2);
         _page.HorizontalAlignment = UseFullWidth ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
         // Width changes remeasure the same block hosts. Existing source anchors and

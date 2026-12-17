@@ -1,4 +1,4 @@
-﻿<Styles xmlns="https://github.com/avaloniaui"
+<Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:scroll="using:Tern.PreviewView"
         xmlns:views="using:Tern.Desktop.Views"
@@ -39,6 +39,30 @@
     <Setter Property="FontFamily" Value="Segoe UI, Inter, Noto Sans, Arial, sans-serif" />
   </Style>
 
+  <Style Selector="ContextMenu.document-actions">
+    <Setter Property="PlacementConstraintAdjustment" Value="FlipX, FlipY, SlideX, SlideY" />
+    <Setter Property="MinWidth" Value="304" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{DynamicResource Tern.Panel}" BorderBrush="{DynamicResource Tern.Border}"
+                BorderThickness="1" CornerRadius="8" Padding="6">
+          <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}" />
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ContextMenu.document-actions MenuItem">
+    <Setter Property="MinHeight" Value="28" />
+    <Setter Property="Padding" Value="10,3" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+  </Style>
+  <Style Selector="ContextMenu.document-actions MenuItem:disabled">
+    <Setter Property="Opacity" Value="0.62" />
+  </Style>
+  <Style Selector="ContextMenu.document-actions Separator">
+    <Setter Property="Margin" Value="6,2" />
+    <Setter Property="Height" Value="1" />
+  </Style>
   <Style Selector="MenuItem">
     <Setter Property="MinHeight" Value="{DynamicResource Tern.MenuItemHeight}" />
   </Style>

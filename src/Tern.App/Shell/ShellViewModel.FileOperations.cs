@@ -12,7 +12,8 @@ public sealed partial class ShellViewModel
     public IReadOnlyList<string> MoveDestinations(string path)
     {
         var full = Path.GetFullPath(path);
-        if (WorkspaceForPath(full) is not { } workspace) return [];
+        var workspace = WorkspaceForPath(full);
+        if (workspace is null) return [];
         var isFolder = Directory.Exists(full);
         var folders = new List<string> { workspace.Root };
         folders.AddRange(workspace.Snapshot.Files.Select(f => Path.GetDirectoryName(f.FullPath)!).Distinct(WorkspacePaths.Comparer));
@@ -38,15 +39,23 @@ public sealed partial class ShellViewModel
             return keepBoth && (File.Exists(target) || Directory.Exists(target)) && !SamePath(full, target)
                 ? WorkspaceFileOperations.KeepBothName(Path.GetFullPath(destinationDirectory), full) : target;
         },
-        (workspace, full) => workspace.FileOperations.MoveAsync(full, destinationDirectory, keepBoth ? CollisionPolicy.AutoRename : CollisionPolicy.Fail));
+        (workspace, full) => workspace is null ? MoveStandaloneAsync(full, destinationDirectory) : workspace.FileOperations.MoveAsync(full, destinationDirectory, keepBoth ? CollisionPolicy.AutoRename : CollisionPolicy.Fail));
+
+    private static Task<FileOperationResult> MoveStandaloneAsync(string source, string destination)
+    {
+        if (Directory.Exists(source)) throw new IOException("Choose a local file.");
+        var target = Path.Combine(destination, Path.GetFileName(source));
+        File.Move(source, target, overwrite: false);
+        return Task.FromResult(FileOperationResult.Ok(target));
+    }
 
     /// <summary>Renames a folder, repairing links and migrating everything keyed by the paths inside it.</summary>
     public Task<bool> RenameFolderAsync(string folderPath, string newName) => RelocateAsync(folderPath, IdentityChangeKind.Rename,
         full => Path.Combine(Path.GetDirectoryName(full.TrimEnd(Path.DirectorySeparatorChar)) ?? full, newName),
-        (workspace, full) => workspace.FileOperations.RenameAsync(full, newName), requireFolder: true);
+        (workspace, full) => workspace!.FileOperations.RenameAsync(full, newName), requireFolder: true);
 
     private Task<bool> RelocateAsync(string path, IdentityChangeKind kind, Func<string, string> predictTarget,
-        Func<WorkspaceSession, string, Task<FileOperationResult>> operate, bool requireFolder = false) =>
+        Func<WorkspaceSession?, string, Task<FileOperationResult>> operate, bool requireFolder = false) =>
         TrackPreparationAsync(kind == IdentityChangeKind.Move ? "Moving Library item" : "Renaming Library folder", path,
         (activity, cancellation) => SerializeIdentityAsync(async () =>
     {
@@ -59,7 +68,8 @@ public sealed partial class ShellViewModel
             activity.Report("Validating the item and destination");
             cancellation.Token.ThrowIfCancellationRequested();
             var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-            if (WorkspaceForPath(full) is not { } workspace)
+            var workspace = WorkspaceForPath(full);
+            if (workspace is null && (requireFolder || !File.Exists(full)))
             { SetStatus("Only items inside an open workspace can be " + verb + "d.", StatusSeverity.Warning); return false; }
             var target = Path.GetFullPath(predictTarget(full));
             var source = await ProbePathAsync(full, target, cancellation.Token).ConfigureAwait(true);
@@ -129,13 +139,13 @@ public sealed partial class ShellViewModel
 
     /// <summary>Copies a file or folder next to itself ("name copy.ext"). The copy is a new document: it gets no history, but keeps linked-image permissions.</summary>
     public Task<bool> DuplicatePathAsync(string path) => CopyCoreAsync(path, "Duplicating Library item",
-        (workspace, full) => workspace.FileOperations.Duplicate(full));
+        (workspace, full) => workspace.Duplicate(full));
 
     /// <summary>Copies a file or folder into another folder of its workspace. With <paramref name="keepBoth"/> a taken name gets a free "(2)" name instead of failing.</summary>
     public Task<bool> CopyPathAsync(string path, string destinationDirectory, bool keepBoth = false) => CopyCoreAsync(path, "Copying Library item",
-        (workspace, full) => workspace.FileOperations.CopyInto(full, destinationDirectory, keepBoth ? CollisionPolicy.AutoRename : CollisionPolicy.Fail));
+        (workspace, full) => workspace.CopyInto(full, destinationDirectory, keepBoth ? CollisionPolicy.AutoRename : CollisionPolicy.Fail));
 
-    private Task<bool> CopyCoreAsync(string path, string title, Func<WorkspaceSession, string, FileOperationResult> copy) => TrackPreparationAsync(title, path,
+    private Task<bool> CopyCoreAsync(string path, string title, Func<WorkspaceFileOperations, string, FileOperationResult> copy) => TrackPreparationAsync(title, path,
         (activity, cancellation) => SerializeIdentityAsync(async () =>
     {
         LastRenameRepairPlan = null;
@@ -146,7 +156,8 @@ public sealed partial class ShellViewModel
             activity.Report("Validating the source to duplicate");
             cancellation.Token.ThrowIfCancellationRequested();
             var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-            if (WorkspaceForPath(full) is not { } workspace)
+            var workspace = WorkspaceForPath(full);
+            if (workspace is null && !File.Exists(full))
             { SetStatus("Only items inside an open workspace can be duplicated.", StatusSeverity.Warning); return false; }
             var source = await ProbePathAsync(full, null, cancellation.Token).ConfigureAwait(true);
             var isFolder = source.IsFolder;
@@ -170,10 +181,11 @@ public sealed partial class ShellViewModel
             }
             cancellation.Commit(activity);
             activity.Report("Copying the selected item");
-            var result = await Task.Run(() => copy(workspace, full)).ConfigureAwait(true);
+            var result = await Task.Run(() => copy(workspace?.FileOperations ?? new WorkspaceFileOperations(Path.GetDirectoryName(full)!), full)).ConfigureAwait(true);
             if (!result.Succeeded || result.Path is null)
             { activity.Fail(result.Message ?? "The copy did not succeed."); SetStatus("Could not duplicate: " + result.Message, StatusSeverity.Error); return false; }
             copied = true;
+            if (workspace is null) Recent.AddFile(result.Path);
             activity.Report("Copy created; updating references and linked-image permissions");
             var plannedFiles = snapshot.Entries.Where(entry => !entry.IsDirectory && (!isFolder || entry.LinkTarget is null))
                 .Select(entry => (entry.Path, isFolder ? Path.Combine(result.Path, Path.GetRelativePath(full, entry.Path)) : result.Path)).ToArray();

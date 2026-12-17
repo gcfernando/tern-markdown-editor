@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -10,6 +11,66 @@ namespace Tern.Desktop.Tests;
 
 public sealed class ScreenReviewRegressionTests
 {
+    [AvaloniaFact]
+    public void Dismiss_all_clears_finished_entries_and_keeps_running_work()
+    {
+        using var fixture = new DesktopFixture();
+        var feed = fixture.Shell.Activities;
+        feed.DismissAll();
+        fixture.Window.ActivityButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Pump(fixture.Window);
+        var dismiss = Assert.Single(fixture.Window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Dismiss All"));
+        Assert.False(dismiss.IsEnabled);
+        for (var i = 0; i < 3; i++)
+        {
+            feed.Post("Offline mode on. Tern will not use the internet.", Tern.App.Shell.ActivitySeverity.Neutral);
+            feed.Post("Offline mode off. Tern still asks before loading online pictures, unless you changed that setting.", Tern.App.Shell.ActivitySeverity.Neutral);
+        }
+        Pump(fixture.Window);
+        Assert.True(dismiss.IsEnabled);
+        Assert.Equal(2, fixture.Window.GetVisualDescendants().OfType<TextBlock>().Count(text => text.Text == "×3"));
+        Assert.Contains(fixture.Window.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "6 occurrences · 2 activities");
+        using var rendered = fixture.Window.CaptureRenderedFrame();
+        Assert.NotNull(rendered);
+        rendered.Save(Path.Combine(Screenshots.Folder, "grouped-session-activity.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
+        using var active = feed.Begin("Still running");
+        var group = fixture.Window.GetVisualDescendants().OfType<Button>().First(button => Equals(button.Content, "Dismiss"));
+        group.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Assert.Single(feed.Items, item => item.Occurrences == 3);
+        dismiss.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Assert.False(dismiss.IsEnabled);
+        Assert.Equal(active.Id, Assert.Single(feed.Items).Id);
+        active.Complete();
+        Pump(fixture.Window);
+        Assert.True(dismiss.IsEnabled);
+        dismiss.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Assert.Empty(feed.Items);
+        Assert.False(dismiss.IsEnabled);
+    }
+
+    [AvaloniaFact]
+    public void Move_filter_shows_matching_destinations_and_clears_stale_selection()
+    {
+        using var fixture = new DesktopFixture();
+        var window = new MoveToWindow("file.md", fixture.Docs, [fixture.Docs, Path.Combine(fixture.Docs, "archive")]);
+        window.Show(fixture.Window);
+        try
+        {
+            Pump(window);
+            var list = Assert.Single(window.GetVisualDescendants().OfType<ListBox>());
+            list.SelectedIndex = 0;
+            var filter = Assert.Single(window.GetVisualDescendants().OfType<TextBox>());
+            filter.Text = "archive";
+            Pump(window);
+            Assert.Equal("archive", Assert.Single(list.Items)!.ToString());
+            filter.Text = "no matches";
+            Pump(window);
+            Assert.Empty(list.Items);
+            Assert.False(Assert.Single(window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Move")).IsEnabled);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public void Prompt_without_a_safe_default_focuses_cancel_and_not_the_destructive_button()
     {

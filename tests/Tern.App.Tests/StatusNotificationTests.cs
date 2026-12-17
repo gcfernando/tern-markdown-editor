@@ -45,7 +45,7 @@ public sealed class StatusNotificationTests
         using var f = new ShellFixture();
         f.Shell.SetStatus("Index refreshed", StatusSeverity.Info);
         f.Shell.SetStatus("Index refreshed", StatusSeverity.Info);
-        Assert.Single(f.Shell.Activities.Items, i => i.Kind == "Status");
+        Assert.Equal(2, Assert.Single(f.Shell.Activities.Items, i => i.Kind == "Status").Occurrences);
     }
 
     [Fact]

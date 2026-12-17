@@ -10,6 +10,11 @@ namespace Tern.Desktop.Views;
 /// <summary>Reusable view of session operations; never owns or restarts the underlying work.</summary>
 internal sealed class ActivityPresenter : UserControl
 {
+    internal static readonly DirectProperty<ActivityPresenter, bool> CanDismissAllProperty =
+        AvaloniaProperty.RegisterDirect<ActivityPresenter, bool>(nameof(CanDismissAll), presenter => presenter.CanDismissAll);
+    private bool _canDismissAll;
+    public bool CanDismissAll => _canDismissAll;
+
     private readonly ActivityFeed _feed;
     private readonly StackPanel _rows = new() { [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding() };
     private readonly TextBlock _pageLabel = new();
@@ -24,21 +29,13 @@ internal sealed class ActivityPresenter : UserControl
     private readonly StackPanel _empty;
     private readonly ComboBox _filter = new() { ItemsSource = new[] { "All operations", "Running", "Failed" }, SelectedIndex = 0 };
 
-    public ActivityPresenter(ActivityFeed feed, Func<string, Task>? open = null)
+    public ActivityPresenter(ActivityFeed feed)
     {
         _feed = feed;
         _older.Click += (_, _) => { _page++; Refresh(); };
         _newer.Click += (_, _) => { _page = Math.Max(0, _page - 1); Refresh(); };
         _empty = GuideParts.Vertical(GuideParts.Title("No activity yet"),
-            GuideParts.Body("Open a document or folder to get started. Return here to check progress, cancel a running operation, or review an error."));
-        if (open is not null)
-        {
-            var file = new Button { Content = "Open file" };
-            var folder = new Button { Content = "Open folder" };
-            file.Click += async (_, _) => await open(Tern.App.Commands.CommandIds.OpenFile);
-            folder.Click += async (_, _) => await open(Tern.App.Commands.CommandIds.OpenFolder);
-            _empty.Children.Add(GuideParts.ButtonRow(file, folder));
-        }
+            GuideParts.Body("Progress, completed operations and errors appear here as you work."));
         AutomationProperties.SetName(_filter, "Show operations");
         var navigation = GuideParts.ButtonRow(_newer, _older);
         navigation.Children.Insert(0, _filter);
@@ -54,6 +51,12 @@ internal sealed class ActivityPresenter : UserControl
         DetachedFromVisualTree += (_, _) => { _attached = false; _feed.Changed -= Changed; };
         Refresh();
     }
+    internal void DismissAll()
+    {
+        _feed.DismissAll();
+        Refresh();
+    }
+
     private void Changed(object? sender, EventArgs e)
     {
         if (Interlocked.Exchange(ref _refreshQueued, 1) != 0) return;
@@ -66,6 +69,7 @@ internal sealed class ActivityPresenter : UserControl
     private void Refresh()
     {
         var all = _feed.Items;
+        SetAndRaise(CanDismissAllProperty, ref _canDismissAll, all.Any(item => !item.IsActive));
         var items = all.Where(item => _filter.SelectedIndex switch
         {
             1 => item.IsActive,
@@ -77,7 +81,9 @@ internal sealed class ActivityPresenter : UserControl
         _older.IsVisible = _newer.IsVisible = items.Count > 50;
         _pageLabel.IsVisible = items.Count > 0;
         _older.IsEnabled = (_page + 1) * 50 < items.Count; _newer.IsEnabled = _page > 0;
-        _pageLabel.Text = items.Count == 0 ? "" : $"{items.Count} session items · showing {_page * 50 + 1}–{Math.Min(items.Count, (_page + 1) * 50)}";
+        var occurrences = items.Sum(item => item.Occurrences);
+        _pageLabel.Text = $"{occurrences} {(occurrences == 1 ? "occurrence" : "occurrences")} · {items.Count} {(items.Count == 1 ? "activity" : "activities")}";
+        if (items.Count > 50) _pageLabel.Text += $" · showing {_page * 50 + 1}–{Math.Min(items.Count, (_page + 1) * 50)}";
         var visible = items.AsEnumerable().Reverse().Skip(_page * 50).Take(50).ToArray();
         var desired = visible.Select(RowFor).ToArray();
         foreach (var id in _cache.Keys.Where(id => !visible.Any(item => item.Id == id)).ToArray()) _cache.Remove(id);
@@ -111,7 +117,19 @@ internal sealed class ActivityPresenter : UserControl
         var label = new LoadingState(item);
         label[!UserControl.ForegroundProperty] = this.GetResourceObservable(item.Severity switch
         { ActivitySeverity.Error => "Tern.Danger", ActivitySeverity.Warning => "Tern.Warning", ActivitySeverity.Success => "Tern.Success", _ => "Tern.Info" }).ToBinding();
-        row.Children.Add(new TextBlock { Text = item.Kind, FontWeight = Avalonia.Media.FontWeight.SemiBold });
+        var heading = new WrapPanel { ItemSpacing = 8 };
+        heading.Children.Add(new TextBlock { Text = item.Kind, FontWeight = Avalonia.Media.FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        if (item.Occurrences > 1)
+        {
+            var count = new TextBlock { Text = $"×{item.Occurrences}", Classes = { "muted" } };
+            AutomationProperties.SetName(count, $"{item.Occurrences} occurrences");
+            heading.Children.Add(new Border
+            {
+                Child = count, CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 0), BorderThickness = new Thickness(1),
+                [!Border.BorderBrushProperty] = this.GetResourceObservable("Tern.Border").ToBinding()
+            });
+        }
+        row.Children.Add(heading);
         row.Children.Add(label);
         if (item.Identity is { } identity)
             row.Children.Add(new TextBlock { Text = identity, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
@@ -133,7 +151,7 @@ internal sealed class ActivityPresenter : UserControl
             var button = new Button { Content = action.Label };
             button.Click += (_, _) =>
             {
-                if (_feed.Items.Any(current => current.Id == item.Id)) action.Invoke();
+                if (_feed.Items.Any(current => current.Id == item.Id && current.Actions.Contains(action))) action.Invoke();
             };
             actions.Children.Add(button);
         }

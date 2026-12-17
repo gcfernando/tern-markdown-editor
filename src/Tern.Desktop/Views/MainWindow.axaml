@@ -358,24 +358,31 @@
               </ComboBox>
             </Grid>
           </Border>
-          <WrapPanel Grid.Row="2" Margin="12,0,12,6" ItemSpacing="{DynamicResource Tern.Space.8}" LineSpacing="{DynamicResource Tern.Space.4}">
+          <WrapPanel x:Name="TreeExpansionActions" Grid.Row="2" Margin="12,0,12,6" ItemSpacing="{DynamicResource Tern.Space.8}" LineSpacing="{DynamicResource Tern.Space.4}">
 <Button Classes="flat" Content="Expand all" Tag="expand" Click="OnExpandAllRootsClick" ToolTip.Tip="Expand all Library folders and workspaces" />
 <Button Classes="flat" Content="Collapse all" Tag="collapse" Click="OnExpandAllRootsClick" ToolTip.Tip="Collapse all Library folders and workspaces" />
 </WrapPanel>
 <Grid Grid.Row="3" RowDefinitions="Auto,*">
-  <StackPanel x:Name="TaskFilterBar" IsVisible="False" Spacing="{DynamicResource Tern.Space.4}" Margin="12,4">
+  <StackPanel x:Name="TaskFilterBar" IsVisible="False" Spacing="{DynamicResource Tern.Space.4}" Margin="12,4,12,8">
+    <Grid ColumnDefinitions="*,Auto">
+      <TextBlock Text="Tasks" FontWeight="SemiBold" VerticalAlignment="Center" />
+      <ToggleButton x:Name="TaskFiltersToggle" Grid.Column="1" Content="Filters" ToolTip.Tip="Show file, tag and grouping options" />
+    </Grid>
     <TextBlock x:Name="TaskScopeWorkspace" TextTrimming="CharacterEllipsis" Classes="muted" />
     <TextBlock x:Name="TaskScopeCount" TextWrapping="Wrap" Classes="muted" />
-    <ComboBox x:Name="TaskFilter" SelectedIndex="0" SelectionChanged="OnTaskFilterChanged" HorizontalAlignment="Stretch" AutomationProperties.Name="Filter workspace tasks">
-      <ComboBoxItem Content="Open tasks" /><ComboBoxItem Content="Completed tasks" /><ComboBoxItem Content="All tasks" />
-    </ComboBox>
-    <Expander Header="Task filters">
-      <ScrollViewer MaxHeight="88" HorizontalScrollBarVisibility="Disabled"><StackPanel Spacing="{DynamicResource Tern.Space.4}">
-        <TextBox x:Name="TaskPathFilter" PlaceholderText="Filter by path" TextChanged="OnTaskQueryChanged" AutomationProperties.Name="Task path filter" />
-        <TextBox x:Name="TaskTagFilter" PlaceholderText="Filter by document tag" TextChanged="OnTaskQueryChanged" AutomationProperties.Name="Task tag filter" />
-        <CheckBox x:Name="TaskGroupByFile" Content="Group by file" IsChecked="True" Click="OnTaskGroupChanged" />
-      </StackPanel></ScrollViewer>
-    </Expander>
+    <Border Classes="card" Padding="3" HorizontalAlignment="Left">
+      <StackPanel Orientation="Horizontal" Spacing="{DynamicResource Tern.Space.4}" AutomationProperties.Name="Task status">
+        <ToggleButton x:Name="TaskOpen" Classes="seg" Content="Open" IsChecked="True" Click="OnTaskFilterChanged" AutomationProperties.Name="Open tasks" />
+        <ToggleButton x:Name="TaskDone" Classes="seg" Content="Done" Click="OnTaskFilterChanged" AutomationProperties.Name="Completed tasks" />
+        <ToggleButton x:Name="TaskAll" Classes="seg" Content="All" Click="OnTaskFilterChanged" AutomationProperties.Name="All tasks" />
+      </StackPanel>
+    </Border>
+    <StackPanel IsVisible="{Binding #TaskFiltersToggle.IsChecked}" Spacing="{DynamicResource Tern.Space.4}">
+      <TextBox x:Name="TaskPathFilter" PlaceholderText="File name or path" TextChanged="OnTaskQueryChanged" AutomationProperties.Name="Task path filter" />
+      <TextBox x:Name="TaskTagFilter" PlaceholderText="Document tag" TextChanged="OnTaskQueryChanged" AutomationProperties.Name="Task tag filter" />
+      <CheckBox x:Name="TaskGroupByFile" Content="Group by file" IsChecked="True" Click="OnTaskGroupChanged" />
+    </StackPanel>
+    <TextBlock x:Name="TaskEmptyMessage" IsVisible="False" TextWrapping="Wrap" Margin="0,6" AutomationProperties.LiveSetting="Polite" />
   </StackPanel>
 <Grid x:Name="LibraryContent" Grid.Row="1" RowDefinitions="*,Auto,Auto" Background="Transparent">
             <TextBlock x:Name="NoWorkspaceText" Classes="muted" Margin="16" TextWrapping="Wrap" IsVisible="False"
@@ -467,11 +474,10 @@
                     </Border>
                 </DataTemplate>
                 <DataTemplate x:Key="LibraryEntryTemplate" x:DataType="vm:TreeRow">
-                  <Grid Classes="entry" Classes.active="{Binding IsActive}" Classes.picked="{Binding $parent[TreeViewItem].IsSelected}" ColumnDefinitions="18,*,Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}" MinHeight="{DynamicResource Tern.Size.Row}" DragDrop.AllowDrop="True" PointerPressed="OnTreeRowPointerPressed" PointerMoved="OnTreeRowPointerMoved" DragDrop.DragOver="OnTreeRowDragOver" DragDrop.Drop="OnTreeRowDrop">
+                  <Grid Classes="entry" Classes.picked="{Binding $parent[TreeViewItem].IsSelected}" ColumnDefinitions="18,*,Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}" MinHeight="{DynamicResource Tern.Size.Row}" DragDrop.AllowDrop="True" PointerPressed="OnTreeRowPointerPressed" PointerMoved="OnTreeRowPointerMoved" DragDrop.DragOver="OnTreeRowDragOver" DragDrop.Drop="OnTreeRowDrop">
                     <Grid.Styles>
                       <Style Selector="Grid.entry"><Setter Property="Background" Value="Transparent" /></Style>
                       <Style Selector="Grid.entry:pointerover"><Setter Property="Background" Value="{DynamicResource Tern.Hover}" /></Style>
-                      <Style Selector="Grid.entry.active"><Setter Property="Background" Value="{DynamicResource Tern.AccentSoft}" /></Style>
                       <Style Selector="Grid.entry.picked"><Setter Property="Background" Value="{DynamicResource Tern.AccentSoft}" /></Style>
                       <Style Selector="Grid.entry.drop"><Setter Property="Background" Value="{DynamicResource Tern.Accent}" /></Style>
                       <Style Selector="Grid.entry.drop TextBlock"><Setter Property="Foreground" Value="{DynamicResource Tern.OnAccent}" /></Style>
@@ -480,7 +486,7 @@
                       <Style Selector="Ellipse.git-change.git-deleted"><Setter Property="Fill" Value="{DynamicResource Tern.GitDeleted}" /></Style>
                     </Grid.Styles>
                     <Grid.ContextMenu>
-                      <ContextMenu Tag="library-entry" Closed="OnLibraryContextClosed" />
+                      <ContextMenu Opened="OnFileMenuOpening" Tag="library-entry" Closed="OnLibraryContextClosed" />
                     </Grid.ContextMenu>
                     <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource Tern.Muted}" StrokeThickness="1.2" Data="{Binding IconPath}" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
@@ -551,8 +557,12 @@
             <ListBox x:Name="SideList" Margin="6,0" IsVisible="False" SelectionChanged="OnSideListSelectionChanged" AutomationProperties.Name="Panel results">
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:SideRow">
-                  <Grid ColumnDefinitions="*,36,36" ColumnSpacing="{DynamicResource Tern.Space.4}" MinHeight="{DynamicResource Tern.Size.Row2}" Background="Transparent" ToolTip.Tip="{Binding Path}">
-                    <Grid.ContextMenu><ContextMenu Closed="OnLibraryContextClosed">
+                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.4}" Classes="result-row" Classes.group="{Binding IsGroup}" Background="Transparent" ToolTip.Tip="{Binding Path}">
+                    <Grid.Styles>
+                      <Style Selector="Grid.result-row"><Setter Property="MinHeight" Value="{DynamicResource Tern.Size.Row2}" /></Style>
+                      <Style Selector="Grid.result-row.group"><Setter Property="MinHeight" Value="{DynamicResource Tern.Size.Row}" /></Style>
+                    </Grid.Styles>
+                    <Grid.ContextMenu><ContextMenu Opened="OnFileMenuOpening" Closed="OnLibraryContextClosed">
                       <MenuItem Header="{Binding OpenLabel}" Click="OnLibraryOpenContextClick" />
                       <MenuItem Header="Save Portable Copy…" IsVisible="{Binding IsOnline}" Click="OnLibraryDownloadClick" />
                       <MenuItem Header="Rename…" IsVisible="{Binding IsDocument}" IsEnabled="{Binding CanRename}" Click="OnLibraryRenameClick" ToolTip.Tip="Download an online file before renaming its local copy." />
@@ -562,7 +572,7 @@
                       <Separator IsVisible="{Binding IsDocument}" />
                       <MenuItem Header="{DynamicResource Tern.Command.tab.close}" IsVisible="{Binding IsDocument}" Tag="tab.close" Click="OnDocumentContextClick" />
                       <MenuItem Header="{Binding RemoveLabel}" IsVisible="{Binding CanRemoveReference}" Click="OnRemoveRecentClick" ToolTip.Tip="Remove the reference only; keep the file and open edits." /></ContextMenu></Grid.ContextMenu>
-                    <Grid ColumnDefinitions="18,*" RowDefinitions="Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}" VerticalAlignment="Center" IsVisible="{Binding !IsOnline}">
+                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}" VerticalAlignment="Center" IsVisible="{Binding !IsOnline}">
                     <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource Tern.Muted}" StrokeThickness="1.2" Data="{Binding IconPath}" VerticalAlignment="Center" IsVisible="{Binding HasIcon}" />
                     <CheckBox IsVisible="{Binding IsTask}" IsChecked="{Binding TaskChecked, Mode=OneWay}" Click="OnTaskToggleClick" AutomationProperties.Name="{Binding TaskAccessibleName}" ToolTip.Tip="Toggle this task; Undo in its document to revert" />
                     <TextBlock Grid.Column="1" Text="{Binding Title}" Classes.missing="{Binding IsMissing}" TextTrimming="CharacterEllipsis">
@@ -583,8 +593,9 @@
                     <Button Grid.Column="1" Classes="flat" Padding="8" Width="36" MinHeight="36" VerticalAlignment="Center" IsVisible="{Binding CanRename}" Click="OnLibraryRenameClick" ToolTip.Tip="Rename this local file" AutomationProperties.Name="Rename local file">
                       <Path Width="14" Height="14" Stroke="{DynamicResource Tern.Muted}" StrokeThickness="1.5" Data="M2,10 L2,14 L6,14 L14,6 L10,2 Z M8,4 L12,8" />
                     </Button>
-                    <Button Grid.Column="2" Classes="flat icon-button" Padding="8" Width="36" MinHeight="36" VerticalAlignment="Center" IsVisible="{Binding CanRemoveReference}" ToolTip.Tip="{Binding RemoveHint}" AutomationProperties.Name="{Binding RemoveAccessibleName}">
-                      <views:VectorIcon Kind="More" />
+                    <Button Grid.Column="2" Classes="flat icon-button" Width="32" Padding="6" VerticalAlignment="Center"
+                            IsVisible="{Binding CanRemoveReference}" ToolTip.Tip="{Binding RemoveHint}" AutomationProperties.Name="{Binding RemoveAccessibleName}">
+                      <views:VectorIcon Kind="ChevronDown" />
                       <Button.Flyout><MenuFlyout><MenuItem Header="{Binding RemoveLabel}" Click="OnRemoveRecentClick" /></MenuFlyout></Button.Flyout>
                     </Button>
                   </Grid>
@@ -674,18 +685,7 @@
               <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="docs:DocumentTab">
                   <StackPanel Orientation="Horizontal" Spacing="{DynamicResource Tern.Space.8}">
-                    <StackPanel.ContextMenu><ContextMenu>
-                      <MenuItem Header="{DynamicResource Tern.Command.file.rename}" Tag="tab.rename" IsEnabled="{Binding CanRename}" Click="OnDocumentContextClick" />
-                      <MenuItem Header="Copy Path" Tag="tab.copyPath" IsEnabled="{Binding !IsUntitled}" Click="OnDocumentContextClick" />
-                      <MenuItem Header="Reveal in Explorer" Tag="tab.reveal" IsEnabled="{Binding !IsUntitled}" Click="OnDocumentContextClick" />
-                      <Separator />
-                      <MenuItem Header="Git history and changes…" IsEnabled="{Binding !IsUntitled}" Click="OnLibraryGitHistoryClick" AutomationProperties.HelpText="Read-only history and comparison. Needs a file in a Git repository." />
-                      <Separator />
-                      <MenuItem Header="{DynamicResource Tern.Command.tab.close}" Tag="tab.close" Click="OnDocumentContextClick" />
-                      <MenuItem Header="{DynamicResource Tern.Command.tab.closeAll}" Tag="tab.closeAll" Click="OnDocumentContextClick" />
-                      <MenuItem Header="Close Tabs to the Right" Tag="tab.closeRight" Click="OnDocumentContextClick" />
-                      <MenuItem Header="Close Other Tabs" Tag="tab.closeOthers" Click="OnDocumentContextClick" />
-                    </ContextMenu></StackPanel.ContextMenu>
+                    <StackPanel.ContextMenu><ContextMenu Opened="OnFileMenuOpening" /></StackPanel.ContextMenu>
                     <TextBlock x:Name="TabTitleText" Text="{Binding DisplayName}" MaxWidth="240" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" DoubleTapped="OnTabRename" ToolTip.Tip="{DynamicResource Tern.RenameDocumentHint}" />
                     <TextBox Text="{Binding DisplayName, Mode=OneWay}" IsVisible="False" MinWidth="140" KeyDown="OnInlineRenameKeyDown" LostFocus="OnInlineRenameLostFocus" AutomationProperties.Name="Document name; Enter or leave the field to apply, Escape to cancel" />
                     <TextBlock x:Name="TabRenameError" IsVisible="False" MaxWidth="240" TextWrapping="Wrap" Foreground="{DynamicResource Tern.Danger}" VerticalAlignment="Center" AutomationProperties.Name="Document rename error" />
@@ -761,13 +761,6 @@
             <Button x:Name="LoadRemoteImagesOnce" Content="Load once" Click="OnLoadRemoteImagesOnce" />
             <Button x:Name="AlwaysLoadRemoteImages" Content="Always for this file" Click="OnAlwaysLoadRemoteImages" />
           </WrapPanel>
-        </Border>
-        <Border x:Name="NotificationBanner" IsVisible="False" Padding="10,6" Background="{DynamicResource Tern.ErrorBackground}">
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}">
-            <TextBlock x:Name="NotificationBannerText" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
-            <StackPanel x:Name="NotificationBannerActions" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource Tern.Space.4}" />
-            <Button x:Name="NotificationBannerDismiss" Grid.Column="2" Content="Dismiss" Click="OnDismissBannerClick" AutomationProperties.Name="Dismiss notification" />
-          </Grid>
         </Border>
         </StackPanel>
         <Grid Grid.Row="3" x:Name="DocumentPanes" ColumnDefinitions="*,0,0">

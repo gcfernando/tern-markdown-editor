@@ -158,7 +158,7 @@ public sealed class ActivityFeedTests
         for (var i = 0; i < 150; i++) feed.Begin("Import", i.ToString(System.Globalization.CultureInfo.InvariantCulture)).Fail("Known failure " + i);
         Assert.Equal(100, feed.Items.Count(i => i.State == ActivityState.Failed));
         Assert.Contains(feed.Items, i => i.Id == active.Id && i.State == ActivityState.Active);
-        for (var i = 0; i < 100; i++) feed.Begin("Save").Dispose();
+        for (var i = 0; i < 100; i++) feed.Begin("Save", $"document-{i}").Dispose();
         Assert.Equal(100, feed.Items.Count(i => i.State == ActivityState.Failed));
         Assert.Contains(feed.Items, i => i.Details == "Known failure 149");
         Assert.Equal(151, feed.Items.Count);
@@ -191,6 +191,8 @@ public sealed class ActivityFeedTests
         operation.Report("Scanning", 2, 4);
         Assert.Equal(.5, feed.Items.Single().Fraction);
         for (var i = 0; i < 100; i++) feed.Begin("Instant operation").Dispose();
+        Assert.Equal(100, Assert.Single(feed.Items, i => i.State == ActivityState.Completed).Occurrences);
+        for (var i = 0; i < 100; i++) feed.Begin("Instant operation", $"document-{i}").Dispose();
         Assert.Equal(50, feed.Items.Count(i => i.State == ActivityState.Completed));
         Assert.Contains(feed.Items, i => i.Id == operation.Id && i.Cancel is null);
     }

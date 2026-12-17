@@ -162,6 +162,8 @@ public partial class MainWindow
 
     private bool CanRunCommand(string id, DocumentCommandContext context)
     {
+        if (id == CommandIds.GitDiff) return _shown?.FilePath is { } file && Path.GetDirectoryName(file) is { } directory
+            && Tern.Workspaces.GitAwareness.HasRepositoryAncestor(directory) && DocumentCommandPolicy.CanExecute(id, context);
         if (id == CommandIds.ExploreNotes) return ExploreUnavailableReason() is null;
         if (id == CommandIds.ConnectWithMcp) return ConnectMcpUnavailableReason() is null;
         if (id == CommandIds.AskAI && _aiWorkspace.WritingUnavailableReason is not null) return false;
@@ -339,7 +341,7 @@ public partial class MainWindow
 
     private void OnRecentChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>
     {
-        if (!_windowClosed) { ShowNav(_nav); if (IsOverlayOpen) _picker?.RefreshResults(); }
+        if (!_windowClosed) { PruneRecentHints(_shell.Recent.Files, _shell.Recent.Workspaces); ShowNav(_nav); if (IsOverlayOpen) _picker?.RefreshResults(); }
     });
 
     private async Task RenameActiveDocumentAsync()

@@ -131,7 +131,7 @@ public partial class MainWindow
     {
         var path = TaskPathFilter.Text?.Trim().Replace('\\', '/') ?? "";
         var tag = TaskTagFilter.Text?.Trim().TrimStart('#') ?? "";
-        var tasks = _tasks.Where(task => (TaskFilter.SelectedIndex == 2 || task.Checked == (TaskFilter.SelectedIndex == 1))
+        var tasks = _tasks.Where(task => (TaskAll.IsChecked == true || task.Checked == (TaskDone.IsChecked == true))
             && task.RelativePath.Contains(path, StringComparison.OrdinalIgnoreCase)
             && (tag.Length == 0 || task.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase)));
         var rows = new List<SideRow>();
@@ -139,6 +139,13 @@ public partial class MainWindow
         {
             if (TaskGroupByFile.IsChecked == true) rows.Add(new SideRow(group.Key, "", null, 0) { IsGroup = true });
             rows.AddRange(group.Select(task => new SideRow(task.Text, $"{(task.Checked ? "Completed" : "Open")} - {task.RelativePath}:{task.Line}", task.Path, task.Line) { Task = task }));
+        }
+        TaskEmptyMessage.IsVisible = rows.Count == 0;
+        if (rows.Count == 0)
+        {
+            TaskEmptyMessage.Text = _shell.Workspace is null ? "Open a workspace to see its tasks."
+                : _tasks.Count == 0 ? "No tasks yet. Add a line starting with - [ ] in a workspace note."
+                : "No tasks match this view. Try All or change the file and tag filters.";
         }
         return rows;
     }

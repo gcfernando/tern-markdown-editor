@@ -372,8 +372,8 @@ public static partial class FeatureCatalog
         CommandIds.LibraryTasks => new(
             ["Open a named workspace with Markdown checklist items.",
              open,
-             "Choose Open tasks, Completed tasks or All tasks.",
-             "Expand Task filters to filter by path or document tag, or change grouping by file.",
+             "Choose Open, Done or All above the task list.",
+             "Choose Filters to filter by path or document tag, or change grouping by file.",
              "Select a task to open its source line, or choose its checkbox to change its state.",
              "Use Undo in that note to reverse a checkbox change. Save the note to keep it on disk."],
             "The Library lists workspace tasks. A checkbox change to a closed note opens it in the background without saving.",

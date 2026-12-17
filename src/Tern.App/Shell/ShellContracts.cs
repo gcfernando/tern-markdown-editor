@@ -92,6 +92,7 @@ public interface IShellDialogs
 
     Task<bool> ConfirmOpenExternalAsync(Uri uri);
 
+    Task<bool> AcknowledgeMissingFileAsync(string message) { ShowMessage("Cannot open file", message); return Task.FromResult(false); }
     void ShowMessage(string title, string message);
 }
 

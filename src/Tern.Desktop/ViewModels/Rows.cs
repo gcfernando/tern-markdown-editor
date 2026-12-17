@@ -45,6 +45,7 @@ public sealed record SideRow(string Title, string Detail, string? Path, int Line
         SearchQuery = original.SearchQuery;
         IsGroup = original.IsGroup;
         ReferenceHint = original.ReferenceHint;
+        HideLocalDetail = original.HideLocalDetail;
     }
 
     public string Title { get => ReferenceHint?.Title(_title, IsWorkspace) ?? _title; init => _title = value; }
@@ -78,7 +79,8 @@ public sealed record SideRow(string Title, string Detail, string? Path, int Line
     public string? SearchQuery { get; init; }
     public bool IsGroup { get; init; }
     public bool HasIcon => !IsTask && !IsGroup;
-    public bool HasDetail => !string.IsNullOrEmpty(Detail);
+    public bool HideLocalDetail { get; init; }
+    public bool HasDetail => !HideLocalDetail && !string.IsNullOrEmpty(Detail);
     public bool CanRename => IsDocument && CanRemoveReference && !IsOnline && !IsMissing && (ReferenceHint?.CanOperate ?? true);
     public bool CanReviewGit => IsDocument && Path is not null && !IsOnline && !IsMissing && (ReferenceHint?.CanOperate ?? true);
 

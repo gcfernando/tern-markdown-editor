@@ -9,6 +9,7 @@ public sealed record ActivityItem(Guid Id, string Kind, string? Identity, string
     long? Completed = null, long? Total = null, string? Details = null, Action? Cancel = null)
 {
     public IReadOnlyList<BannerAction> Actions { get; init; } = [];
+    public long Occurrences { get; init; } = 1;
     public string? UnitLabel { get; init; }
     public bool ShowDetailsInline { get; init; }
     public DateTimeOffset? Finished { get; init; }
@@ -44,14 +45,7 @@ public sealed class ActivityFeed
         if (string.IsNullOrWhiteSpace(text)) return;
         lock (_gate)
         {
-            // Coalesce an immediate repeat so a repeating background message does not flood the log.
-            if (_items.Count > 0 && _items[^1] is { Kind: "Status" } last && last.Phase == text && last.Severity == severity)
-            {
-                var nextActions = actions?.ToArray() ?? [];
-                if (last.Actions.SequenceEqual(nextActions) && last.Details == details && last.ShowDetailsInline == showDetailsInline) return;
-                _items[^1] = last with { Actions = nextActions, Details = details, ShowDetailsInline = showDetailsInline };
-            }
-            else _items.Add(new ActivityItem(Guid.NewGuid(), "Status", null, text,
+            RecordFinished(new ActivityItem(Guid.NewGuid(), "Status", null, text,
                 severity == ActivitySeverity.Error ? ActivityState.Failed : ActivityState.Completed,
                 severity, DateTimeOffset.UtcNow, Details: details)
                 { Actions = actions?.ToArray() ?? [], ShowDetailsInline = showDetailsInline, Finished = DateTimeOffset.UtcNow });
@@ -68,10 +62,31 @@ public sealed class ActivityFeed
             if (index < 0 || !_items[index].IsActive) return;
             var next = update(_items[index]);
             if (next == _items[index]) return;
-            _items[index] = next;
+            if (next.IsActive) _items[index] = next;
+            else
+            {
+                _items.RemoveAt(index);
+                RecordFinished(next);
+            }
             Trim();
         }
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    // Called with _gate held. Keep the latest recovery callbacks when the same choices recur.
+    private void RecordFinished(ActivityItem item)
+    {
+        var index = _items.FindLastIndex(previous => previous.State == item.State && previous.Kind == item.Kind
+            && previous.Identity == item.Identity && previous.Phase == item.Phase && previous.Severity == item.Severity
+            && previous.Details == item.Details && previous.ShowDetailsInline == item.ShowDetailsInline
+            && previous.Completed == item.Completed && previous.Total == item.Total && previous.UnitLabel == item.UnitLabel
+            && previous.Actions.Select(action => action.Label).SequenceEqual(item.Actions.Select(action => action.Label)));
+        if (index >= 0)
+        {
+            item = item with { Occurrences = _items[index].Occurrences + 1, Id = _items[index].Id };
+            _items.RemoveAt(index);
+        }
+        _items.Add(item);
     }
 
     private void Trim()
@@ -83,6 +98,12 @@ public sealed class ActivityFeed
         // remain on their owning tabs until resolved, independent of notification eviction.
         while (_items.Count(i => i.State == ActivityState.Failed) > 100)
             _items.RemoveAt(_items.FindIndex(i => i.State == ActivityState.Failed));
+    }
+
+    public void DismissAll()
+    {
+        lock (_gate) _items.RemoveAll(item => !item.IsActive);
+        Changed?.Invoke(this, EventArgs.Empty);
     }
 
     public void Dismiss(Guid id)

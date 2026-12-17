@@ -264,6 +264,7 @@ public sealed class KnowledgeNavigationWorkflowTests
         f.Window.FindControl<TextBox>("TaskTagFilter")!.Text = "missing";
         Pump(f);
         Assert.Empty(list.Items);
+        Assert.True(f.Window.TaskEmptyMessage.IsVisible);
         f.Window.FindControl<TextBox>("TaskTagFilter")!.Text = "planning";
         f.Window.FindControl<TextBox>("TaskPathFilter")!.Text = "plans";
         Pump(f);
@@ -295,6 +296,8 @@ public sealed class KnowledgeNavigationWorkflowTests
     public async Task Task_results_and_library_shortcuts_remain_usable_with_a_long_workspace_path()
     {
         using var f = new DesktopFixture();
+        f.Shell.Settings.Theme = ThemeChoice.Midnight;
+        f.Window.ApplyTheme();
         await f.WriteAsync("plans\\tasks.md", "# Tasks\n\n- [ ] Review proposal\n");
         Assert.True(await f.Shell.OpenWorkspaceAsync(f.Docs));
         await f.Window.ShowNavAsync("Tasks");
@@ -315,10 +318,16 @@ public sealed class KnowledgeNavigationWorkflowTests
         var position = tasks.TranslatePoint(default, shortcuts)!.Value;
         Assert.True(position.Y >= -1 && position.Y + tasks.Bounds.Height <= shortcuts.Viewport.Height + 1);
 
-        var filters = Assert.Single(f.Window.FindControl<StackPanel>("TaskFilterBar")!
-            .GetVisualDescendants().OfType<Expander>(), expander => Equals(expander.Header, "Task filters"));
-        filters.IsExpanded = true;
+        f.Window.TaskAll.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(f.Window.TaskAll.IsChecked);
+        Assert.False(f.Window.TaskOpen.IsChecked);
+        Assert.False(f.Window.TaskDone.IsChecked);
+        var filters = f.Window.FindControl<Avalonia.Controls.Primitives.ToggleButton>("TaskFiltersToggle")!;
+        filters.IsChecked = true;
         Pump(f);
+        using var rendered = Avalonia.Headless.HeadlessWindowExtensions.CaptureRenderedFrame(f.Window);
+        Assert.NotNull(rendered);
+        rendered.Save(Path.Combine(Screenshots.Folder, "library-tasks-expanded.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
         Assert.True(list.Bounds.Height >= 64, $"Expanded filters leave only {list.Bounds.Height} DIP for tasks.");
     }
 

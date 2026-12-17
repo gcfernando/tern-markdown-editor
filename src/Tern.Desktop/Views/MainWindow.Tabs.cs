@@ -42,29 +42,6 @@ public partial class MainWindow
         if (_windowClosed || !ReferenceEquals(context, item.DataContext)) return;
         if (tab is null && Equals(item.Tag, "tab.closeAll")) tab = _shell.ActiveTab;
         if (tab is null) return;
-        if (Equals(item.Tag, "tab.copyPath"))
-        {
-            if (tab.FilePath is { } path && Clipboard is { } clipboard) await clipboard.SetTextAsync(path);
-            e.Handled = true;
-            return;
-        }
-        if (Equals(item.Tag, "tab.reveal"))
-        {
-            if (tab.FilePath is { } path)
-            {
-                try { _launcher.RevealInFileManager(path); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-                { _shell.SetStatus("Cannot reveal the document: " + _shell.PlainProblem(ex), StatusSeverity.Error); }
-            }
-            e.Handled = true;
-            return;
-        }
-        if (Equals(item.Tag, "tab.rename"))
-        {
-            if (tab.CanRename) await RenameDocumentFromContextAsync(tab);
-            e.Handled = true;
-            return;
-        }
         var scope = (item.Tag as string) switch
         {
             "tab.closeAll" => TabCloseScope.All,

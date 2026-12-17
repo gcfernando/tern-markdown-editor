@@ -478,7 +478,21 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException) when (_disposed) { return null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.ComponentModel.Win32Exception)
         {
-            _dialogs.ShowMessage("Cannot open file", $"The file could not be opened. Your current documents were kept. Check that the file still exists and you have permission to read it, or choose another Markdown file.\n\n{full}\n\nDetails: {PlainProblem(ex)}");
+            if (ex is (FileNotFoundException or DirectoryNotFoundException) && FileAvailabilityProbe.Probe(full) == FileAvailability.Missing)
+            {
+                if (await _dialogs.AcknowledgeMissingFileAsync($"This file is missing. Choose OK to remove its recent entry and saved version history.\n\n{full}")
+                    && !_disposed && FileAvailabilityProbe.Probe(full) == FileAvailability.Missing)
+                {
+                    ForgetNavigationState(full);
+                    RemoveRecent(RecentKind.File, full);
+                    SaveSession();
+                    try { await HistoryStore.PurgeAsync(full); }
+                    catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+                    { SetStatus("Could not clear the missing file’s history. " + PlainProblem(problem), StatusSeverity.Warning); }
+                }
+            }
+            else
+                _dialogs.ShowMessage("Cannot open file", $"The file could not be opened. Your current documents were kept. Check that the file still exists and you have permission to read it, or choose another Markdown file.\n\n{full}\n\nDetails: {PlainProblem(ex)}");
             return null;
         }
     }

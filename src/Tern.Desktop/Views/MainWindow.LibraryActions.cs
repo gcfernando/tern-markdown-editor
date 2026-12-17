@@ -179,6 +179,7 @@ public partial class MainWindow
 
     private static bool IsRecyclableLibraryItem(object? item) => item switch
     {
+        Tern.App.Documents.DocumentTab { FilePath: not null } => true,
         SideRow { CanRename: true, Path: not null } => true,
         TreeRow { IsOnlineOnly: false } tree => tree.IsRecyclable,
         _ => false
@@ -203,6 +204,7 @@ public partial class MainWindow
         }
         var path = selected switch
         {
+            Tern.App.Documents.DocumentTab tab => tab.FilePath,
             SideRow { CanRename: true, Path: { } local } => local,
             TreeRow { IsDirectory: false } tree => tree.FullPath,
             _ => null

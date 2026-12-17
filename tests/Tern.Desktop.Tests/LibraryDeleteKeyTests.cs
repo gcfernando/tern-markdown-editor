@@ -36,7 +36,7 @@ public sealed class LibraryDeleteKeyTests
         var container = Assert.IsType<ListBoxItem>(list.ContainerFromItem(row));
         var host = Assert.Single(container.GetVisualDescendants().OfType<Control>(), control => control.ContextMenu is not null);
         host.ContextMenu!.Open(host); Pump(f);
-        Assert.DoesNotContain(host.ContextMenu.Items.OfType<MenuItem>(), item => item.Header?.ToString()?.Contains("Recycle") == true);
+        Assert.True(Assert.Single(host.ContextMenu.Items.OfType<MenuItem>(), item => Equals(item.Tag, "recycle")).IsEnabled);
         host.ContextMenu.Close();
         container.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Delete });
         await Until(f, () => f.Window.OwnedWindows.OfType<PromptWindow>().Any());

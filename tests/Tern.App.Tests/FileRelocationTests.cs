@@ -11,6 +11,35 @@ namespace Tern.App.Tests;
 /// <summary>Move, Duplicate, folder rename and folder recycle must migrate every identity keyed by a path (SB-06).</summary>
 public sealed class FileRelocationTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Missing_file_cleanup_requires_acknowledgement(bool acknowledge)
+    {
+        using var fixture = new ShellFixture();
+        var path = Path.Combine(fixture.Docs, "missing.md");
+        fixture.Shell.Recent.AddFile(path);
+        await fixture.Shell.HistoryStore.CaptureAsync(path, "Earlier saved text");
+        fixture.Dialogs.AcknowledgeMissing = acknowledge;
+        Assert.Null(await fixture.Shell.OpenFileAsync(path));
+        Assert.Equal(!acknowledge, fixture.Shell.Recent.Files.Any(item => item.Path == path));
+        Assert.Equal(!acknowledge, (await fixture.Shell.HistoryStore.ReadAsync(path)).Count > 0);
+    }
+
+    [Fact]
+    public async Task Standalone_file_can_be_duplicated_and_moved_with_its_open_tab()
+    {
+        using var fixture = new ShellFixture();
+        var note = await fixture.WriteAsync("standalone.md", "# Standalone");
+        var tab = await fixture.Shell.OpenFileAsync(note);
+        var destination = Directory.CreateDirectory(Path.Combine(fixture.Docs, "archive")).FullName;
+        Assert.True(await fixture.Shell.DuplicatePathAsync(note), fixture.Shell.StatusMessage);
+        Assert.Equal("# Standalone", await File.ReadAllTextAsync(Path.Combine(fixture.Docs, "standalone copy.md")));
+        Assert.True(await fixture.Shell.MovePathAsync(note, destination), fixture.Shell.StatusMessage);
+        Assert.Equal(Path.Combine(destination, "standalone.md"), tab!.FilePath);
+        Assert.False(File.Exists(note));
+    }
+
     [Fact]
     public async Task Moving_a_linked_note_repairs_links_and_carries_tabs_history_recent_and_view_state()
     {

@@ -433,7 +433,7 @@ public sealed class GitWorkflowTests
         Pump(f);
 
         var menu = TreeMenu(f, target);
-        ClickMenu(menu, "Git history and changes…");
+        await ClickHistoryAsync(f, menu);
         await Until(f, () => f.Window.OwnedWindows.OfType<GitHistoryWindow>().Any());
         var history = Assert.Single(f.Window.OwnedWindows.OfType<GitHistoryWindow>());
         try
@@ -462,7 +462,7 @@ public sealed class GitWorkflowTests
         await Until(f, () => !f.Window.OwnedWindows.OfType<GitHistoryWindow>().Any());
 
         menu = TreeMenu(f, closed);
-        ClickMenu(menu, "Git history and changes…");
+        await ClickHistoryAsync(f, menu);
         await Until(f, () => f.Window.OwnedWindows.OfType<GitHistoryWindow>().Any());
         var changes = Assert.Single(f.Window.OwnedWindows.OfType<GitHistoryWindow>());
         await changes.HistoryWork.WaitAsync(TimeSpan.FromSeconds(15));
@@ -632,12 +632,10 @@ public sealed class GitWorkflowTests
         return host.ContextMenu;
     }
 
-    private static void ClickMenu(ContextMenu menu, string title)
+    private static async Task ClickHistoryAsync(DesktopFixture fixture, ContextMenu menu)
     {
-        var git = Assert.Single(menu.Items.OfType<MenuItem>(), candidate => Equals(candidate.Header, "Git"));
-        Assert.True(git.IsEnabled);
-        var item = Assert.Single(git.Items.OfType<MenuItem>(), candidate => Equals(candidate.Header, title));
-        Assert.True(item.IsEnabled);
+        var item = Assert.Single(menu.Items.OfType<MenuItem>(), candidate => Equals(candidate.Header, "Git History and Changes…"));
+        await Until(fixture, () => item.IsEnabled);
         item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         menu.Close();
     }

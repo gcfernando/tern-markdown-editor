@@ -19,8 +19,7 @@ public sealed class MoveToWindow : Window
         var list = new ListBox
         {
             ItemsSource = destinations.Select(d => new Choice(d, Label(workspaceRoot, d))).ToList(),
-            MinHeight = 200,
-            MaxHeight = 260,
+
         };
         Avalonia.Automation.AutomationProperties.SetName(list, "Destination folder");
         var move = new Button { Content = "Move", IsDefault = true, IsEnabled = false };
@@ -35,15 +34,18 @@ public sealed class MoveToWindow : Window
             IsVisible = destinations.Count == 0,
             TextWrapping = Avalonia.Media.TextWrapping.Wrap,
         };
-        var fields = GuideParts.Vertical(
-            new TextBlock { Text = "Choose a folder in the workspace. An existing name in the destination is never overwritten.", TextWrapping = Avalonia.Media.TextWrapping.Wrap, Classes = { "muted" } },
-            list, empty);
-        var frame = new Grid { Margin = new Thickness(20), RowDefinitions = new RowDefinitions("*,Auto"), [!Grid.RowSpacingProperty] = GuideParts.Space(16).ToBinding() };
-        var actions = GuideParts.Actions(move, cancel);
-        frame.Children.Add(new ScrollViewer { Content = fields, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
-        frame.Children.Add(actions);
-        Grid.SetRow(actions, 1);
-        Content = frame;
+        var search = new TextBox { PlaceholderText = "Find a destination folder…" };
+        Avalonia.Automation.AutomationProperties.SetName(search, "Find a destination folder");
+        var choices = list.ItemsSource!.Cast<Choice>().ToArray();
+        search.TextChanged += (_, _) =>
+        {
+            var matches = choices.Where(folder => folder.Label.Contains(search.Text?.Trim() ?? "", StringComparison.OrdinalIgnoreCase)).ToArray();
+            list.ItemsSource = matches;
+            empty.Text = "No matching destination folders.";
+            empty.IsVisible = matches.Length == 0;
+        };
+        var header = GuideParts.Vertical(GuideParts.Title("Choose destination"), GuideParts.Caption(itemName), search);
+        Content = GuideParts.Frame(header, new Grid { Children = { list, empty } }, GuideParts.Actions(move, cancel));
         Opened += (_, _) => list.Focus();
     }
 

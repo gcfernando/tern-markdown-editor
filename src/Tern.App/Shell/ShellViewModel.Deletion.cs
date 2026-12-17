@@ -79,10 +79,7 @@ public sealed partial class ShellViewModel
             if (targets.Any(target => target.Tab.IsDirty)) await _recovery.FlushAllAsync().ConfigureAwait(true);
             var keptRecovery = new HashSet<Guid>(targets.Where(target => target.Tab.IsDirty).Select(target => target.Tab.Session.Id));
             foreach (var target in targets) RemoveTab(target.Tab, retireRecovery: false);
-            foreach (var key in _viewStates.Keys.Where(key => SamePath(key, full)).ToList()) _viewStates.Remove(key);
-            var retainedClosed = _closedTabs.Where(closed => !SamePath(closed, full)).Reverse().ToList();
-            _closedTabs.Clear();
-            foreach (var closed in retainedClosed) _closedTabs.Push(closed);
+            ForgetNavigationState(full);
             Recent.Remove(RecentKind.File, full);
             if (Recent.LastSaveError is { } recentError) warnings.Add("Recent could not be persisted: " + recentError.Message);
             try
@@ -135,4 +132,11 @@ public sealed partial class ShellViewModel
     }
 
     private sealed record DeletionSnapshot(DocumentTab Tab, long Revision, DiskBaseline? Baseline, string? FilePath, string? RecoveredFromPath);
+    private void ForgetNavigationState(string full)
+    {
+        foreach (var key in _viewStates.Keys.Where(key => SamePath(key, full)).ToList()) _viewStates.Remove(key);
+        var retainedClosed = _closedTabs.Where(closed => !SamePath(closed, full)).Reverse().ToList();
+        _closedTabs.Clear();
+        foreach (var closed in retainedClosed) _closedTabs.Push(closed);
+    }
 }

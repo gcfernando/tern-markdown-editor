@@ -41,14 +41,12 @@ public sealed class MotionWorkflowTests
             Pump(fixture.Window);
             var banner = fixture.Window.FindControl<Border>("NotificationBanner")!;
             var layer = fixture.Window.FindControl<Canvas>("ChromeMotionLayer")!;
-            Assert.True(banner.IsVisible);
-            Assert.Equal("Latest persistent error", fixture.Window.FindControl<TextBlock>("NotificationBannerText")!.Text);
+            Assert.Null(banner);
             Assert.Empty(layer.Children);
             Assert.Contains(fixture.Shell.Activities.Items, item => item.Phase == "Initial informational message");
             Assert.Contains(fixture.Shell.Activities.Items, item => item.Phase == "Latest persistent error" && item.Severity == ActivitySeverity.Error);
             fixture.Shell.DismissBanner();
-            Assert.False(banner.IsVisible);
-            Assert.Single(layer.Children);
+            Assert.Empty(layer.Children);
             AvaloniaHeadlessPlatform.ForceRenderTimerTick(3);
             await Task.Delay(TimeSpan.FromMilliseconds(260));
             AvaloniaHeadlessPlatform.ForceRenderTimerTick(3);

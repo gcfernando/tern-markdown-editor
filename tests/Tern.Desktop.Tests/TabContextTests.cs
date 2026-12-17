@@ -50,20 +50,20 @@ public sealed class TabContextTests
     {
         using var fixture = new DesktopFixture();
         var unsaved = fixture.Shell.NewDocument("draft");
-        var (enabled, tip) = fixture.Window.GitMenuState(unsaved);
+        var (enabled, tip) = await fixture.Window.GitMenuStateAsync(unsaved);
         Assert.False(enabled);
         Assert.Contains("Save this file first", tip);
 
         var path = await fixture.WriteAsync("in-repo.md", "# Saved");
         var saved = await fixture.Shell.OpenFileAsync(path);
-        Assert.True(fixture.Window.GitMenuState(saved).Enabled);
+        Assert.False((await fixture.Window.GitMenuStateAsync(saved)).Enabled);
 
         var missing = new Tern.Desktop.ViewModels.SideRow("gone.md", "", Path.Combine(Path.GetTempPath(), "gone.md"), 0, IsMissing: true);
-        var (missingEnabled, missingTip) = fixture.Window.GitMenuState(missing);
+        var (missingEnabled, missingTip) = await fixture.Window.GitMenuStateAsync(missing);
         Assert.False(missingEnabled);
         Assert.Contains("missing", missingTip);
         var online = new Tern.Desktop.ViewModels.SideRow("cloud.md", "", path, 0, IsOnline: true);
-        Assert.Contains("online-only", fixture.Window.GitMenuState(online).Tip);
+        Assert.Contains("online-only", (await fixture.Window.GitMenuStateAsync(online)).Tip);
     }
 
     [AvaloniaTheory]
@@ -84,11 +84,17 @@ public sealed class TabContextTests
         var menu = owner.ContextMenu!;
         menu.Open(owner);
         Dispatcher.UIThread.RunJobs();
-        Assert.Equal(["tab.rename", "tab.copyPath", "tab.reveal", null, "tab.close", "tab.closeAll", "tab.closeRight", "tab.closeOthers"],
+        Assert.Equal(["open", "tab.rename", "move", "duplicate", "download", "tab.copyPath", "tab.reveal", "git",
+            "tab.close", "tab.closeRight", "tab.closeOthers", "tab.closeAll", "forget", "recycle"],
             menu.Items.OfType<MenuItem>().Select(item => item.Tag));
-        Assert.IsType<Separator>(menu.Items[3]);
-        Assert.IsType<Separator>(menu.Items[5]);
-        Assert.Equal(2, menu.Items.OfType<Separator>().Count());
+        Assert.All(menu.Items.OfType<MenuItem>(), item => Assert.NotNull(item.Icon));
+        Assert.Equal(4, menu.Items.OfType<Separator>().Count());
+        Assert.DoesNotContain(menu.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>(), bar => bar.IsEffectivelyVisible);
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            var top = item.TranslatePoint(default, menu)!.Value.Y;
+            Assert.InRange(top, 0, menu.Bounds.Height - item.Bounds.Height + 1);
+        }
         var action = Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Tag, tag));
         action.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Settle(fixture);

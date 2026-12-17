@@ -625,8 +625,11 @@ public partial class MainWindow
 
     private IReadOnlyList<TaskEntry> _tasks = [];
 
-    private void OnTaskFilterChanged(object? sender, SelectionChangedEventArgs e)
+    private void OnTaskFilterChanged(object? sender, RoutedEventArgs e)
     {
+        TaskOpen.IsChecked = ReferenceEquals(sender, TaskOpen);
+        TaskDone.IsChecked = ReferenceEquals(sender, TaskDone);
+        TaskAll.IsChecked = ReferenceEquals(sender, TaskAll);
         if (_nav == "Tasks" && SideList is not null) SideList.ItemsSource = RowsFor("Tasks");
     }
 
@@ -661,6 +664,7 @@ public partial class MainWindow
         }
         if (nav != _nav && nav is "Files" or "Recent") InvalidateRecentHints();
         _nav = nav;
+        TreeExpansionActions.IsVisible = nav == "Files";
         TaskFilterBar.IsVisible = nav == "Tasks";
         UpdateTaskScope();
         NavRecent.IsChecked = nav == "Recent";
@@ -794,7 +798,7 @@ public partial class MainWindow
             if (online >= 0) references[online] = references[online] with { OpenTab = tab };
             else references.Add(new SideRow(tab.DisplayName, "Outside workspaces · unsaved draft", null, 0) { OpenTab = tab });
         }
-        return references;
+        return references.Select(row => row with { HideLocalDetail = !row.IsOnline && row.Path is not null }).ToList();
     }
 
     private void RefreshOutsideLibrary()

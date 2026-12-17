@@ -4,74 +4,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Tern.Domain.Text;
 using Tern.Desktop.Services;
 using Tern.Recovery;
 
 namespace Tern.Desktop.Views;
-
-public partial class MainWindow
-{
-
-    private async Task ShowHistoryAsync()
-    {
-        var tab = _shown;
-        // A recovered draft has no file of its own; its history is the original file's, when that file is known.
-        var path = tab?.FilePath ?? (tab is { IsRecovered: true, IsExternalDraft: false } ? tab.RecoveredFromPath : null);
-        if (tab is null || path is null)
-        {
-            _shell.StatusMessage = "Save this document to start its local version history.";
-            return;
-        }
-
-        using var activity = _shell.Activities.Begin("Reviewing version history", tab.DisplayName);
-        try
-        {
-            activity.Report("Reading and validating local saved versions");
-            var read = await _shell.HistoryStore.ReadWithDamageAsync(path);
-            var versions = read.Versions;
-            if (_windowClosed || !ReferenceEquals(tab, _shown))
-            { activity.Cancel("History review stopped; no document changed."); return; }
-            var target = tab.FilePath is not null ? tab : await _shell.FindOpenTabAsync(path);
-            if (_windowClosed || !ReferenceEquals(tab, _shown))
-            { activity.Cancel("History review stopped; no document changed."); return; }
-            activity.WaitForUser("Compare saved versions and choose whether to restore; original unchanged");
-            var choice = await new HistoryWindow(Path.GetFileName(path), versions, tab.CurrentText, read.Damaged,
-                target is { IsReadOnly: false } ? (ReferenceEquals(target, tab) ? "Replace current document" : "Replace open original") : null,
-                _shell.HistoryStore.ByteBudgetPerFile).ShowDialog<HistoryChoice?>(this);
-            if (choice is null)
-            { activity.Cancel("History review closed; the original file and current draft were kept."); return; }
-            if (_windowClosed) { activity.Cancel("Window closed; no history version was applied."); return; }
-            activity.Report("Applying the reviewed version to an unsaved buffer");
-            var unchanged = false;
-            if (choice.ReplaceOpenDocument && target is not null)
-            {
-                unchanged = string.Equals(target.CurrentText, choice.Text, StringComparison.Ordinal);
-                if (!_shell.ReplaceContents(target, choice.Text, "the saved version"))
-                { activity.Fail("The target is closed or read-only; the history version was not applied."); return; }
-            }
-            else
-            {
-                var copy = _shell.NewDocument();
-                copy.ApplyEdits([new TextEdit(0, 0, choice.Text)]);
-                _shell.SetStatus("This older version opened as an unsaved copy. Your original file has not changed.", Tern.App.Shell.StatusSeverity.Success);
-            }
-            activity.Complete(outcome: choice.ReplaceOpenDocument && target is not null
-                ? unchanged ? "Version already matches the open document; no edit made" : "Version applied to buffer; not saved; Undo available"
-                : "Version opened as unsaved copy; original unchanged");
-        }
-        catch (OperationCanceledException)
-        {
-            activity.Cancel("History review canceled; the original file was not overwritten.");
-            if (!_windowClosed) _shell.SetStatus("History review canceled; the original file was not overwritten.", Tern.App.Shell.StatusSeverity.Info);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            activity.Fail(ex.Message);
-            _shell.SetStatus("Could not read local history: " + _shell.PlainProblem(ex), Tern.App.Shell.StatusSeverity.Warning);
-        }
-    }
-}
 
 /// <summary>What the user chose in the history window: open the version as a copy, or replace the contents of an open document (undoable).</summary>
 public sealed record HistoryChoice(string Text, bool ReplaceOpenDocument);

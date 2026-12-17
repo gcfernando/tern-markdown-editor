@@ -18,15 +18,13 @@ public sealed class OverlayContractTests
     {
         using var f = new DesktopFixture();
         var feed = new Tern.App.Shell.ActivityFeed();
-        string? invoked = null;
-        var activity = new ActivityPresenter(feed, id => { invoked = id; return Task.CompletedTask; });
+        var activity = new ActivityPresenter(feed);
         var window = new Window { Content = activity, Width = 600, Height = 400 };
         window.Show(f.Window);
         try
         {
             Button Button(string label) => activity.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, label));
-            Button("Open folder").RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-            Assert.Equal(CommandIds.OpenFolder, invoked);
+            Assert.DoesNotContain(activity.GetVisualDescendants().OfType<Button>(), b => b.Content is "Open file" or "Open folder");
             Assert.False(Button("Older activity").IsEffectivelyVisible);
             using var running = feed.Begin("Export", cancel: () => { });
             feed.Post("Unable to read file", Tern.App.Shell.ActivitySeverity.Error);

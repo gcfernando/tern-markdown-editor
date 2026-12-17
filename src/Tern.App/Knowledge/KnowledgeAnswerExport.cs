@@ -11,9 +11,6 @@ public static partial class KnowledgeAnswerExport
     private static partial Regex CitationMarker();
 
     /// <summary>Asks AI to turn the checked answer into a short email. Only the question and answer are sent.</summary>
-    public static string EmailPrompt(string question, KnowledgeAnswer answer) =>
-        EmailRequest(question, answer).Text;
-
     public static AIRequest EmailRequest(string question, KnowledgeAnswer answer) => AIRequest.Create(AIPurpose.Email,
         AIConfig.Prompt("answer.email"),
         AIConfig.Prompt("answer.emailInput", ("question", System.Text.Json.JsonSerializer.Serialize(question)), ("answer", System.Text.Json.JsonSerializer.Serialize(Clean(answer.Answer)))));

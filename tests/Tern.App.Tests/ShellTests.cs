@@ -130,6 +130,13 @@ internal sealed class ScriptedDialogs : IShellDialogs
         return Task.FromResult(AllowExternal);
     }
 
+    public bool AcknowledgeMissing { get; set; }
+    public Task<bool> AcknowledgeMissingFileAsync(string message)
+    {
+        ShowMessage("Cannot open file", message);
+        return Task.FromResult(AcknowledgeMissing);
+    }
+
     public void ShowMessage(string title, string message) => Messages.Add(title + ": " + message);
 }
 

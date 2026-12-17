@@ -23,21 +23,11 @@ public readonly record struct AIUsage(long InputTokens, long OutputTokens)
 
     /// <summary>Raised once per finished request that reported usage. Handlers must not block.</summary>
     public static event Action<AIUsage>? Observed;
-    private static readonly AsyncLocal<Action<AIUsage>?> LocalObserver = new();
-
-    internal static async Task<string> ObserveSendAsync(Func<Task<string>> send, Action<AIUsage> observe)
-    {
-        var previous = LocalObserver.Value;
-        LocalObserver.Value = observe;
-        try { return await send().ConfigureAwait(false); }
-        finally { LocalObserver.Value = previous; }
-    }
 
     internal static void Publish(AIUsage usage)
     {
         if (!usage.IsKnown) return;
-        if (LocalObserver.Value is { } observe) observe(usage);
-        else Observed?.Invoke(usage);
+        Observed?.Invoke(usage);
     }
 
     /// <summary>Reads the usage fields the protocol names; missing and malformed fields remain unknown.</summary>

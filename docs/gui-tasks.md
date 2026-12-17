@@ -50,7 +50,7 @@ Recognized code languages are labeled; unknown languages use Plain text. Copy re
 
 Reading task checkboxes edit only the intended current marker in a writable note. The edit is undoable and unsaved until Save. Read-only previews expose informational, disabled markers. Workspace task filters show Open, Completed or All and counts from the current eligible workspace data.
 
-Workspace **Tasks** also exposes checkboxes, grouped by file by default. Expand **Task filters** for path/tag filtering or to turn grouping off. A closed target opens in the background; its checkbox change is undoable in that document and needs Save. Stale/read-only task actions preserve text.
+Workspace **Tasks** also exposes checkboxes, grouped by file by default. Choose **Filters** for path/tag filtering or to turn grouping off. A closed target opens in the background; its checkbox change is undoable in that document and needs Save. Stale/read-only task actions preserve text.
 
 ## Work with a knowledge workspace
 

@@ -308,6 +308,12 @@ public static partial class GitAwareness
             ?? string.Empty;
     }
 
+    public static async Task<bool> IsRepositoryFolderAsync(string folder, CancellationToken token)
+    {
+        try { return await FindRepositoryRootAsync(folder, HasRepositoryAncestor, token).ConfigureAwait(false) is not null; }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { return false; }
+    }
+
     private static async Task<string?> FindRepositoryRootAsync(string folder, Func<string, bool> repositoryProbe, CancellationToken cancellationToken)
     {
         if (!await Task.Run(() => repositoryProbe(folder), cancellationToken).ConfigureAwait(false)) return null;
@@ -322,7 +328,7 @@ public static partial class GitAwareness
         return !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private static bool HasRepositoryAncestor(string folder)
+    public static bool HasRepositoryAncestor(string folder)
     {
         for (var current = new DirectoryInfo(folder); current is not null; current = current.Parent)
             if (Directory.Exists(Path.Combine(current.FullName, ".git")) || File.Exists(Path.Combine(current.FullName, ".git"))) return true;

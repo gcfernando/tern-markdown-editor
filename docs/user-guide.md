@@ -16,7 +16,7 @@ Selecting an existing file or tab does not reorder the Library's **Other files**
 
 An empty named workspace offers **New note here**, **Import existing files** and **Learn workspaces**. Import copies selected files without changing the originals or replacing existing names; partial failures are listed in Activity. Creating a note puts focus in Source after the file opens.
 
-Middle-click a tab to close it through the normal unsaved-changes confirmation. Right-click a tab for **Rename Document…**, **Copy Path**, **Reveal in Explorer**, **Git history and changes…** and the commands for closing tabs. **Reopen Closed Tab** is in **Go**. Library row menus act on that file or folder, not relative tab positions; Recycle Bin actions remain last and separated.
+Middle-click a tab to close it through the normal unsaved-changes confirmation. Right-click a tab or Library file for file actions and relative tab commands. **Reopen Closed Tab** is in **Go**.
 
 ![Tern's Library, source editor, reading preview and outline in Split mode](images/gui/split-midnight.png)
 
@@ -106,7 +106,7 @@ In a saved workspace note, type `[[` to choose another document, an alias or a `
 
 Workspace search displays 40 results at a time in the picker and 50 at a time in the Library's Search view. Use **Next results** and **Previous results** to reach the other matches. If indexed or unsaved content changes between pages, Tern returns to the first page and says why instead of combining inconsistent results. While a new picker search is running, its previous results remain visible but cannot be opened.
 
-**Library → Tasks** has real checkboxes. **Task filters** offers a path substring, an exact document tag and grouping by file; the existing selector switches Open, Completed or All tasks. Toggling a closed note opens it in the background without saving. Undo in that note reverts the change; Save writes it. Changed task text, moved notes and read-only documents cannot receive an old list action.
+**Library → Tasks** has real checkboxes. Choose **Open**, **Done**, or **All**. Choose **Filters** to enter a path substring or an exact document tag, or to change grouping by file. Toggling a closed note opens it in the background without saving. Undo in that note reverts the change; Save writes it. Changed task text, moved notes and read-only documents cannot receive an old list action.
 
 Renaming a heading offers **Review anchor updates** when incoming anchors need repair. The review shows exact before/after text and never applies automatically. A newer heading edit invalidates the old offer. **Edit → Replace in Workspace…** separately previews literal text replacements, including unsaved open text. An empty replacement removes matches. Incomplete previews are refused. Open documents receive undoable edits and require Save; closed files use safe save with History and offer guarded Undo. Changed contents and divergent duplicate buffers remain untouched, with an explicit conflict report.
 
@@ -450,3 +450,9 @@ Caret feedback uses a polite status region. Source automation provides the canon
 ### HTML in Reading preview
 
 Tern starts with the native Markdown layout. On Windows, enable **Use browser layout for HTML** in Reading Options to use the installed Edge WebView2 Runtime for notes containing raw HTML during the current session. Empty anchors mark scroll destinations. Reading Preview leaves empty targets invisible. Fragment links jump to their destination and briefly mark it. In Split view, synchronized scrolling follows the jump while preserving the editing selection. Enable **Show empty HTML anchor names** in Reading Options to inspect names. CSS, table spans and inline formatting use browser layout. Note scripts, form submissions, external frames and embedded objects are blocked. Image loading follows the resource settings in Tern. Tern uses native layout while the browser starts, when the runtime is unavailable, or when the preview reaches its document limits. After a browser failure, Tern keeps the native preview visible and displays a status message. Open **Reading Options** and choose **Retry browser layout** to try again.
+
+## Document menus and Library tasks
+
+Right-click a document tab or a file in Other Files, a folder, or a workspace to open the same menu. Git History and Changes requires a saved file in a Git repository. Move to lets you choose a destination. Close and Forget removes the Library reference. Move to Recycle Bin affects the file on disk. Choosing OK in the missing-file dialog removes its recent entry and saved version history. Hover over a Recent files status icon for details.
+
+Open Tasks in the Library to view Markdown checkboxes in the current workspace. Choose **Open**, **Done**, or **All** above the results. **Filters** shows file, tag, and grouping options. Select a task to visit its source line. Check it to complete it. Activity shows session progress and notifications. When it is empty, the panel shows a short status message. Repeated finished activities share a card. **×3**, for example, means the same activity occurred three times. **Dismiss** clears that group. **Dismiss All** clears every finished group and is disabled when there is nothing to dismiss.

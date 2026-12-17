@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
@@ -134,17 +134,16 @@ internal sealed class RecentFilesWindow : Window
                 var badge = new StackPanel
                 {
                     Orientation = Orientation.Horizontal, Spacing = 6, Focusable = true, Background = Brushes.Transparent,
-                    Children = { icon, new TextBlock { Text = state.Label, VerticalAlignment = VerticalAlignment.Center } }
+                    Children = { icon }
                 };
                 AutomationProperties.SetName(badge, $"{row.Name}: {state.Label}");
                 AutomationProperties.SetHelpText(badge, state.Detail);
-                ToolTip.SetTip(badge, state.Detail);
+                ToolTip.SetTip(badge, state.Label + " — " + state.Detail);
                 badge.GotFocus += (_, _) => ToolTip.SetIsOpen(badge, true);
                 badge.LostFocus += (_, _) => ToolTip.SetIsOpen(badge, false);
                 return badge;
             })
         };
-        status[!MinWidthProperty] = GuideParts.Space(104).ToBinding();
         status[!ContentControl.ContentProperty] = new Binding(nameof(row.Status));
         Grid.SetColumn(status, 1);
         var grid = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10, Children = { check, status } };
