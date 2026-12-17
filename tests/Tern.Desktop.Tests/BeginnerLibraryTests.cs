@@ -187,7 +187,7 @@ public sealed class BeginnerLibraryTests
         var button = Assert.Single(list.GetVisualDescendants().OfType<Button>(), b => Equals(b.DataContext, row) && AutomationProperties.GetName(b) == "File reference actions");
         Assert.True(button.IsEffectivelyVisible);
         var icon = Assert.IsType<VectorIcon>(button.Content);
-        Assert.Equal("More", icon.Kind);
+        Assert.Equal("ChevronDown", icon.Kind);
         Assert.NotNull(icon.Data);
         Assert.Equal(AccessibilityView.Raw, AutomationProperties.GetAccessibilityView(icon));
         Assert.NotNull(ToolTip.GetTip(button));

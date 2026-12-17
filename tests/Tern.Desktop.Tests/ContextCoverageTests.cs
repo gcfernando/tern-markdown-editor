@@ -58,12 +58,14 @@ public sealed class ContextCoverageTests
         RightClick(f, container, new Point(2, container.Bounds.Height / 2));
         var menu = OpenMenu(f);
         Assert.False(Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Tag, "tab.close")).IsEnabled);
-        Assert.DoesNotContain(menu.Items.OfType<MenuItem>(), item => item.Tag is "tab.closeRight" or "tab.closeOthers" or "tab.closeAll");
-        var actions = menu.Items.OfType<Control>().Where(control => control.IsVisible).ToArray();
-        Assert.IsType<Separator>(actions[^3]);
-        Assert.Contains("Forget recent entry", Assert.IsType<MenuItem>(actions[^1]).Header?.ToString());
-        Assert.All(menu.Items.OfType<MenuItem>().Where(item => item.Header?.ToString() is "Rename…" or "Reveal in File Explorer"),
-            item => Assert.False(item.IsEnabled));
+        MenuItem Command(string tag) => Assert.Single(menu.Items.OfType<MenuItem>(), item => Equals(item.Tag, tag) && item.IsVisible);
+        Assert.False(Command("tab.closeRight").IsEnabled);
+        Assert.False(Command("tab.closeOthers").IsEnabled);
+        Assert.True(Command("tab.closeAll").IsEnabled);
+        Assert.True(Command("forget").IsEnabled);
+        Assert.False(Command("recycle").IsEnabled);
+        Assert.False(Command("tab.rename").IsEnabled);
+        Assert.False(Command("tab.reveal").IsEnabled);
         menu.Close(); Pump(f);
         RightClick(f, list, new Point(list.Bounds.Width / 2, list.Bounds.Height - 12));
         menu = OpenMenu(f);

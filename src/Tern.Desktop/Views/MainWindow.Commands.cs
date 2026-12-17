@@ -823,8 +823,7 @@ public partial class MainWindow
 
     private void ShowOnlineOpenFailure(string url, string message)
     {
-        _shell.SetStatus("Online file could not be opened: " + message, StatusSeverity.Error);
-        _shell.ShowBanner("Online file could not be opened: " + message, StatusSeverity.Error,
+        _shell.SetStatus("Online file could not be opened: " + message, StatusSeverity.Error,
             new BannerAction("Retry", async () => { if (!_windowClosed) await OpenStoredUrlAsync(url); }),
             new BannerAction("Open from URL", async () => { if (!_windowClosed) await RunCommandAsync(CommandIds.OpenUrl); }));
         _onlineOpenFailure = (url, _shell.Banner);

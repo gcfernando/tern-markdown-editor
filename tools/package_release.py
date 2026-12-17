@@ -110,7 +110,7 @@ def validate_license_inventory(runtime: dict, dependencies: dict, assets_path: P
                 or sha256(path) != notice["sha256"]
             ):
                 raise PackageError(
-                    "Licensing notice path/hash differs from its inventory"
+                    f"Licensing notice path/hash differs from its inventory: {notice['path']}"
                 )
 
 

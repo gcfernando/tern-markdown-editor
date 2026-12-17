@@ -480,7 +480,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             if (ex is (FileNotFoundException or DirectoryNotFoundException) && FileAvailabilityProbe.Probe(full) == FileAvailability.Missing)
             {
-                if (await _dialogs.AcknowledgeMissingFileAsync($"This file is missing. Choose OK to remove its recent entry and saved version history.\n\n{full}")
+                if (await _dialogs.AcknowledgeMissingFileAsync($"This file is missing. Check whether it was moved or renamed. Choose OK to remove its recent entry and saved version history.\n\n{full}")
                     && !_disposed && FileAvailabilityProbe.Probe(full) == FileAvailability.Missing)
                 {
                     ForgetNavigationState(full);

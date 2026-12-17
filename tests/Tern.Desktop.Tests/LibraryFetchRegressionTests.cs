@@ -39,6 +39,7 @@ public sealed class LibraryFetchRegressionTests
         Assert.Equal(StatusSeverity.Error, f.Shell.Banner!.Severity);
         Assert.Empty(f.Shell.Tabs);
         var failed = Assert.Single(f.Shell.Activities.Items, item => item.Phase.StartsWith("Online file could not be opened:", StringComparison.Ordinal));
+        Assert.Equal(1, failed.Occurrences);
         Assert.Equal(["Retry", "Open from URL"], failed.Actions.Select(action => action.Label));
         var recovery = new PendingHandler();
         f.Window.OnlineLoaderFactory = () => new MarkdownUrlLoader(recovery,

@@ -26,7 +26,7 @@ public sealed partial class ShellViewModel
     /// marshalled through it. Without a host dispatcher (tests, headless use) the message is applied on the calling thread.
     /// </summary>
     public IUiDispatcher? UiDispatcher { get; set; }
-    private StatusSeverity? _explicitStatusSeverity;
+    private (StatusSeverity Severity, BannerAction[] Actions)? _explicitStatus;
     private int _statusGeneration;
     private readonly object _statusResetGate = new();
     private CancellationTokenSource? _statusResetCancellation;
@@ -146,7 +146,7 @@ public sealed partial class ShellViewModel
 
     partial void OnStatusMessageChanged(string value)
     {
-        var severity = _explicitStatusSeverity ?? ClassifyLegacyStatus(value);
+        var severity = _explicitStatus?.Severity ?? ClassifyLegacyStatus(value);
         PublishStatus(value, severity);
     }
 
@@ -155,25 +155,28 @@ public sealed partial class ShellViewModel
     /// 6 s plus 60 ms per character; Warning and Error stay until replaced. Every message is mirrored into Activity.
     /// Safe to call from any thread.
     /// </summary>
-    public void SetStatus(string text, StatusSeverity severity)
+    public void SetStatus(string text, StatusSeverity severity) => SetStatus(text, severity, []);
+
+    public void SetStatus(string text, StatusSeverity severity, params BannerAction[] actions)
     {
         if (UiDispatcher is { } dispatcher && !dispatcher.CheckAccess())
         {
-            dispatcher.Post(() => { if (!_disposed) ApplyStatus(text, severity); });
+            dispatcher.Post(() => { if (!_disposed) ApplyStatus(text, severity, actions); });
             return;
         }
-        ApplyStatus(text, severity);
+        ApplyStatus(text, severity, actions);
     }
 
-    private void ApplyStatus(string text, StatusSeverity severity)
+    private void ApplyStatus(string text, StatusSeverity severity, BannerAction[] actions)
     {
-        _explicitStatusSeverity = severity;
+        var previous = _explicitStatus;
+        _explicitStatus = (severity, actions);
         try
         {
             if (StatusMessage == text) PublishStatus(text, severity);
             else StatusMessage = text;
         }
-        finally { _explicitStatusSeverity = null; }
+        finally { _explicitStatus = previous; }
     }
 
     private void PublishStatus(string value, StatusSeverity severity)
@@ -189,7 +192,8 @@ public sealed partial class ShellViewModel
         }
         if (string.IsNullOrWhiteSpace(value) || value == "Ready") return;
         WriteDiagnostic(null, severity);
-        Activities.Post(value, severity switch
+        if (_explicitStatus?.Actions is { Length: > 0 } actions) ApplyBanner(value, severity, actions);
+        else Activities.Post(value, severity switch
         {
             StatusSeverity.Error => ActivitySeverity.Error,
             StatusSeverity.Warning => ActivitySeverity.Warning,

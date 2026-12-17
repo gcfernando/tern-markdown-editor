@@ -55,13 +55,21 @@ public sealed class WorkspaceContextMenuTests
         var labels = grid.ContextMenu.Items.OfType<MenuItem>().Where(item => item.IsVisible).Select(item => item.Header?.ToString()).ToArray();
         Assert.Equal(directory
             ? ["Create File…", "Create Folder…", "Create Workspace…", "Rename Folder…", "Move Folder to…", "Duplicate Folder", "Reveal in File Explorer", "Close Folder Documents", "Collapse Folder", "Move Folder to Recycle Bin…"]
-            : open
-                ? ["Open", "Rename…", "Move to…", "Duplicate", "Reveal in File Explorer", "Git", "Close Document", "Move to Recycle Bin…"]
-                : ["Open", "Rename…", "Move to…", "Duplicate", "Reveal in File Explorer", "Git", "Move to Recycle Bin…"], labels);
+            : ["Open", "Rename…", "Move to…", "Duplicate", "Save Portable Copy…", "Copy Path", "Reveal in File Explorer",
+               "Git History and Changes…", "Close Tab", "Close Tabs to the Right", "Close Other Tabs", "Close All Documents",
+               "Close and Forget", "Move to Recycle Bin…"], labels);
         var visible = grid.ContextMenu.Items.OfType<Control>().Where(control => control.IsVisible).ToArray();
-        Assert.IsType<Separator>(visible[^2]);
+        Assert.IsType<Separator>(visible[directory ? ^2 : ^3]);
         Assert.EndsWith("Recycle Bin…", Assert.IsType<MenuItem>(visible[^1]).Header?.ToString());
-        Assert.DoesNotContain(grid.ContextMenu.Items.OfType<MenuItem>(), item => item.Tag is "tab.closeAll" or "tab.closeRight" or "tab.closeOthers");
+        if (directory)
+            Assert.DoesNotContain(visible.OfType<MenuItem>(), item => item.Tag is "tab.closeAll" or "tab.closeRight" or "tab.closeOthers");
+        else
+        {
+            MenuItem Command(string tag) => Assert.Single(visible.OfType<MenuItem>(), item => Equals(item.Tag, tag));
+            Assert.Equal(open, Command("tab.close").IsEnabled);
+            Assert.False(Command("download").IsEnabled);
+            Assert.False(Command("forget").IsEnabled);
+        }
         Assert.Same(tab, fixture.Shell.ActiveTab);
         Assert.Equal(tabs, fixture.Shell.Tabs.Count);
         Assert.Same(company, fixture.Shell.Workspace);

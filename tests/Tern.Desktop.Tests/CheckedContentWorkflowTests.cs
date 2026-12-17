@@ -167,12 +167,32 @@ public sealed partial class AIWritingWorkflowTests
         {
             await GetAnswer(panel); await PrepareReport(panel, "Save as PDF");
             Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>()).Close();
+            await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
             f.Window.ShowKnowledgeAssistant(); panel = Assert.Single(KnowledgePanels(f.Window));
-            Find<TextBox>(panel, "Report recommendation").Text = "My new wording needs checking.";
+            var finish = Find<Button>(panel, "Finish report");
+            // Simulate input as soon as the restored report is visible, ahead of the
+            // background validation that could otherwise overwrite the user's wording.
+            const string wording = "My new wording needs checking.";
+            var edited = false;
+            void Edit()
+            {
+                Find<TextBox>(panel, "Report recommendation").Text = wording;
+                edited = true;
+            }
+            if (finish.IsVisible) Edit();
+            else
+            {
+                finish.PropertyChanged += (_, args) =>
+                {
+                    if (args.Property == Button.IsVisibleProperty && finish.IsVisible)
+                        Avalonia.Threading.Dispatcher.UIThread.Post(Edit, Avalonia.Threading.DispatcherPriority.Input);
+                };
+                await Until(() => edited);
+            }
             Pump(f.Window); await Until(() => !Find<Button>(panel, "Cancel").IsEnabled);
             Assert.False(panel.CheckedContentReady);
             Assert.Equal("Check report", Find<Button>(panel, "Finish report").Content);
-            Assert.Equal("My new wording needs checking.", Find<TextBox>(panel, "Report recommendation").Text);
+            Assert.Equal(wording, Find<TextBox>(panel, "Report recommendation").Text);
         }
     }
 
@@ -193,6 +213,7 @@ public sealed partial class AIWritingWorkflowTests
         await GetAnswer(panel); await PrepareReport(panel, "Save as PDF");
         var previous = first.CaptureKnowledgeState(path);
         Assert.Single(f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>()).Close();
+        await Until(() => !f.Window.OwnedWindows.OfType<KnowledgeAssistantWindow>().Any());
         Assert.True(await f.Shell.CloseWorkspaceAsync(first));
         Assert.True(await f.Shell.OpenWorkspaceAsync(folder));
         var second = f.Shell.OpenWorkspaces.Single(); second.SetUnsavedText(path, text.Replace("14 April", "15 April", StringComparison.Ordinal));
@@ -201,7 +222,7 @@ public sealed partial class AIWritingWorkflowTests
         Assert.NotEqual(previous.SessionId, current.SessionId);
         Assert.Equal(previous.Disk, current.Disk);
         f.Window.ShowKnowledgeAssistant(); panel = Assert.Single(KnowledgePanels(f.Window)); Pump(f.Window);
-        await Until(() => !Find<Button>(panel, "Cancel").IsEnabled);
+        await Until(() => Find<Button>(panel, "Refresh notes").IsVisible && !Find<Button>(panel, "Cancel").IsEnabled);
         Assert.True(panel.FullDigestChecks > 0);
         Assert.False(panel.CheckedContentReady);
         Assert.True(Find<Button>(panel, "Refresh notes").IsVisible);
