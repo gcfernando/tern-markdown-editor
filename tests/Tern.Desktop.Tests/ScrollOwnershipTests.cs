@@ -15,6 +15,8 @@ public sealed class ScrollOwnershipTests
         f.Window.ShowPalette();
         Pump(f);
         var picker = f.Window.Picker!;
+        Assert.Single(picker.GetVisualDescendants().OfType<ComboBox>()).SelectedItem = "All commands";
+        Pump(f);
         var results = picker.Results;
 
         Assert.Empty(results.GetVisualAncestors().TakeWhile(ancestor => !ReferenceEquals(ancestor, picker)).OfType<ScrollViewer>());

@@ -25,7 +25,10 @@ public sealed class MenuIconExtension(string name) : MarkupExtension
     internal static void Apply(MenuItem item, string id)
     {
         if (item.Icon is not null) return;
-        var name = id switch
+        if (NameFor(id) is { } name) item.Icon = Create(name);
+    }
+
+    internal static string? NameFor(string id) => id switch
         {
             CommandIds.NewFile or CommandIds.NewWorkspaceFile => "document_add",
             CommandIds.NewFromTemplate => "document_page_top_center",
@@ -140,6 +143,4 @@ public sealed class MenuIconExtension(string name) : MarkupExtension
             CommandIds.About => "info",
             _ => null
         };
-        if (name is not null) item.Icon = Create(name);
-    }
 }

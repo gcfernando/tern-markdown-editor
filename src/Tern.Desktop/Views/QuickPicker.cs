@@ -14,7 +14,8 @@ namespace Tern.Desktop.Views;
 /// <summary>One selectable row in a <see cref="QuickPicker"/>.</summary>
 public sealed record PickerItem(string Title, string Detail, string Hint, object? Payload, Action? RemoveReference = null,
     IReadOnlyList<Tern.Search.HighlightRange>? TitleRanges = null, IReadOnlyList<Tern.Search.HighlightRange>? DetailRanges = null,
-    Func<Task>? CloseDocument = null, bool IsEnabled = true, string? DisabledReason = null);
+    Func<Task>? CloseDocument = null, bool IsEnabled = true, string? DisabledReason = null,
+    string? Icon = null, Action? ToggleFavorite = null, bool Favorite = false);
 public enum PickerPresentationState { EmptyQuery, Searching, Results, NoResults, Canceled, Error }
 
 /// <summary>
@@ -27,6 +28,10 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
 
     private readonly TextBox _input = new() { Padding = new Thickness(12, 10) };
     private readonly ListBox _list = new() { MaxHeight = 380 };
+    private readonly StackPanel _extra = new() { Margin = new Thickness(14, 4), Spacing = 6, IsVisible = false };
+    private readonly Decorator _confirmation = new();
+    private bool _confirmSelection;
+    internal bool Compact { get; set; }
     private readonly TextBlock _empty = new() { Margin = new Thickness(14, 10), IsVisible = false };
     private Func<string, IReadOnlyList<PickerItem>> _provider = _ => [];
     private Action<PickerItem>? _accept;
@@ -181,7 +186,22 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
                 grid.Children.Add(close); Grid.SetColumn(close, 2);
             }
 
-            grid.Children.Add(text);
+            if (item.ToggleFavorite is { } toggle)
+            {
+                var favorite = new Button { Content = item.Favorite ? "★" : "☆", Classes = { "flat" }, MinWidth = 34 };
+                AutomationProperties.SetName(favorite, (item.Favorite ? "Remove from favorites: " : "Add to favorites: ") + item.Title);
+                favorite.Click += (_, _) => { if (IsCurrentRow(item)) toggle(); };
+                grid.Children.Add(favorite);
+                Grid.SetColumn(favorite, 2);
+            }
+            if (item.Icon is { } name)
+            {
+                var icon = MenuIconExtension.Create(name);
+                icon.Width = icon.Height = 18;
+                icon.Margin = new Thickness(0, 0, 10, 0);
+                grid.Children.Add(new DockPanel { Children = { icon, text } });
+            }
+            else grid.Children.Add(text);
             if (item.Hint.Length > 0)
             {
                 var hint = new TextBlock { Text = item.Hint, VerticalAlignment = VerticalAlignment.Center };
@@ -206,6 +226,7 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
         AddHandler(KeyDownEvent, OnPickerKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         _list.Tapped += (_, e) =>
         {
+            if (_confirmSelection) return;
             if (e.Source is Control source && (source is Button || source.GetVisualAncestors().OfType<Button>().Any()))
             { e.Handled = true; return; }
             if (e.Source is Control row && (row is ListBoxItem || row.GetVisualAncestors().OfType<ListBoxItem>().Any()))
@@ -227,8 +248,8 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
         _paging.Children.Add(new WrapPanel { Margin = new Thickness(14, 4), ItemSpacing = 8, LineSpacing = 8, Children = { _previousPage, _nextPage } });
         _scopeViewport.Content = _scope;
         _optionsViewport.Content = new StackPanel { Children = { _syntax, _actions } };
-        _footerViewport.Content = new StackPanel { Children = { _paging, _empty, _recovery } };
-        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*,Auto"), MaxHeight = 480 };
+        _footerViewport.Content = new StackPanel { Children = { _paging, _empty, _recovery, _extra } };
+        var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*,Auto,Auto"), MaxHeight = 480 };
         void Add(Control control, int row) { Grid.SetRow(control, row); layout.Children.Add(control); }
         Add(_scopeViewport, 0);
         Add(_input, 1);
@@ -237,10 +258,41 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
         Add(_count, 4);
         Add(_list, 5);
         Add(_footerViewport, 6);
+        Add(_confirmation, 7);
         Child = layout;
     }
 
     internal TextBox Input => _input;
+
+    internal void Options(Control control)
+    {
+        _syntax.Children.Add(control);
+        _syntax.IsVisible = true;
+        _syntax.ItemSpacing = _syntax.LineSpacing = 6;
+    }
+
+    internal void Footer(Control control)
+    {
+        _extra.Children.Add(control);
+        _extra.IsVisible = true;
+    }
+
+    internal void Confirm(string label, bool searchable = true)
+    {
+        _confirmSelection = true;
+        _count.IsVisible = false;
+        _input.IsVisible = searchable;
+        var apply = new Button { Content = label, Classes = { "accent" } };
+        var cancel = new Button { Content = "Cancel" };
+        apply.Click += (_, _) => AcceptSelected();
+        cancel.Click += (_, _) => _dismiss?.Invoke();
+        var actions = GuideParts.ButtonRow(cancel, apply);
+        actions.Margin = new Thickness(14, 8);
+        _confirmation.Child = actions;
+        Compact = true;
+        if (Parent is Control parent) FitAvailableBounds(parent.Bounds.Size);
+        if (!searchable) _list.Focus();
+    }
 
     internal void FitAvailableBounds(Size available)
     {
@@ -250,9 +302,10 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
         MaxHeight = height;
         if (Child is Grid layout) layout.MaxHeight = height;
         _scopeViewport.MaxHeight = Math.Min(100, height * .12);
-        _optionsViewport.MaxHeight = Math.Min(140, height * .16);
-        _footerViewport.MaxHeight = Math.Min(160, height * .22);
-        _list.MaxHeight = height;
+        _optionsViewport.MaxHeight = Math.Min(140, height * (Compact ? .22 : .16));
+        _footerViewport.MaxHeight = _confirmSelection
+            ? Math.Min(320, height * (_input.IsVisible ? .25 : .42)) : Math.Min(160, height * .22);
+        _list.MaxHeight = Compact ? Math.Min(560, height * .68) : height;
     }
 
     private TextBlock Highlighted(string text, IReadOnlyList<Tern.Search.HighlightRange>? ranges)
@@ -330,6 +383,11 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
 
     private void ReleaseScope()
     {
+        _confirmSelection = Compact = false;
+        _confirmation.Child = null;
+        _input.IsVisible = true;
+        _extra.Children.Clear();
+        _extra.IsVisible = false;
         _provider = static _ => [];
         _accept = null;
         _asyncProvider = null;
@@ -518,8 +576,8 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
         _list.IsEnabled = true;
         _empty.IsVisible = items.Count == 0 || error is not null;
         _list.IsVisible = items.Count > 0;
-        _count.Text = $"{items.Count} result(s)";
-        _count.IsVisible = items.Count > 0;
+        _count.Text = items.Count == 1 ? "1 result" : $"{items.Count} results";
+        _count.IsVisible = !_confirmSelection && items.Count > 0;
         _recovery.IsVisible = error is not null && _recover is not null;
     }
 
@@ -572,6 +630,12 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
         if (e.Key == Key.Escape)
         {
             _dismiss?.Invoke();
+            e.Handled = true;
+            return;
+        }
+        if (_confirmSelection && _list.IsKeyboardFocusWithin && e.Key == Key.Enter)
+        {
+            AcceptSelected();
             e.Handled = true;
             return;
         }

@@ -173,11 +173,15 @@ public class DialogTests
 
         f.Window.StatusEncoding.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Settle();
-        var rows = f.Window.Picker!.Results.Items.OfType<PickerItem>().ToList();
+        var picker = f.Window.Picker!;
+        Assert.InRange(picker.Results.ItemCount, 4, 5);
+        Assert.Single(picker.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "More encodings"))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var rows = picker.Results.Items.OfType<PickerItem>().ToList();
         Assert.Equal(TextFileCodec.AvailableEncodings.Count, rows.Count);
 
-        f.Window.Picker.Results.SelectedIndex = rows.FindIndex(r => r.Payload is EncodingOption { Kind: TextEncodingKind.Latin1, HasBom: false });
-        f.Window.Picker.Input.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+        picker.Results.SelectedIndex = rows.FindIndex(r => r.Payload is EncodingOption { Kind: TextEncodingKind.Latin1, HasBom: false });
+        picker.Input.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
         await Settle();
 
         Assert.Contains("café", f.Shell.ActiveTab!.CurrentText, StringComparison.Ordinal);
@@ -195,7 +199,8 @@ public class DialogTests
 
         f.Window.StatusEncoding.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Settle();
-        var rows = f.Window.Picker!.Results.Items.OfType<PickerItem>().ToList();
+        f.Window.Picker!.Input.Text = "28591";
+        var rows = f.Window.Picker.Results.Items.OfType<PickerItem>().ToList();
         f.Window.Picker.Results.SelectedIndex = rows.FindIndex(r => r.Payload is EncodingOption { Kind: TextEncodingKind.Latin1, HasBom: false });
         f.Window.Picker.Input.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
         await Settle();

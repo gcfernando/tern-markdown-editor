@@ -1427,9 +1427,9 @@ public partial class MainWindow
             .OrderByDescending(o => o.Kind == suggested && o.HasBom == tab.Session.Format.HasBom)
             .ThenBy(o => o.CodePage == 65001 ? 0 : o.CodePage is 1200 or 1201 or 12000 or 12001 ? 1 : 2)
             .ThenBy(o => o.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-        ShowPicker(reopen ? "Reopen existing bytes with encoding" : "Choose encoding for the next save", string.Empty,
-            query => [.. options.Where(o => string.IsNullOrWhiteSpace(query) || o.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                .Select(o => new PickerItem(o.Name, reopen ? "Read the file using this encoding" : "Convert on Save", string.Empty, o))], async item =>
+        var catalog = new EncodingChoices(options, tab.Session.Format, _shell.Settings.RecentEncodings, reopen);
+        ShowPicker((reopen ? "Reopen with encoding" : "Change save encoding") + " · Current " + tab.Session.Format.EncodingDisplayName,
+            string.Empty, catalog.Filter, async item =>
         {
             HideOverlay();
             if (item.Payload is Tern.Filesystem.EncodingOption option && ReferenceEquals(tab, _shown) && CanRunCommand(command))
@@ -1439,10 +1439,17 @@ public partial class MainWindow
                     if (reopen)
                     {
                         if (!await tab.ReopenWithEncodingAsync(option.Kind))
+                        {
                             _shell.StatusMessage = tab.LastSaveError ?? "The document changed while reopening. Your changes were kept; choose the encoding again.";
+                            return;
+                        }
                     }
                     else if (!tab.TryConvertEncoding(option.Kind, option.HasBom))
+                    {
                         _shell.StatusMessage = "Some characters cannot be saved in " + option.Name + ". Your text was kept.";
+                        return;
+                    }
+                    catalog.Remember(option);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { _shell.StatusMessage = "The file could not be reopened: " + _shell.PlainProblem(ex); }
@@ -1450,23 +1457,26 @@ public partial class MainWindow
 
             UpdateStatus();
         });
+        ConfigureEncodingPicker(_picker!, tab, catalog, reopen);
     }
 
     private void OnProfileClick(object? sender, RoutedEventArgs e)
     {
         if (_shown is not { } tab) return;
-        ShowPicker("Markdown profile for this document", string.Empty,
-            _ => [.. Enum.GetValues<Tern.Markdown.MarkdownProfile>().Select(profile => new PickerItem(profile.DisplayName(), "Changes rendering only; source stays unchanged", string.Empty, profile))],
+        ShowPicker("Choose Markdown style · " + tab.DisplayName, string.Empty,
+            _ => ProfileRows(tab.Profile),
             item =>
             {
                 HideOverlay();
                 if (item.Payload is Tern.Markdown.MarkdownProfile profile && ReferenceEquals(tab, _shown))
                 {
                     tab.SetProfile(profile);
+                    RefreshCommandAvailability();
                     UpdateStatus();
                     RebuildPreview();
                 }
             });
+        ConfigureProfileComparison(tab, _picker!);
     }
 
     private void OnLineEndingClick(object? sender, RoutedEventArgs e)

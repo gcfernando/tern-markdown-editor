@@ -606,8 +606,17 @@ public sealed class SettingsWindow : Window
 
     private Control CreateEditor(AppSettings settings, string property, CommandRegistry registry)
     {
+        static Button ClearList(string label, List<string> entries)
+        {
+            var button = new Button { Content = label };
+            button.Click += (_, _) => { entries.Clear(); button.Content = "Cleared — choose Apply"; };
+            return button;
+        }
         switch (property)
         {
+            case nameof(AppSettings.FavoriteCommands): return ClearList("Clear favorites", settings.FavoriteCommands);
+            case nameof(AppSettings.RecentCommands): return ClearList("Clear recent commands", settings.RecentCommands);
+            case nameof(AppSettings.RecentEncodings): return ClearList("Clear recent encodings", settings.RecentEncodings);
             case nameof(AppSettings.RemoteImageTrustedFiles):
                 var forgetImages = new Button { Content = "Forget saved image approvals" };
                 forgetImages.Click += (_, _) => { settings.RemoteImageTrustedFiles.Clear(); forgetImages.Content = "Approvals cleared — choose Apply"; };

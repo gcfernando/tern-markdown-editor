@@ -32,6 +32,7 @@ public sealed class IntegrationFollowupTests
         var path = await fixture.WriteAsync("unicode.md", "café 😀\n");
         var tab = (await fixture.Shell.OpenFileAsync(path))!;
         await fixture.Window.RunCommandAsync(CommandIds.ChangeEncoding);
+        fixture.Window.Picker!.Input.Text = "1200";
         var rows = fixture.Window.Picker!.Results.Items.OfType<PickerItem>().ToList();
         fixture.Window.Picker.Results.SelectedIndex = rows.FindIndex(r => r.Payload is Tern.Filesystem.EncodingOption { Kind: TextEncodingKind.Utf16LittleEndian, HasBom: false });
         fixture.Window.Picker.Input.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });

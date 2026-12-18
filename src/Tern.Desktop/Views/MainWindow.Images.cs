@@ -591,7 +591,7 @@ public partial class MainWindow
             if (!Guard()) return;
             if (text is not null)
             {
-                if (mode != EditorPasteMode.Plain)
+                if (mode != EditorPasteMode.Plain && CanRunCommand(Tern.App.Commands.CommandIds.PasteTable))
                 {
                     var table = await Task.Run(() => MarkdownTable.TryFromDelimited(text, out var parsed) ? parsed : null);
                     if (!Guard()) return;
@@ -605,6 +605,7 @@ public partial class MainWindow
                         if (!Guard()) return;
                         if (choice == 0)
                         {
+                            if (!CanRunCommand(Tern.App.Commands.CommandIds.PasteTable)) return;
                             ApplyEdit(FormattingService.InsertTable(tab.CurrentText, start, length, newline, table));
                             return;
                         }

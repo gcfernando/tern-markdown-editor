@@ -171,7 +171,7 @@ public sealed partial class ShellViewModel
     public DocumentCommandContext GetCommandContext(bool canUndo = false, bool canRedo = false) =>
         new(ActiveTab?.Session, HasWorkspace, Tabs.Count, canUndo, canRedo, IsBusy,
             Tabs.Any(t => DocumentCommandPolicy.CanExecute(CommandIds.Save, new(t.Session))), Workspace is not null,
-            Workspace is { IsNamedWorkspace: false }, HasDiscardedDrafts: HasRecentlyDiscarded);
+            Workspace is { IsNamedWorkspace: false }, HasDiscardedDrafts: HasRecentlyDiscarded, Profile: ActiveTab?.Profile);
 
     public bool RemoveRecent(RecentKind kind, string path) => Recent.Remove(kind, path);
 

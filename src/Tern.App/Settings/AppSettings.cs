@@ -148,6 +148,9 @@ public sealed class AppSettings
     internal JsonNode? ShortcutBindingMetadata { get; set; }
 
     public List<string> WorkspaceExclusions { get; set; } = [];
+    public List<string> FavoriteCommands { get; set; } = [];
+    public List<string> RecentCommands { get; set; } = [];
+    public List<string> RecentEncodings { get; set; } = [];
     /// <summary>Folder names every Library scan and search index skips, at any depth. Editable in Settings.</summary>
     public List<string> SkippedFolders { get; set; } = [.. DefaultSkippedFolders];
     public static readonly IReadOnlyList<string> DefaultSkippedFolders = [".git", "node_modules", "__pycache__", "bin", "obj", ".obsidian"];
@@ -169,6 +172,9 @@ public sealed class AppSettings
     /// <summary>Clamps values that a hand-edited file could push to unusable extremes.</summary>
     public void Normalize()
     {
+        FavoriteCommands ??= [];
+        RecentCommands ??= [];
+        RecentEncodings ??= [];
         EditorFontSize = Bounded(EditorFontSize, 8, 48, 14);
         PreviewFontSize = Bounded(PreviewFontSize, 8, 48, 16);
         EditorLineHeight = Bounded(EditorLineHeight, 1, 2, 1.16);
@@ -246,6 +252,9 @@ public sealed class AppSettings
         copy.KeyBindings = KeyBindings is null ? [] : new Dictionary<string, string>(KeyBindings);
         copy.ShortcutBindingMetadata = ShortcutBindingMetadata?.DeepClone();
         copy.WorkspaceExclusions = WorkspaceExclusions is null ? [] : [.. WorkspaceExclusions];
+        copy.FavoriteCommands = [.. FavoriteCommands ?? []];
+        copy.RecentCommands = [.. RecentCommands ?? []];
+        copy.RecentEncodings = [.. RecentEncodings ?? []];
         copy.SkippedFolders = SkippedFolders is null ? [.. DefaultSkippedFolders] : [.. SkippedFolders];
         copy.SavedWorkspaceSearches = SavedWorkspaceSearches is null ? []
             : SavedWorkspaceSearches.ToDictionary(pair => pair.Key, pair => new List<string>(pair.Value ?? []));

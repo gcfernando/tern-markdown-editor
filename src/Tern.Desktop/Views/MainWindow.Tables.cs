@@ -48,7 +48,11 @@ public partial class MainWindow
         {
             PopulateSpellingMenu(spellingMenu);
             tableMenu.IsVisible = CurrentTable() is not null;
-            foreach (var item in context.Items.OfType<MenuItem>().Concat(tableMenu.Items.OfType<MenuItem>())) RefreshMenuCommand(item);
+            foreach (var item in context.Items.OfType<MenuItem>().Concat(tableMenu.Items.OfType<MenuItem>()))
+            {
+                RefreshMenuCommand(item);
+                RefreshTrackedCommand(item);
+            }
         };
         Editor.ContextMenu = context;
     }

@@ -34,7 +34,7 @@
         <Button x:Name="SearchBox" Grid.Column="1" MinWidth="120" MaxWidth="300" Margin="8,0" HorizontalAlignment="Stretch" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" Click="OnSearchBoxClick"
                 AutomationProperties.Name="Search files and headings">
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="Find a document or heading…" Classes="muted" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+            <TextBlock Text="Search files, headings or commands…" Classes="muted" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
             <TextBlock x:Name="SearchHint" Grid.Column="1" Classes="muted" Text="Ctrl+P" />
           </Grid>
         </Button>
@@ -190,7 +190,7 @@
           <MenuItem Header="{DynamicResource Tern.Command.format.indent}" Tag="format.indent" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.format.outdent}" Tag="format.outdent" Click="OnMenuCommandClick" />
           <Separator />
-          <MenuItem Icon="{views:MenuIcon table}" Header="Table">
+          <MenuItem x:Name="FormatTableMenu" Icon="{views:MenuIcon table}" Header="Table">
             <MenuItem Header="{DynamicResource Tern.Command.insert.table}" Tag="insert.table" Click="OnMenuCommandClick" />
             <Separator />
             <MenuItem Header="{DynamicResource Tern.Command.format.table.rowAbove}" Tag="format.table.rowAbove" Click="OnMenuCommandClick" />

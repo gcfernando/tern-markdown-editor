@@ -612,29 +612,6 @@ public partial class MainWindow
         }
     }
 
-    internal void ShowPalette() =>
-        ShowPicker("Command palette: type a command…", string.Empty,
-            query => [.. CommandPaletteModel.Filter(_shell.Registry, query).Select(c =>
-            {
-                var reason = CommandDisabledReason(c.CommandId);
-                return new PickerItem(c.Title, reason ?? c.Category, c.Shortcut, c.CommandId,
-                    IsEnabled: CanRunCommand(c.CommandId), DisabledReason: reason);
-            })],
-            item =>
-            {
-                if (!item.IsEnabled || item.Payload is string unavailable && !CanRunCommand(unavailable))
-                {
-                    if (item.Payload is string disabledId)
-                        _shell.SetStatus(CommandDisabledReason(disabledId) ?? item.DisabledReason ?? "This command is unavailable.", Tern.App.Shell.StatusSeverity.Info);
-                    return;
-                }
-                HideOverlay();
-                if (item.Payload is string id)
-                {
-                    Dispatcher.UIThread.Post(async () => await RunCommandAsync(id));
-                }
-            }, commandPalette: true);
-
     private static readonly SemaphoreSlim QuickOpenWorkers = new(2, 2);
     private readonly SemaphoreSlim _quickOpenGate = new(1, 1);
     internal bool ResultActivationInProgress => _resultActivationCancellation is not null;
@@ -671,15 +648,27 @@ public partial class MainWindow
         }
     }
 
-    internal void ShowQuickOpen(string initial)
+    internal void ShowQuickOpen(string initial) => ShowSearch(initial.StartsWith('#') ? SearchArea.Headings
+        : initial.Length == 0 ? SearchArea.All : SearchArea.Files, initial);
+
+    private void ShowSearch(SearchArea area, string initial)
     {
-        var workspace = _shell.Workspace;
-        bool IsCurrentScope() => !_windowClosed && ReferenceEquals(workspace, _shell.Workspace) && (workspace is null || _shell.OpenWorkspaces.Contains(workspace));
+        if (area == SearchArea.Commands) { ShowCommands(initial); return; }
+        var workspace = area is SearchArea.Recent or SearchArea.Open ? null : _shell.Workspace;
+        bool IsCurrentScope() => !_windowClosed && (area is SearchArea.Recent or SearchArea.Open ||
+            ReferenceEquals(workspace, _shell.Workspace) && (workspace is null || _shell.OpenWorkspaces.Contains(workspace)));
         async Task<IReadOnlyList<PickerItem>> FindAsync(string query, CancellationToken token)
         {
+            query = query.TrimStart();
+            if (query.StartsWith('>')) return CommandRows(query[1..].TrimStart());
+            if (query.StartsWith('@') || area == SearchArea.Open) return OpenRows(query.TrimStart('@'));
+            if (area == SearchArea.Headings && !query.StartsWith('#')) query = "#" + query;
             var headingMode = query.TrimStart().StartsWith('#');
+            var combined = area == SearchArea.All && !headingMode && query.Length > 0;
+            var commands = combined ? CommandRows(query).Take(6).ToArray() : [];
+            var open = area == SearchArea.All && !headingMode ? OpenRows(query) : [];
             string[] recentFiles = workspace is null && !headingMode ? _shell.Recent.Files.Select(f => f.Path).ToArray() : [];
-            (string Path, IReadOnlyList<HeadingInfo> Headings)[] openHeadings = workspace is null && headingMode
+            (string Path, IReadOnlyList<HeadingInfo> Headings)[] openHeadings = workspace is null && (headingMode || combined)
                 ? _shell.Tabs.Where(t => t.FilePath is not null).Select(t => (t.FilePath!, t.Analysis?.Headings ?? [])).ToArray()
                 : [];
             await _quickOpenGate.WaitAsync(token).ConfigureAwait(false);
@@ -691,19 +680,31 @@ public partial class MainWindow
                     return await Task.Run<IReadOnlyList<PickerItem>>(() =>
                     {
                         token.ThrowIfCancellationRequested();
-                        var result = workspace is null
-                            ? Tern.Search.QuickOpen.Search(query, recentFiles,
+                        QuickOpenResults Search(string term) => workspace is null
+                            ? Tern.Search.QuickOpen.Search(term, recentFiles,
                                 openHeadings.SelectMany(tab => tab.Headings.Select(h => new HeadingCandidate(tab.Path, h.Text, h.Level, h.Line))), 40, token)
-                            : workspace.QuickOpen(query, 40, token);
+                            : workspace.QuickOpen(term, 40, token);
+                        var result = Search(query);
                         if (result.Error is { } error) throw new InvalidOperationException(error);
-                        if (result.Mode == QuickOpenMode.Headings)
-                            return result.Headings.Select(h => new PickerItem(h.Item.Text, Path.GetFileName(h.Item.Path), "H" + h.Item.Level, h.Item)).ToArray();
-                        return result.Files.Select(f =>
+                        var headings = combined ? Search("#" + query) : result;
+                        if (headings.Error is { } problem) throw new InvalidOperationException(problem);
+                        var files = result.Files.Select(f =>
                         {
                             var full = workspace is null ? f.Item : workspace.ToFullPath(f.Item);
                             return new PickerItem(Path.GetFileName(f.Item), Path.GetDirectoryName(f.Item) ?? "", "", full,
-                                workspace is null ? () => RemoveQuickOpenReference(full) : null);
+                                workspace is null ? () => RemoveQuickOpenReference(full) : null, Icon: "document_text");
                         }).ToArray();
+                        var rows = new List<PickerItem>();
+                        foreach (var row in open)
+                        {
+                            var file = files.FirstOrDefault(f => Equals(f.Payload, row.Detail));
+                            rows.Add(file is null ? row : file with { Hint = row.Hint });
+                        }
+                        rows.AddRange(files.Where(file => !rows.Any(row => Equals(row.Payload, file.Payload))).Take(combined ? 10 : 40));
+                        rows.AddRange(headings.Headings.Take(combined ? 10 : 40).Select(h =>
+                            new PickerItem(h.Item.Text, $"{Path.GetFileName(h.Item.Path)} · Line {h.Item.Line}", "H" + h.Item.Level, h.Item)));
+                        rows.AddRange(commands);
+                        return rows.ToArray();
                     }, token).ConfigureAwait(false);
                 }
                 finally { QuickOpenWorkers.Release(); }
@@ -713,6 +714,14 @@ public partial class MainWindow
         async Task AcceptAsync(PickerItem item)
         {
             if (!IsCurrentScope()) return;
+            if (item.ToggleFavorite is not null || item.Payload is SearchArea) { RunPaletteItem(item); return; }
+            if (item.Payload is Tern.App.Documents.DocumentTab tab)
+            {
+                if (!_shell.Tabs.Contains(tab)) { _picker?.RefreshResults(); return; }
+                HideOverlay();
+                _shell.SelectTab(tab, TabActivationReason.User);
+                return;
+            }
             var picker = _picker;
             if (workspace is not null && picker is not null)
             {
@@ -757,8 +766,11 @@ public partial class MainWindow
                     break;
             }
         }
-        ShowPicker("Go to file…  (# for headings)", initial, _ => [], item => _ = AcceptAsync(item),
+        ShowPicker("Search Tern", initial, _ => [], item => _ = AcceptAsync(item),
+            emptyTextProvider: query => string.IsNullOrWhiteSpace(query)
+                ? "Open a file or folder to start searching." : "No matches. Try another word or choose a different category.",
             asyncProvider: FindAsync, isCurrent: IsCurrentScope, errorProvider: () => workspace?.PolicyBlockReason);
+        SearchControls(area);
         _pickerSearchWorkspace = workspace;
         _pickerTracksWorkspaceFiles = workspace is not null;
         if (workspace is not null) _pickerSearchContentState = PickerContentState(workspace);

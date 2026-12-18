@@ -1,16 +1,27 @@
 using Tern.Domain.Documents;
 using Tern.Domain.Text;
+using Tern.Markdown;
 
 namespace Tern.App.Commands;
 
 public sealed record DocumentCommandContext(DocumentSession? Document, bool HasWorkspace = false,
     int OpenDocumentCount = 0, bool CanUndo = false, bool CanRedo = false,
     bool IsBusy = false, bool HasDirtyDocuments = false, bool HasFolder = false, bool HasBrowsedFolder = false,
-    bool HasDiscardedDrafts = false);
+    bool HasDiscardedDrafts = false, MarkdownProfile? Profile = null);
 
 /// <summary>Shared eligibility rules. Hosts must check these again when executing a command.</summary>
 public static class DocumentCommandPolicy
 {
+    public static bool RequiresGfm(string id) =>
+        id is CommandIds.InsertTable or CommandIds.PasteTable or CommandIds.Strikethrough
+            or CommandIds.ToggleTask or CommandIds.ToggleTaskAtCaret
+        || id.StartsWith("format.table.", StringComparison.Ordinal);
+
+    public static string? ProfileRestriction(string id, DocumentCommandContext context) =>
+        context.Profile == MarkdownProfile.CommonMark && RequiresGfm(id)
+            ? "Unavailable in Basic Markdown. Switch to GitHub or Extended in the status bar."
+            : null;
+
     // Retained for existing hosts; opening a file never creates a pending conversion.
     public static bool RequiresCrlfSave(DocumentSession document) => false;
 
@@ -53,6 +64,7 @@ public static class DocumentCommandPolicy
         if (IsOutputCommand(id)) return "Open a file or write something first.";
         var document = context.Document;
         if (document is null) return "Open a document first.";
+        if (ProfileRestriction(id, context) is { } reason) return reason;
         if (id is CommandIds.ReloadFromDisk or CommandIds.RevealInExplorer
             or CommandIds.ReopenWithEncoding or CommandIds.LibraryBacklinks or CommandIds.ClearFileHistory or CommandIds.GitDiff
             && !document.HasFile)
@@ -75,6 +87,7 @@ public static class DocumentCommandPolicy
     public static bool CanExecute(string id, DocumentCommandContext context)
     {
         var document = context.Document;
+        if (ProfileRestriction(id, context) is not null) return false;
         if (document?.IsContentPending == true && RequiresLoadedContent(id)) return false;
         var editable = document is { IsReadOnly: false } && !context.IsBusy;
         return id switch

@@ -2,6 +2,25 @@
 
 **Unreleased**
 
+## Search and commands
+
+- **Ctrl+K** searches files, headings and commands together. Choose a category to narrow the results or switch directly to **Open tabs** or **Recent**. The search box accepts `#` for headings, `>` for commands and `@` for open tabs.
+- **Ctrl+Shift+P** opens up to eight suggested commands for the current document. Start typing a phrase such as “make PDF” or choose **All commands** to browse the full list. Star frequently used commands or revisit **Recent commands**.
+- In narrow windows or at larger text sizes, a dropdown replaces the search category buttons to leave more room for results.
+
+## Markdown styles and feature comparison
+
+- Select the Markdown style in the status bar to compare **Basic (CommonMark)**, **GitHub (GFM)** and **Extended**. Tern recommends a style based on the current document, including unsaved edits.
+- **Compare all** shows how many times each of 15 features appears and which styles support it. Selecting a feature keeps your chosen style and jumps to the first match in the preview. Switch styles to see how the same content renders. If analysis is paused for a large note, run full analysis first.
+- **Apply style** changes only the current document’s rendering and available commands. Your source text and default style stay unchanged.
+- Applying **Basic** disables the Table submenu, **Paste as Table**, **Checklist**, **Toggle Task at Cursor** and **Strikethrough**. The same restrictions apply to toolbar buttons, context menus, the command palette and keyboard shortcuts. Disabled commands explain how to switch to **GitHub** or **Extended**.
+- You can still type and paste text in Basic. Table separators remain visible as text, and task markers such as `[ ]` appear in ordinary lists.
+
+## File encoding
+
+- The encoding chooser shows common formats first, along with the current and recently used encodings. Choose **More encodings** to filter by language or region, or search by name or code page.
+- Before saving, check whether the selected encoding can represent your text. If characters are unsupported, review examples and choose **Use UTF-8**. When reopening a file, compare a sample of the current and selected encodings before confirming.
+
 ## Session activity
 
 - Choose **All**, **Information**, **Warning** or **Errors** to filter activity cards. Each view shows the newest updates first. **Information** includes progress, successful operations and cancellations.

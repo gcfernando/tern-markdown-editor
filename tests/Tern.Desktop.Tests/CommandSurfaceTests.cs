@@ -310,6 +310,10 @@ public sealed class CommandSurfaceTests
         f.Window.ShowPalette();
         Dispatcher.UIThread.RunJobs(); f.Window.UpdateLayout();
         var picker = f.Window.Picker!;
+        var categories = Assert.Single(picker.GetVisualDescendants().OfType<ComboBox>());
+        Assert.Equal("Suggested", categories.SelectedItem);
+        Assert.InRange(picker.Results.ItemCount, 1, 8);
+        categories.SelectedItem = "All commands";
         var entries = picker.Results.Items.OfType<PickerItem>().ToArray();
         Assert.Equal(CommandPaletteModel.Filter(f.Shell.Registry, "").Count, entries.Length);
         var save = Assert.Single(entries, item => Equals(item.Payload, CommandIds.Save));

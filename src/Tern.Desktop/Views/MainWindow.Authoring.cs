@@ -110,8 +110,9 @@ public partial class MainWindow
         foreach (var control in _formatControls)
         {
             if (control.Tag is not string id) continue;
-            control.IsEnabled = CanRunCommand(id, context);
-            ToolTip.SetTip(control, id == CommandIds.AskAI ? CommandDisabledReason(id) ?? CommandHint(id) : CommandHint(id));
+            RefreshTrackedCommand(control, context);
+            if (id != CommandIds.AskAI && !DocumentCommandPolicy.RequiresGfm(id))
+                ToolTip.SetTip(control, CommandHint(id));
             if (control is MenuItem item) item.InputGesture = DesktopGesture(_shell.Registry.GetGesture(id));
         }
         foreach (var item in _formatOverflow)

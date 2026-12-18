@@ -116,7 +116,17 @@ Inspector **Links → Unlinked mentions** finds title/alias text in documents th
 
 **File → Open Recent → More…** opens a separate window with every local file in the retained history. Filter by file name or path. Select one or more available files, then choose **Open**. Filtering keeps your selection, including files hidden by the filter. Tern checks the selected files again when you choose **Open**. If one has become unavailable, the window stays open and shows the updated status. Review the remaining selection and choose **Open** again. Hover over a status or focus it with the keyboard for details. Missing files show an error. Unavailable locations and online-only files show warnings. Restore access and reopen the list to check again. **More…** is disabled when file history is empty. The **Recent** view in the Library also includes workspaces and URL references. **Clear Recent History…** asks before removing unpinned references and the Reopen Closed Tab list. It keeps pinned items, physical documents and open tabs.
 
-The Command Palette lists unavailable commands too, with their actionable reasons. Selecting one does not execute it or dismiss the palette. Settings and export choices show readable names such as **GitHub Flavored Markdown (GFM)**, **PDF document** and **Follow system**, without changing their saved enum values.
+**Ctrl+K** opens Search Tern. Search across files, headings and commands, or choose **Files**, **Headings**, **Commands**, **Open tabs** or **Recent**. Shortcut prefixes are `#` for headings, `>` for commands and `@` for open tabs. Use the arrow keys to move through results, Enter to open one and Escape to close the panel.
+
+**Ctrl+Shift+P** opens the Command Palette. Try “make PDF” or “save a copy”. Star a command to keep it in **Favorites**. The category list includes **Suggested**, **Recent commands** and individual command groups. Unavailable commands explain what they need. Selecting one keeps the palette open.
+
+After you apply **Basic**, Tern disables table commands, checklists, task toggling and strikethrough for that document. To enable them, select **GitHub** or **Extended** in the status bar and choose **Apply style**. You can still type or paste text in Basic.
+
+Select the current Markdown profile in the status bar to compare styles for this document. **Compare all** shows feature counts from your current source and the styles that support each feature. Selecting a feature jumps to its first occurrence and keeps your chosen style. For example, Basic shows table separators as text and task markers as ordinary list text. Select GitHub or Extended to see the same content as a table and checkboxes. A zero count means the feature was absent. **Apply style** changes only this document’s rendering. **Cancel** leaves the original style in place.
+
+**Change Save Encoding** checks whether the selected encoding can preserve your characters. Search by name, language or code page, or choose **More encodings**. **Apply on next save** leaves the existing file untouched until you save. **Reopen with Encoding** compares the current text with a sample read from disk. Save or discard edits before reopening. Tern checks the full file before replacing the open text.
+
+Use **Settings → Editor** to clear favorite commands, recent commands or recent encoding choices independently.
 
 ### What Tern's messages mean
 

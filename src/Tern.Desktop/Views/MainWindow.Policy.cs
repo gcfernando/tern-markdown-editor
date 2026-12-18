@@ -215,6 +215,10 @@ public partial class MainWindow
         var context = CurrentCommandContext();
         foreach (var control in _commandControls.Snapshot())
             RefreshTrackedCommand(control, context);
+        var tableRestriction = DocumentCommandPolicy.ProfileRestriction(CommandIds.InsertTable, context);
+        FormatTableMenu.IsEnabled = tableRestriction is null;
+        ToolTip.SetTip(FormatTableMenu, tableRestriction);
+        ToolTip.SetShowOnDisabled(FormatTableMenu, true);
         SourceButton.IsEnabled = SplitButton.IsEnabled = ReadingButton.IsEnabled = _shown is not null && !_shell.IsBusy;
         StatusLineEnding.IsEnabled = CanRunCommand(CommandIds.ChangeLineEnding, context);
         StatusEncoding.IsEnabled = CanRunCommand(CommandIds.ChangeEncoding, context) || CanRunCommand(CommandIds.ReopenWithEncoding, context);
@@ -226,6 +230,12 @@ public partial class MainWindow
     {
         if (_windowClosed || control.Tag is not string id || !_shell.Registry.TryGet(id, out var command)) return;
         control.IsEnabled = control.Classes.Contains("global-add") ? !_shell.IsBusy : CanRunCommand(id, context);
+        if (DocumentCommandPolicy.RequiresGfm(id))
+        {
+            ToolTip.SetTip(control, DocumentCommandPolicy.ProfileRestriction(id, context) ?? CommandHint(id));
+            ToolTip.SetShowOnDisabled(control, true);
+            return;
+        }
         if (id == CommandIds.ExploreNotes)
         {
             ToolTip.SetTip(control, ExploreUnavailableReason() ?? "Ask a question and get your notes ranked by relevance.");

@@ -4,7 +4,7 @@ Each release has its own notes in [`docs`](docs). Newest first.
 
 | Version | Date | Highlights |
 | --- | --- | --- |
-| [1.0.8](docs/release-notes-1.0.8.md) | Unreleased | Session activity filters, scrolling and document recovery actions, remembered window positions and sizes, icons for menu commands, context menus and toolbar flyouts |
+| [1.0.8](docs/release-notes-1.0.8.md) | Unreleased | Unified search, command favorites, Markdown feature comparison, encoding previews, Session activity filters and recovery actions, remembered window layouts and menu icons |
 | [1.0.7](docs/release-notes-1.0.7.md) | December 18 2026 | Safer keyboard shortcuts, consistent themes with seven new choices, Git history, Library drag-and-drop, bounded workspace indexing, a safer AI tutor, large-input AI and AI settings held in each connection ([details](docs/ai-configuration.md)) |
 | [1.0.6](docs/release-notes-1.0.6.md) | November 26 2026 | Per-connection AI limits, Explore your notes, reliability, accessibility, Settings and menu reorganization |
 | [1.0.5](docs/release-notes-1.0.5.md) | November 15 2026 | Onboarding, starter templates, authoring dialogs, PDF page selection, MSI and portable distributions |
