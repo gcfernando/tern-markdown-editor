@@ -1,5 +1,9 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.VisualTree;
+using Tern.App.Commands;
+using Tern.App.Documents;
 using Tern.App.Shell;
 using Tern.Desktop.Editing;
 using Tern.Markdown;
@@ -12,11 +16,54 @@ public partial class MainWindow
 {
     private readonly HybridSourceGenerator _hybridSource = new();
     private MarkdownAnalysis? _hybridAnalysis;
+    private (IPointer Pointer, DocumentTab Tab, long Revision, int Start)? _pressedTask;
+
+    private int? TaskMarkerAt(PointerEventArgs e)
+    {
+        var view = Editor.TextArea.TextView;
+        if (e.KeyModifiers != KeyModifiers.None || !view.VisualLinesValid ||
+            e.Source is Avalonia.Visual visual && visual.GetSelfAndVisualAncestors().Any(v => v is CheckBox))
+            return null;
+        var point = e.GetPosition(view);
+        if (!new Avalonia.Rect(view.Bounds.Size).Contains(point) ||
+            view.GetPositionFloor(point + view.ScrollOffset) is not { } position) return null;
+
+        // Only inspect the three characters under the pointer. The parser verifies the task on release.
+        var document = Editor.Document;
+        var offset = document.GetOffset(position.Location);
+        for (var start = offset; start >= 0 && start >= offset - 2; start--)
+        {
+            if (start + 3 <= document.TextLength && document.GetCharAt(start) == '[' &&
+                document.GetCharAt(start + 1) is ' ' or 'x' or 'X' && document.GetCharAt(start + 2) == ']')
+                return start;
+        }
+        return null;
+    }
+
+    private void OnTaskMarkerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        _pressedTask = null;
+        if (e.ClickCount == 1 && e.GetCurrentPoint(Editor).Properties.IsLeftButtonPressed &&
+            _shown is { IsReadOnly: false } tab && TaskMarkerAt(e) is int start &&
+            CanRunCommand(CommandIds.ToggleTaskAtCaret))
+            _pressedTask = (e.Pointer, tab, tab.Session.Revision, start);
+    }
+
+    private async void OnTaskMarkerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        var press = _pressedTask;
+        _pressedTask = null;
+        if (press is not { } hit || e.InitialPressMouseButton != MouseButton.Left || hit.Pointer != e.Pointer ||
+            hit.Tab != _shown || !hit.Tab.Session.IsCurrent(hit.Revision) || Editor.SelectionLength != 0 ||
+            TaskMarkerAt(e) != hit.Start || !CanRunCommand(CommandIds.ToggleTaskAtCaret)) return;
+        try { await ToggleTaskAtCaretAsync(hit.Start); }
+        catch (Exception ex) { if (!_windowClosed) _shell.ReportUnexpectedError("Toggle task", ex); }
+    }
 
     private void RefreshHybridSource(bool force = false)
     {
         var tab = _shown;
-        var analysis = tab is not null && tab.AnalysisRevision == tab.Session.Revision ? tab.Analysis : null;
+        var analysis = tab is null ? null : CurrentDocumentAnalysis(tab);
         var enabled = _shell.Settings.HybridSourceEnabled;
         _colorizer.HybridEnabled = enabled;
         if (!force && ReferenceEquals(_hybridAnalysis, analysis)) return;
@@ -49,7 +96,8 @@ public partial class MainWindow
                     AutomationProperties.SetName(box, "Source task: " + task.Text);
                     box.Click += (_, _) =>
                     {
-                        if (!_shell.Tabs.Contains(tab) || !ReferenceEquals(_shown, tab) || !tab.Session.IsCurrent(revision) || tab.IsReadOnly)
+                        if (!_shell.Tabs.Contains(tab) || !ReferenceEquals(_shown, tab) || !tab.Session.IsCurrent(revision)
+                            || tab.Profile != analysis.Profile || !CanRunCommand(CommandIds.ToggleTaskAtCaret))
                         {
                             box.IsChecked = task.Checked;
                             _shell.SetStatus("This task changed. Wait a moment, then try again.", StatusSeverity.Warning);

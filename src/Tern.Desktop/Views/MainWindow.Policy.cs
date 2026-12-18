@@ -330,7 +330,8 @@ public partial class MainWindow
     {
         var shortcut = Gesture.Describe(_shell.Registry.GetGesture(id));
         var title = _shell.Registry.TryGet(id, out var command) ? command.Title : id;
-        return title + (shortcut.Length == 0 ? "" : " (" + shortcut + ")");
+        var hint = title + (shortcut.Length == 0 ? "" : " (" + shortcut + ")");
+        return id == CommandIds.ToggleTask ? hint + "\nClick [ ] to complete a task or [x] to reopen it." : hint;
     }
 
     private string PasteTextInstruction()

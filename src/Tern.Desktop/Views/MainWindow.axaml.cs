@@ -748,6 +748,9 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
             if (!_windowClosed && ReferenceEquals(Editor.Document, document)) _colorizer.RefreshState(document);
         });
         Editor.TextArea.TextView.ElementGenerators.Add(_hybridSource);
+        Editor.TextArea.TextView.AddHandler(PointerPressedEvent, OnTaskMarkerPressed, RoutingStrategies.Tunnel);
+        // AvaloniaEdit captures the pointer for selection, so release can arrive outside the TextView.
+        Editor.AddHandler(PointerReleasedEvent, OnTaskMarkerReleased, RoutingStrategies.Bubble, handledEventsToo: true);
         Editor.TextArea.TextView.BackgroundRenderers.Add(_findHighlight);
         Editor.TextArea.TextView.BackgroundRenderers.Add(_spelling);
         Editor.TextArea.TextView.ScrollOffsetChanged += (_, _) => ScheduleSpelling();

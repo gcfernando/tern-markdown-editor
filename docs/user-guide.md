@@ -66,7 +66,9 @@ Scrollbar grips share a rounded appearance in Source, Reading, lists and scrolli
 
 ## Advanced Source and Outline
 
-**Settings → Writing and editing → Hybrid Source display** is off by default. When enabled, Source shows local image thumbnails, scales headings and dims Markdown markers outside the caret line. Task controls fit within the source line and show their Markdown marker when the caret enters that line. Put the cursor on a task and press **Ctrl+Enter**, or activate its checkbox in Source or Reading. Use Undo to reverse the edit and Save to keep it. Thumbnails reuse Reading's local resource restrictions and decoder budgets and never request remote images; blocked or invalid pictures show an explicit unavailable state.
+With GitHub or Extended Markdown, select your task lines and choose **Format → Checklist**. Click `[ ]` in Source to complete a task or `[x]` to reopen it. You can also press **Ctrl+Enter** on the task line or click its checkbox in Reading. Use **Undo** to reverse the edit and **Save** to keep it.
+
+**Settings → Writing and editing → Hybrid Source display** is off by default. When enabled, Source shows local image thumbnails, scales headings and dims Markdown markers outside the caret line. Task checkboxes return to clickable Markdown markers on the line you are editing. Thumbnails reuse Reading's local resource restrictions and decoder budgets and never request remote images. Blocked or invalid pictures show an explicit unavailable state.
 
 Right-click a heading in **Outline** to fold/unfold, move the section up/down or promote/demote it. Movement includes all subsections in one Undo step; promotion/demotion refuses changes outside heading levels 1–6. The same actions are in **Format → Section**. Source's folding gutter does not modify Markdown.
 

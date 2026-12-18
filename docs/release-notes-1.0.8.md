@@ -2,6 +2,12 @@
 
 **Unreleased**
 
+## Clickable tasks in Source
+
+- With GitHub or Extended Markdown, choose **Format → Checklist** to create a task. In Source or the editor pane of Split view, click `[ ]` to complete it or `[x]` to reopen it.
+- Task markers are clickable on the line you’re editing, with Hybrid Source display on or off. Clicking similar text in a task description or code block leaves it unchanged.
+- **Ctrl+Enter** still toggles the task at the cursor. Use **Ctrl+Z** to undo a change or **Ctrl+S** to save it.
+
 ## Menu fixes
 
 - **View → Library** (**Ctrl+Shift+B**) now exits Focus mode and keeps the sidebar open. Choosing a Library view such as **Recent** or **Tasks** also reveals the sidebar if it was hidden.

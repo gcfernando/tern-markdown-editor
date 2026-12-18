@@ -151,7 +151,7 @@ public static partial class FeatureCatalog
             ["Open a writable note in Source or Split.",
              "Place the cursor on a Markdown task line such as - [ ] Call Sam.",
              open,
-             "Run the action again to reverse the check. Save the note when ready."],
+             "You can also click [ ] or [x] in Source to toggle the task. Save the note when ready."],
             "The task changes between unchecked [ ] and checked [x] in the open note.",
             "If nothing changes, check that the cursor is on a task line and wait for task analysis to finish."),
         CommandIds.Help => new(

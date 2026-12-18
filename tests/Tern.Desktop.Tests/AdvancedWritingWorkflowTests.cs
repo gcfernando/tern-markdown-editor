@@ -21,6 +21,58 @@ public sealed class AdvancedWritingWorkflowTests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Clicking_source_task_marker_toggles_only_the_real_task(bool hybrid)
+    {
+        using var f = new DesktopFixture();
+        f.Shell.Settings.HybridSourceEnabled = hybrid;
+        f.Window.ApplySettings();
+        const string original = "- [ ] Buy milk [x]\n\n```\n- [ ] example\n```\n";
+        var tab = f.Shell.NewDocument(original["- [ ] ".Length..]);
+        tab.SetProfile(MarkdownProfile.Gfm);
+        var checklist = CommandSurfaceTests.Entries(f.Window.ApplicationMenu).Single(i => Equals(i.Tag, CommandIds.ToggleTask));
+        checklist.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        Assert.Equal(original, tab.CurrentText);
+        var editor = f.Window.EditorControl;
+        var view = editor.TextArea.TextView;
+        await Ready(tab);
+        void Click(int line, int column)
+        {
+            Pump(f.Window);
+            var start = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(line, column),
+                AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
+            var point = view.TranslatePoint(start - view.ScrollOffset + new Vector(view.WideSpaceWidth / 2, 0), f.Window)!.Value;
+            f.Window.MouseDown(point, MouseButton.Left);
+            f.Window.MouseUp(point, MouseButton.Left);
+            Pump(f.Window);
+        }
+        Click(1, 4);
+        Assert.InRange(editor.CaretOffset, 2, 5);
+        for (var attempt = 0; attempt < 50 && tab.CurrentText == original; attempt++)
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        Assert.Equal(original.Replace("[ ] Buy", "[x] Buy", StringComparison.Ordinal), tab.CurrentText);
+        await f.Window.RunCommandAsync(CommandIds.Undo);
+        Assert.Equal(original, tab.CurrentText);
+        await Ready(tab);
+        Click(1, 15);
+        Assert.Equal(original, tab.CurrentText);
+        Click(4, 4);
+        Assert.Equal(original, tab.CurrentText);
+        editor.CaretOffset = 0;
+        Click(1, 3);
+        Assert.Contains("[x] Buy milk", tab.CurrentText);
+        await Ready(tab);
+        Click(1, 5);
+        Assert.Equal(original, tab.CurrentText);
+        tab.SetProfile(MarkdownProfile.CommonMark);
+        editor.CaretOffset = 0;
+        await Ready(tab);
+        Click(1, 4);
+        Assert.Equal(original, tab.CurrentText);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Switching_between_long_selected_and_short_documents_preserves_each_selection_and_close_can_render_during_safety_copy(bool animated)
     {
         var reader = MotionPolicy.SystemAnimationsReader;

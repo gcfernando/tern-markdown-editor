@@ -14,7 +14,7 @@ public partial class MainWindow
     internal Func<Task<string?>>? CodeLanguagePicker { get; set; }
     private bool _choosingCodeLanguage;
 
-    private async Task ToggleTaskAtCaretAsync()
+    private async Task ToggleTaskAtCaretAsync(int? markerStart = null)
     {
         if (_shown is not { IsReadOnly: false } tab) return;
         var snapshot = tab.Session.GetSnapshot();
@@ -24,10 +24,18 @@ public partial class MainWindow
         if (analysis is null && snapshot.Text.Length <= DocumentTab.AutomaticAnalysisCharacterLimit)
             analysis = await Task.Run(() => MarkdownAnalyzer.Analyze(snapshot.Text, profile));
         if (_windowClosed || !ReferenceEquals(_shown, tab) || !tab.Session.IsCurrent(snapshot.Revision)
-            || tab.IsReadOnly || tab.Profile != profile || caret != Editor.CaretOffset) return;
+            || tab.IsReadOnly || tab.Profile != profile || caret != Editor.CaretOffset ||
+            !CanRunCommand(CommandIds.ToggleTaskAtCaret)) return;
         if (analysis is null)
         {
             _shell.StatusMessage = "Run full analysis for this large note, then toggle the task again.";
+            return;
+        }
+        if (markerStart is int start)
+        {
+            var task = analysis.Tasks.FirstOrDefault(t => t.Marker.Start == start);
+            if (task is null || Editor.SelectionLength != 0) return;
+            ContextFor(tab).Buffer.Apply([TaskEdits.Toggle(snapshot.Text, task)]);
             return;
         }
         var result = FormattingService.Execute(CommandIds.ToggleTaskAtCaret, snapshot.Text, caret, 0, analysis);
