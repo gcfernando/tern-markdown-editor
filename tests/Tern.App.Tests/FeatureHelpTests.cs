@@ -335,10 +335,10 @@ public class FeatureHelpTests
     public void Shortcut_command_guide_includes_recording_and_committing_the_change()
     {
         var feature = FeatureCatalog.Search(CommandRegistry.CreateDefault(), null).Single(item => item.Id == CommandIds.Shortcuts);
-        Assert.Contains("Record keys", feature.Description, StringComparison.Ordinal);
-        Assert.Contains("Assign", feature.Description, StringComparison.Ordinal);
-        Assert.Contains("Apply or Done", feature.Description, StringComparison.Ordinal);
-        Assert.Contains("Cancel keeps the last applied assignments", feature.Description, StringComparison.Ordinal);
+        Assert.Contains("Find by keys", feature.Description, StringComparison.Ordinal);
+        Assert.Contains("Change or Add shortcut", feature.Description, StringComparison.Ordinal);
+        Assert.Contains("choose Save", feature.Description, StringComparison.Ordinal);
+        Assert.Contains("Cancel keeps the current shortcut", feature.Description, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -459,9 +459,9 @@ public class FeatureHelpTests
         var tutorial = FeatureCatalog.TutorialsFor(CommandRegistry.CreateDefault())
             .Single(item => item.Name == "Find features and customize keys");
         var text = string.Join(" ", tutorial.Steps);
-        Assert.Contains("Record keys", text, StringComparison.Ordinal);
+        Assert.Contains("Change or Add shortcut", text, StringComparison.Ordinal);
         Assert.Contains("Apply", text, StringComparison.Ordinal);
-        Assert.Contains("Done", text, StringComparison.Ordinal);
+        Assert.Contains("Save", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -472,7 +472,7 @@ public class FeatureHelpTests
         Assert.Contains("Closing with pending changes asks", help, StringComparison.Ordinal);
         Assert.Contains("discard", help, StringComparison.Ordinal);
         var settings = string.Join(" ", features.Single(item => item.Name == "Keyboard shortcut bindings").Steps);
-        Assert.Contains("shortcut editor choose Apply or Done", settings, StringComparison.Ordinal);
+        Assert.Contains("shortcut editor choose Save", settings, StringComparison.Ordinal);
         Assert.Contains("choose Apply in Settings", settings, StringComparison.Ordinal);
     }
 

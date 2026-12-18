@@ -2,6 +2,12 @@
 
 **Unreleased**
 
+## Keyboard shortcuts
+
+- **Help → Keyboard Shortcuts** opens a shorter list of popular commands. Search by name, phrase or shortcut, or browse **All commands**, **Customized** and **Unassigned**.
+- Choose **Find by keys** and press a combination to identify its command without running it.
+- Choose **Change** or **Add shortcut**, press the keys and select **Save**. Tern flags reserved keys and conflicts before you save. **Undo** reverses the most recent change. If you opened shortcuts from Settings, choose **Apply** in Settings to finish.
+
 ## Clickable tasks in Source
 
 - With GitHub or Extended Markdown, choose **Format → Checklist** to create a task. In Source or the editor pane of Split view, click `[ ]` to complete it or `[x]` to reopen it.

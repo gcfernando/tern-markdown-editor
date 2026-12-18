@@ -489,13 +489,22 @@ public sealed class CommandRegistry
         return _commands.TryGetValue(id, out var command) ? command.DefaultGesture : null;
     }
 
-    public BindingResult SetBinding(string id, string gestureText)
+    public BindingResult CheckBinding(string id, string gestureText) => CheckBinding(id, gestureText, out _);
+
+    private BindingResult CheckBinding(string id, string gestureText, out Gesture gesture)
     {
-        var validation = ValidateBinding(id, gestureText, out var gesture);
+        var validation = ValidateBinding(id, gestureText, out gesture);
         if (!validation.Succeeded) return validation;
         var owner = FindCommandFor(gesture) ?? FindQuarantinedOwner(gesture, id);
         if (owner is not null && owner != id)
             return new BindingResult(BindingProblem.Conflict, owner);
+        return validation;
+    }
+
+    public BindingResult SetBinding(string id, string gestureText)
+    {
+        var validation = CheckBinding(id, gestureText, out var gesture);
+        if (!validation.Succeeded) return validation;
         _quarantined.Remove(id);
         _quarantineReasons.Remove(id);
         _overrides[id] = gesture.ToString();

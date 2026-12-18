@@ -70,8 +70,16 @@ public sealed class PromptSafetyTests
             {
                 window.Show(f.Window);
                 window.UpdateLayout();
-                var action = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
-                    b => Equals(b.Content, "Reset selected") || Equals(b.Content, "Reset all"));
+                Control root = window;
+                if (window is ShortcutsWindow)
+                {
+                    var more = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "More options"));
+                    var flyout = Assert.IsType<Flyout>(more.Flyout);
+                    flyout.ShowAt(more);
+                    root = Assert.IsType<StackPanel>(flyout.Content);
+                }
+                var action = Assert.Single(root.GetVisualDescendants().OfType<Button>(),
+                    b => Equals(b.Content, "Reset selected") || Equals(b.Content, "Restore all defaults"));
                 Assert.Contains("danger", action.Classes);
                 Assert.DoesNotContain("accent", action.Classes);
                 Assert.False(action.IsDefault);

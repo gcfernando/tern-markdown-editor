@@ -7,14 +7,15 @@ using Avalonia.Layout;
 using Avalonia.Styling;
 using Tern.App.Commands;
 using Tern.App.Help;
+using Tern.App.Palette;
 using Tern.Desktop.Services;
+using Tern.Desktop.Themes;
 
 namespace Tern.Desktop.Views;
 
-/// <summary>Category browser, searchable command list and focused shortcut recording workspace.</summary>
-public sealed class ShortcutsWindow : Window
+/// <summary>Browse commands and edit shortcuts in a private registry until saving succeeds.</summary>
+public sealed partial class ShortcutsWindow : Window
 {
-    private static readonly string[] AllCommandsOption = ["All commands"];
 
     private readonly CommandRegistry _registry;
     private readonly CommandRegistry _liveRegistry;
@@ -24,16 +25,28 @@ public sealed class ShortcutsWindow : Window
     private readonly List<Control> _commitControls = [];
     internal CommandRegistry WorkingRegistry => _registry;
     private readonly ListBox _list = new();
-    private readonly ListBox _categories = new();
-    private readonly TextBox _capture = new() { PlaceholderText = "Record a shortcut", IsReadOnly = true, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private static readonly string[] AllCategories = ["All categories"];
+    private static readonly string[] Filters = ["Popular", "All commands", "Customized", "Unassigned"];
+    private static readonly string[] Popular =
+    [
+        CommandIds.Save, CommandIds.OpenFile, CommandIds.NewFile, CommandIds.Find, CommandIds.Undo,
+        CommandIds.Bold, CommandIds.Italic, CommandIds.ToggleTask, CommandIds.ToggleTaskAtCaret,
+        CommandIds.QuickOpen, CommandIds.CommandPalette, CommandIds.ExportAs
+    ];
+    private readonly Grid _browser = new() { RowDefinitions = new("Auto,Auto,Auto,*,Auto,Auto") };
+    private readonly Decorator _editor = new() { IsVisible = false };
+    private readonly TextBlock _empty = GuideParts.Body("No matching commands. Try another search or choose All commands.");
+    private readonly ComboBox _filter = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _categories = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly Button _undo = new() { Content = "Undo", IsVisible = false };
+    private readonly StackPanel _pending = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+    private readonly Action<string> _showHelp;
+    private readonly Dictionary<string, FeatureHelp> _features;
+    private bool _compact;
     private readonly TextBlock _message = MessageTones.Follow(new() { TextWrapping = TextWrapping.Wrap });
-    private readonly TextBox _search = new() { PlaceholderText = "Find a command, category or feature…" };
-    private readonly TextBlock _details = GuideParts.Body("Select a command to see its purpose and customize its keyboard shortcut.");
-    private readonly TextBlock _selectedTitle = GuideParts.Title("Choose a command");
-    private readonly TextBlock _binding = GuideParts.Caption("");
+    private readonly TextBox _search = new() { PlaceholderText = "Search commands or keys, e.g. Save, Ctrl+S" };
     private Dictionary<string, string> _appliedBindings = [];
     private HashSet<string> _appliedExplicit = [];
-    private bool _recording;
     private bool _closingDecision;
     private bool _closeApproved;
     private bool _committing;
@@ -49,144 +62,150 @@ public sealed class ShortcutsWindow : Window
         _commit = commit;
         _commitAsync = commitAsync;
         _commitTransactionAsync = commitTransactionAsync;
-        DialogParts.Setup(this, "Keyboard shortcuts", 1080, 740,         DialogGuidance.Shortcuts,
+        DialogParts.Setup(this, "Keyboard shortcuts", 1080, 740, DialogGuidance.Shortcuts,
             sizeFamily: DialogSizeFamily.Shortcuts);
-        CanMaximize = true; CanMinimize = false;
+        CanMaximize = true;
         MinWidth = 620;
         MinHeight = 520;
+        _showHelp = id => HelpWindow.ShowFor(this, () => new HelpWindow(_registry, id, openFeature, askAI, answerAI), id);
+        _features = FeatureCatalog.Search(_registry, null).Where(f => _registry.TryGet(f.Id, out _)).ToDictionary(f => f.Id);
         AutomationProperties.SetName(_search, "Search keyboard shortcuts");
         AutomationProperties.SetName(_list, "Commands and shortcuts");
-        AutomationProperties.SetName(_capture, "New shortcut");
         AutomationProperties.SetName(_categories, "Shortcut categories");
-        AutomationProperties.SetName(_details, "Selected command details");
-        AutomationProperties.SetName(_binding, "Current and default shortcut");
-        _categories.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((category, _) =>
-            new TextBlock { Text = category, TextWrapping = TextWrapping.Wrap });
-        ScrollViewer.SetHorizontalScrollBarVisibility(_categories, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
-        _categories.Styles.Add(new Avalonia.Styling.Style(s => s.OfType<ListBoxItem>())
-        {
-            Setters = { new Setter(ListBoxItem.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch) }
-        });
-        _categories.ItemsSource = AllCommandsOption
-            .Concat(registry.Commands.Select(c => c.Category).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        AutomationProperties.SetName(_filter, "Shortcut filter");
+        AutomationProperties.SetLiveSetting(_message, AutomationLiveSetting.Polite);
+        _categories.ItemsSource = AllCategories
+            .Concat(registry.Commands.Select(c => c.Category).Distinct().Order())
             .Concat(_registry.QuarantinedBindings.Keys.Any(id => !_registry.TryGet(id, out _)) ? ["Unavailable commands"] : [])
             .ToArray();
         _categories.SelectedIndex = 0;
-        _categories.SelectionChanged += (_, _) => Rebuild(null);
+        _filter.ItemsSource = Filters;
+        _filter.SelectedIndex = 0;
+        _categories.SelectionChanged += (_, _) =>
+        {
+            if (_categories.SelectedIndex > 0 && _filter.SelectedIndex == 0) _filter.SelectedIndex = 1;
+            else Rebuild(null);
+        };
+        _filter.SelectionChanged += (_, _) =>
+        {
+            if (_filter.SelectedIndex == 0) _categories.SelectedIndex = 0;
+            Rebuild(null);
+        };
         _search.TextChanged += (_, _) => Rebuild(null);
-        _list.SelectionChanged += (_, _) => ShowSelection();
-        _message.Classes.Add("muted");
-        if (_registry.QuarantinedBindings.Count > 0)
-            _message.Text = "Some saved shortcuts cannot be used. Select a command to review or reset it; saved values are kept until changed.";
-        else if (_registry.UnknownProvenanceIds.Count > 0)
-            _message.Text = "Earlier assignments were kept because Tern cannot distinguish old defaults from personal choices. Review or reset them.";
-
-        var assign = new Button { Content = "Assign" };
-        var remove = new Button { Content = "Remove" };
-        var reset = new Button { Content = "Reset" };
-        var resetAll = new Button { Content = "Reset all" };
-        resetAll.Classes.Add("danger");
-        AutomationProperties.SetName(assign, "Assign shortcut");
-        AutomationProperties.SetName(remove, "Remove shortcut");
-        AutomationProperties.SetName(reset, "Reset shortcut to default");
-        AutomationProperties.SetName(resetAll, "Reset all shortcuts");
-        assign.Click += async (_, _) => await AssignAsync();
-        remove.Click += (_, _) => Remove();
-        reset.Click += async (_, _) => await ResetAsync(false);
-        resetAll.Click += async (_, _) => await ResetAsync(true);
-        var record = new Button { Content = "Record keys" };
-        AutomationProperties.SetName(record, "Record shortcut keys");
-        record.Click += (_, _) =>
+        _search.KeyDown += (_, e) =>
         {
-            if (_list.SelectedItem is not ShortcutRow) { _message.Text = "Select a command first."; return; }
-            _recording = true;
-            _capture.Text = string.Empty;
-            _capture.Focus();
-            _message.Text = "Press a shortcut. Escape cancels recording; Assign saves the recorded combination.";
-        };
-        var clear = new Button { Content = "Clear recording" };
-        AutomationProperties.SetName(clear, "Clear recorded shortcut");
-        clear.Click += (_, _) => { _recording = false; _capture.Text = string.Empty; _message.Text = "Recording cleared. The assigned shortcut has not changed."; };
-        var help = new Button { Content = _registry.TryGet(CommandIds.Help, out var helpCommand) ? helpCommand.Title : "Learn Tern" };
-        help.Click += (_, _) =>
-        {
-            if (_list.SelectedItem is ShortcutRow row)
-                HelpWindow.ShowFor(this, () => new HelpWindow(_registry, row.Id, openFeature, askAI, answerAI), row.Id);
-        };
-        _capture.AddHandler(KeyDownEvent, OnCaptureKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
-        _list.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<ShortcutRow>((row, _) =>
-        {
-            if (row is null) return new Grid();
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), [!Grid.ColumnSpacingProperty] = GuideParts.Space(12).ToBinding(), Margin = new Thickness(2, 6) };
-            grid.Children.Add(GuideParts.Vertical(new TextBlock { Text = row.Title, TextWrapping = TextWrapping.Wrap }, GuideParts.Caption(row.Category)));
-            var gesture = GuideParts.Caption(row.Gesture);
-            grid.Children.Add(gesture);
-            Grid.SetColumn(gesture, 1);
-            return grid;
-        });
-        var close = new Button { Content = "Done", IsDefault = true, MinWidth = 88, MinHeight = 36, HorizontalAlignment = HorizontalAlignment.Right };
-        close.Classes.Add("accent");
-        AutomationProperties.SetName(close, "Close shortcuts");
-        close.Click += async (_, _) => { if (await CommitAsync()) Close(); };
-        var apply = new Button { Content = "Apply" };
-        apply.Click += async (_, _) => await CommitAsync();
-        var editor = GuideParts.Card(GuideParts.Vertical(_selectedTitle, _details, _binding, _capture,
-            new WrapPanel { Children = { record, clear } }, new WrapPanel { Children = { assign, remove, reset } }, help,
-            GuideParts.Caption("Remove unbinds this command. Reset restores its default. If another command uses the keys, Tern asks before moving them.")));
-        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("190,*,315"), [!Grid.ColumnSpacingProperty] = GuideParts.Space(16).ToBinding(), Children = { _categories, _list, new ScrollViewer { Content = editor, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled } } };
-        Grid.SetColumn(body.Children[1], 1);
-        Grid.SetColumn(body.Children[2], 2);
-        var cancel = new Button { Content = "Cancel", IsCancel = true };
-        cancel.Click += (_, _) => Close();
-        _commitControls.AddRange([close, apply, cancel]);
-        var header = new ScrollViewer
-        {
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-            Content = GuideParts.Vertical(GuideParts.Title("Keyboard shortcuts"),
-                GuideParts.Body("Find a command, review what it does, then choose the keys that feel natural.")),
-        };
-        AutomationProperties.SetName(header, "Shortcut introduction and guidance");
-        var footerDetails = new ScrollViewer
-        {
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-            Content = GuideParts.Vertical(
-                GuideParts.Caption("Edits stay here until Apply or Done. Closing with pending changes asks what to do."),
-                _message),
-        };
-        AutomationProperties.SetName(footerDetails, "Shortcut status and instructions");
-        var actions = GuideParts.Actions(close, cancel, resetAll, apply);
-        var footer = new Grid { RowDefinitions = new("Auto,Auto"), Children = { footerDetails, actions } };
-        Grid.SetRow(actions, 1);
-        Content = new Grid { Margin = new Thickness(28), RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"), Children =
-        {
-            header, _search, body, footer,
-        }};
-        var layout = (Grid)Content;
-        for (var i = 0; i < layout.Children.Count; i++) Grid.SetRow(layout.Children[i], i);
-        void Arrange()
-        {
-            var compact = ClientSize.Width < GuideParts.Scaled(900);
-            var height = ClientSize.Height > 0 ? ClientSize.Height : Height;
-            var compactChrome = compact || height < GuideParts.Scaled(700);
-            layout.Margin = new Thickness(compactChrome ? 12 : 28);
-            layout.RowSpacing = compactChrome ? 8 : GuideParts.SpaceValue(16);
-            footer.RowSpacing = compactChrome ? 4 : GuideParts.SpaceValue(12);
-            header.MaxHeight = compactChrome ? Math.Clamp(height * .08, 32, GuideParts.Scaled(56)) : double.PositiveInfinity;
-            footerDetails.MaxHeight = compactChrome ? Math.Clamp(height * .06, 28, GuideParts.Scaled(56)) : double.PositiveInfinity;
-            body.ColumnDefinitions = new(compact ? "*" : "190,*,315");
-            body.RowDefinitions = new(compact ? "80,*,*" : "*");
-            body.RowSpacing = compact ? 8 : 0;
-            for (var i = 0; i < body.Children.Count; i++)
+            if (e.Key == Key.Down && _list.SelectedItem is not null) { _list.Focus(); e.Handled = true; }
+            if (e.Key == Key.Enter)
             {
-                Grid.SetColumn(body.Children[i], compact ? 0 : i);
-                Grid.SetRow(body.Children[i], compact ? i : 0);
+                e.Handled = true;
+                if (_list.SelectedItem is ShortcutRow match) OpenEditor(match);
+            }
+        };
+        _list.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && _list.SelectedItem is ShortcutRow row && e.Source is not Button)
+            { e.Handled = true; OpenEditor(row); }
+        };
+        _list.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<ShortcutRow>((row, _) =>
+            row is null ? new Grid() : CommandRow(row));
+        ScrollViewer.SetHorizontalScrollBarVisibility(_list, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
+        _list.Styles.Add(new Style(s => s.OfType<ListBoxItem>())
+        {
+            Setters = { new Setter(ListBoxItem.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch) }
+        });
+
+        var lookup = new Button { Content = "Find by keys" };
+        lookup.Click += (_, _) => OpenEditor(null);
+        var search = new Grid { ColumnDefinitions = new("*,Auto"), ColumnSpacing = 10, Children = { _search, lookup } };
+        Grid.SetColumn(lookup, 1);
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        for (var i = 0; i < Filters.Length; i++)
+        {
+            var index = i;
+            var button = new Button { Content = Filters[i] };
+            button.Click += (_, _) => _filter.SelectedIndex = index;
+            tabs.Children.Add(button);
+        }
+        void MarkTab()
+        {
+            for (var i = 0; i < tabs.Children.Count; i++)
+            {
+                tabs.Children[i].Classes.Set("flat", i != _filter.SelectedIndex);
             }
         }
+        MarkTab();
+        _filter.SelectionChanged += (_, _) => MarkTab();
+        var filters = new Grid { ColumnDefinitions = new("*,*"), ColumnSpacing = 8, Children = { tabs, _filter, _categories } };
+        Grid.SetColumn(_categories, 1);
+        var more = new Button { Content = "More options" };
+        var customized = new Button { Content = "View customized shortcuts" };
+        var restore = new Button { Content = "Restore all defaults", Classes = { "danger" } };
+        var flyout = new Flyout { Content = GuideParts.Vertical(customized, restore) };
+        customized.Click += (_, _) => { flyout.Hide(); _search.Text = ""; _categories.SelectedIndex = 0; _filter.SelectedIndex = 2; };
+        restore.Click += async (_, _) => { flyout.Hide(); await RestoreAllAsync(); };
+        more.Flyout = flyout;
+        var close = new Button { Content = "Close" };
+        AutomationProperties.SetName(close, "Close shortcuts");
+        close.Click += (_, _) => Close();
+        var apply = new Button { Content = "Apply" };
+        apply.Click += async (_, _) => { await CommitAsync(); Rebuild(null); };
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Click += (_, _) => Close();
+        _pending.Children.Add(apply);
+        _pending.Children.Add(cancel);
+        _undo.Click += async (_, _) => await UndoAsync();
+        var actions = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8,
+            Children = { more, _undo, close, _pending } };
+        Grid.SetColumn(_undo, 1);
+        Grid.SetColumn(close, 2);
+        Grid.SetColumn(_pending, 2);
+        _pending.IsVisible = false;
+        _undo.HorizontalAlignment = HorizontalAlignment.Left;
+        void UpdateActions()
+        {
+            close.IsVisible = !_pending.IsVisible;
+            more.IsVisible = !_pending.IsVisible;
+            close.IsDefault = close.IsCancel = close.IsVisible && !_editor.IsVisible;
+            apply.IsDefault = cancel.IsCancel = _pending.IsVisible && !_editor.IsVisible;
+            close.Classes.Set("accent", close.IsDefault);
+            apply.Classes.Set("accent", apply.IsDefault);
+        }
+        UpdateActions();
+        _pending.PropertyChanged += OnVisibilityChanged;
+        _editor.PropertyChanged += OnVisibilityChanged;
+        void OnVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+        {
+            if (e.Property == IsVisibleProperty) UpdateActions();
+        }
+        var title = GuideParts.Title("Keyboard shortcuts");
+        var status = new ScrollViewer { Content = _message, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        var results = new Grid { Children = { _list, _empty } };
+        _browser.Children.AddRange([title, search, filters, results, status, actions]);
+        for (var i = 0; i < _browser.Children.Count; i++) Grid.SetRow(_browser.Children[i], i);
+        _commitControls.AddRange([_browser, _editor]);
+        Content = new Grid { Children = { _browser, _editor } };
+        if (_registry.QuarantinedBindings.Count > 0)
+            _message.Text = "Some saved shortcuts are inactive. Choose Customized to review them.";
+        else if (_registry.UnknownProvenanceIds.Count > 0)
+            _message.Text = "Earlier assignments were kept. Review them under Customized.";
+        void Arrange()
+        {
+            var compact = ClientSize.Width < GuideParts.Scaled(810);
+            var shortWindow = ClientSize.Height < GuideParts.Scaled(530);
+            _browser.Margin = new Thickness(compact || shortWindow ? 12 : 24);
+            _browser.RowSpacing = shortWindow ? 5 : 12;
+            title.IsVisible = !shortWindow;
+            tabs.IsVisible = !compact;
+            _filter.IsVisible = compact;
+            filters.ColumnDefinitions[1].Width = compact ? GridLength.Star : GridLength.Auto;
+            status.MaxHeight = Math.Max(40, ClientSize.Height * .14);
+            if (_compact == compact) return;
+            _compact = compact;
+            Rebuild((_list.SelectedItem as ShortcutRow)?.Id);
+        }
         SizeChanged += (_, _) => Arrange();
-        Opened += (_, _) => Arrange();
+        Opened += (_, _) => { Arrange(); _search.Focus(); };
         Rebuild(null);
-        _search.AddHandler(KeyDownEvent, (_, e) => { if (e.Key == Key.Enter) e.Handled = true; },
-            Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Closing += async (_, e) =>
         {
             if (e.Cancel) return;
@@ -213,7 +232,7 @@ public sealed class ShortcutsWindow : Window
         KeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape || e.KeyModifiers != KeyModifiers.None) return;
-            if (_recording) CancelRecording();
+            if (_editor.IsVisible) EndEdit();
             else Close();
             e.Handled = true;
         };
@@ -268,6 +287,7 @@ public sealed class ShortcutsWindow : Window
                 try { _commit?.Invoke(); if (_commitAsync is not null) await _commitAsync(); }
                 catch { Rollback(); throw; }
             }
+            _previous = (_appliedBindings, _appliedExplicit);
             RememberApplied(pendingBindings, pendingExplicit);
             _message.Text = "Shortcuts applied.";
             return true;
@@ -281,85 +301,109 @@ public sealed class ShortcutsWindow : Window
         {
             _committing = false;
             foreach (var control in _commitControls) control.IsEnabled = true;
+            _pending.IsVisible = HasPendingChanges();
+            _undo.IsVisible = !_pending.IsVisible && _previous is not null;
         }
     }
 
-    private void ShowSelection()
-    {
-        _recording = false;
-        _capture.Text = string.Empty;
-        if (_list.SelectedItem is not ShortcutRow row)
-        {
-            _selectedTitle.Text = "Choose a command";
-            _details.Text = "Select a command to see its purpose and customize its keyboard shortcut.";
-            _binding.Text = "";
-            return;
-        }
-        _selectedTitle.Text = row.Title;
-        if (!_registry.TryGet(row.Id, out var definition))
-        {
-            _details.Text = "This command is not available in this version. Its saved shortcut is inactive. Remove it here only if you no longer need it.";
-            _binding.Text = $"Saved: {row.Gesture}\n{_registry.QuarantinedBindings[row.Id]}";
-            return;
-        }
-        var feature = FeatureCatalog.Search(_registry, null).Single(f => f.Id == row.Id);
-        _details.Text = feature.Description + "\n\n" + feature.Prerequisite;
-        var defaultGesture = Gesture.Describe(definition.DefaultGesture);
-        _binding.Text = $"Current: {row.Gesture}\nDefault: {(defaultGesture.Length > 0 ? defaultGesture : "Not assigned")}";
-        if (_registry.QuarantinedBindings.TryGetValue(row.Id, out var reason))
-            _binding.Text += "\nSaved shortcut is inactive: " + reason + " The saved value is kept until you change or reset it.";
-    }
-    internal sealed record ShortcutRow(string Id, string Title, string Category, string Gesture);
-
+    internal sealed record ShortcutRow(string Id, string Title, string Category, string Gesture, bool Customized);
     internal ListBox Commands => _list;
-
     internal string Message => _message.Text ?? string.Empty;
+
+    private static WrapPanel Keys(string gesture)
+    {
+        var panel = new WrapPanel { ItemSpacing = 4, LineSpacing = 3 };
+        if (gesture.Length == 0) panel.Children.Add(GuideParts.Caption("Not assigned"));
+        else foreach (var key in gesture.Split('+'))
+        {
+            var cap = new Border
+            {
+                Child = GuideParts.Body(key), Padding = new Thickness(7, 2),
+                CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1, 1, 1, 2)
+            };
+            cap.Bind(Border.BackgroundProperty, cap.GetResourceObservable(ThemeManager.Surface));
+            cap.Bind(Border.BorderBrushProperty, cap.GetResourceObservable(ThemeManager.ControlBorder));
+            panel.Children.Add(cap);
+        }
+        return panel;
+    }
+
+    private Grid CommandRow(ShortcutRow row)
+    {
+        var inactive = _registry.QuarantinedBindings.ContainsKey(row.Id);
+        var label = row.Title + (inactive ? "  ·  Inactive" : row.Customized ? "  ·  Customized" : "");
+        var title = GuideParts.Body(label);
+        title.FontWeight = FontWeight.SemiBold;
+        var summary = row.Id switch
+        {
+            CommandIds.Save => "Save the current document.",
+            CommandIds.OpenFile => "Open one or more files in separate tabs.",
+            CommandIds.NewFile => "Start a blank document.",
+            CommandIds.ToggleTask => "Turn selected lines into a checklist.",
+            CommandIds.ToggleTaskAtCaret => "Mark a task complete or reopen it.",
+            _ => _features.GetValueOrDefault(row.Id)?.Description ?? "Saved command unavailable in this version."
+        };
+        var end = summary.IndexOf(". ", StringComparison.Ordinal);
+        var description = GuideParts.Caption(end >= 0 ? summary[..(end + 1)] : summary);
+        description.MaxLines = 2;
+        description.TextTrimming = TextTrimming.CharacterEllipsis;
+        var text = new StackPanel { Spacing = 2, Children = { title, description } };
+        if (row.Customized && _registry.TryGet(row.Id, out var command))
+            text.Children.Add(GuideParts.Caption("Default: " + (command.DefaultGesture is null ? "Not assigned" : Gesture.Describe(command.DefaultGesture))));
+        var keys = Keys(row.Gesture);
+        keys.VerticalAlignment = VerticalAlignment.Center;
+        var edit = new Button { Content = inactive ? "Review" : row.Gesture.Length == 0 ? "Add shortcut" : "Change" };
+        AutomationProperties.SetName(edit, $"{edit.Content} · {row.Title}");
+        edit.Click += (_, _) => OpenEditor(row);
+        var grid = new Grid { ColumnDefinitions = new(_compact ? "Auto,*,Auto" : "Auto,*,Auto,Auto"),
+            RowDefinitions = new(_compact ? "Auto,Auto" : "Auto"), ColumnSpacing = 12, RowSpacing = 6,
+            Margin = new Thickness(3, 5), Children = { text, keys, edit } };
+        if (MenuIconExtension.NameFor(row.Id) is { } icon)
+            grid.Children.Add(MenuIconExtension.Create(icon));
+        Grid.SetColumn(text, 1);
+        Grid.SetColumnSpan(text, _compact ? 2 : 1);
+        Grid.SetColumn(keys, _compact ? 1 : 2);
+        Grid.SetColumn(edit, _compact ? 2 : 3);
+        if (_compact) { Grid.SetRow(keys, 1); Grid.SetRow(edit, 1); }
+        return grid;
+    }
 
     private void Rebuild(string? select)
     {
-        var rows = _registry.Commands
-            .Where(c => _categories.SelectedIndex == 0 || c.Category == _categories.SelectedItem as string)
-            .Where(c => ($"{c.Title} {c.Category}").Contains(_search.Text ?? string.Empty, StringComparison.OrdinalIgnoreCase))
-            .Select(c => new ShortcutRow(c.Id, c.Title, c.Category, Gesture.Describe(_registry.GetGesture(c.Id)) is { Length: > 0 } g ? g : "Not assigned"))
-            .Concat(_registry.QuarantinedBindings.Keys
-                .Where(id => !_registry.TryGet(id, out _))
-                .Where(id => _categories.SelectedIndex == 0 || _categories.SelectedItem as string == "Unavailable commands")
-                .Where(id => ($"{id} Unavailable commands").Contains(_search.Text ?? string.Empty, StringComparison.OrdinalIgnoreCase))
-                .Select(id => new ShortcutRow(id, id, "Unavailable commands", _registry.Overrides[id])))
-            .OrderBy(row => row.Category, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(row => row.Title, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        _list.ItemsSource = rows;
-        _list.SelectedItem = rows.Find(r => r.Id == select) ?? rows.FirstOrDefault();
-        ShowSelection();
-    }
-
-    private void OnCaptureKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (!_recording) return;
-        if (e.Key == Key.Escape)
+        var query = _search.Text?.Trim() ?? "";
+        var saved = _registry.Overrides;
+        var byKey = Gesture.TryParse(query, out var gesture) ? _registry.FindCommandFor(gesture) : null;
+        var rows = _registry.Commands.Select(c => new ShortcutRow(c.Id, c.Title, c.Category,
+            Gesture.Describe(_registry.GetGesture(c.Id)), saved.ContainsKey(c.Id) ||
+            Gesture.Describe(_registry.GetGesture(c.Id)) != Gesture.Describe(c.DefaultGesture)))
+            .Concat(_registry.QuarantinedBindings.Keys.Where(id => !_registry.TryGet(id, out _))
+                .Select(id => new ShortcutRow(id, id, "Unavailable commands", "", true)))
+            .Where(r => _categories.SelectedIndex == 0 || r.Category == _categories.SelectedItem as string)
+            .Where(r => _filter.SelectedIndex switch
+            {
+                0 => query.Length > 0 || Popular.Contains(r.Id),
+                2 => r.Customized,
+                3 => r.Gesture.Length == 0 && !_registry.QuarantinedBindings.ContainsKey(r.Id),
+                _ => true
+            });
+        if (query.Length > 0)
         {
-            CancelRecording();
-            e.Handled = true;
-            return;
+            var ranks = CommandPaletteModel.Filter(_registry, query).Select((entry, i) => (entry.CommandId, i))
+                .ToDictionary(pair => pair.CommandId, pair => pair.i);
+            rows = rows.Where(r => byKey is not null ? r.Id == byKey : ranks.ContainsKey(r.Id)
+                || r.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || r.Gesture.Contains(query, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(r => r.Id == byKey ? -1 : ranks.GetValueOrDefault(r.Id, int.MaxValue));
         }
-        if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin)
-        {
-            return;
-        }
-
-        var m = e.KeyModifiers;
-        _capture.Text = new Gesture(m.HasFlag(KeyModifiers.Control), m.HasFlag(KeyModifiers.Alt), m.HasFlag(KeyModifiers.Shift), m.HasFlag(KeyModifiers.Meta), e.Key.ToString()).ToString();
-        _recording = false;
-        _message.Text = "Recorded " + Gesture.Describe(_capture.Text) + ". Choose Assign to use it, or Clear recording to cancel." + AltGrWarning(_capture.Text);
-        e.Handled = true;
-    }
-
-    private void CancelRecording()
-    {
-        _recording = false;
-        _capture.Text = string.Empty;
-        _message.Text = "Recording canceled. No shortcut changed.";
+        else rows = _filter.SelectedIndex == 0 ? rows.OrderBy(r => Array.IndexOf(Popular, r.Id))
+            : rows.OrderBy(r => r.Title, StringComparer.CurrentCultureIgnoreCase);
+        var result = rows.ToList();
+        _list.ItemsSource = result;
+        _list.SelectedItem = result.Find(r => r.Id == select) ?? result.FirstOrDefault();
+        if (_list.SelectedItem is { } selected) _list.ScrollIntoView(selected);
+        _empty.IsVisible = result.Count == 0;
+        _pending.IsVisible = HasPendingChanges();
+        _undo.IsVisible = !_pending.IsVisible && _previous is not null;
     }
 
     internal static string AltGrWarning(string? gesture) =>
@@ -367,21 +411,13 @@ public sealed class ShortcutsWindow : Window
             ? " Warning: on keyboard layouts with an AltGr key, Ctrl+Alt+letter or digit types a character (for example ś, ² or @), so this shortcut may not work there."
             : string.Empty;
 
-    private async Task AssignAsync()
-    {
-        if (_list.SelectedItem is ShortcutRow row && !string.IsNullOrWhiteSpace(_capture.Text))
-        {
-            await TryAssignAsync(row.Id, _capture.Text);
-        }
-    }
-
     /// <summary>Binds <paramref name="gesture"/> to a command; if another command owns it, asks before moving it over.</summary>
     internal async Task<bool> TryAssignAsync(string commandId, string gesture)
     {
         var result = _registry.SetBinding(commandId, gesture);
         if (result.Succeeded)
         {
-            _message.Text = "Shortcut assigned here. Choose Apply or Done to commit it." + AltGrWarning(gesture);
+            _message.Text = "Shortcut ready to apply." + AltGrWarning(gesture);
             Rebuild(commandId);
             return true;
         }
@@ -394,7 +430,7 @@ public sealed class ShortcutsWindow : Window
             {
                 var moved = _registry.ForceBinding(commandId, gesture);
                 if (!moved.Succeeded) { _message.Text = moved.Detail ?? "That shortcut could not be assigned."; return false; }
-                _message.Text = $"Moved from “{otherTitle}” here. Choose Apply or Done to commit it." + AltGrWarning(gesture);
+                _message.Text = $"Moved from “{otherTitle}”." + AltGrWarning(gesture);
                 Rebuild(commandId);
                 return true;
             }
@@ -406,37 +442,4 @@ public sealed class ShortcutsWindow : Window
         return false;
     }
 
-    private void Remove()
-    {
-        if (_list.SelectedItem is ShortcutRow row)
-        {
-            if (!_registry.RemoveUnavailableBinding(row.Id)) _registry.ClearBinding(row.Id);
-            Rebuild(row.Id);
-        }
-    }
-
-    private async Task ResetAsync(bool all)
-    {
-        if (all)
-        {
-            if (await PromptWindow.AskAsync(this, "Reset all shortcuts?",
-                "Restore every shortcut to its default here? Custom assignments are removed only when you choose Apply or Done.",
-                ["Reset all shortcuts", "Cancel"], 1, 1, destructiveIndex: 0) != 0) return;
-            _registry.ResetAll();
-            Rebuild(null);
-            _message.Text = "Default shortcuts are pending. Choose Apply or Done to commit them.";
-        }
-        else if (_list.SelectedItem is ShortcutRow row)
-        {
-            if (_registry.RemoveUnavailableBinding(row.Id))
-            {
-                Rebuild(null);
-                return;
-            }
-            if (_registry.TryGet(row.Id, out var definition) && definition.DefaultGesture is { } gesture
-                && !await TryAssignAsync(row.Id, gesture)) return;
-            _registry.ResetBinding(row.Id);
-            Rebuild(row.Id);
-        }
-    }
 }

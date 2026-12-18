@@ -110,21 +110,23 @@ public sealed class ShortcutTransactionTests
         try
         {
             await window.TryAssignAsync(CommandIds.ViewReading, "Ctrl+Alt+F9");
-            Click(Find<Button>(window, "Done"));
+            Click(Find<Button>(window, "Apply"));
             Assert.True(window.IsVisible);
             Assert.Equal(before, f.Shell.Registry.GetGesture(CommandIds.ViewReading));
             Assert.Contains("could not", window.Message, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("Ctrl+Alt+F9", window.WorkingRegistry.GetGesture(CommandIds.ViewReading));
             fail = false;
-            Click(Find<Button>(window, "Done"));
-            Assert.False(window.IsVisible);
+            Click(Find<Button>(window, "Apply"));
+            Assert.True(window.IsVisible);
             Assert.Equal("Ctrl+Alt+F9", f.Shell.Registry.GetGesture(CommandIds.ViewReading));
+            Click(Find<Button>(window, "Close shortcuts"));
+            Assert.False(window.IsVisible);
         }
         finally { await DiscardAndClose(window); }
     }
 
     [AvaloniaFact]
-    public async Task Reset_all_requires_danger_confirmation_and_stays_pending_until_Apply()
+    public async Task Reset_all_requires_danger_confirmation_and_can_be_undone()
     {
         using var f = new DesktopFixture();
         f.Shell.Registry.ForceBinding(CommandIds.ViewReading, "Ctrl+Alt+F9");
@@ -132,23 +134,30 @@ public sealed class ShortcutTransactionTests
         window.Show(f.Window);
         try
         {
-            Click(Find<Button>(window, "Reset all shortcuts"));
+            void Restore()
+            {
+                var more = Find<Button>(window, "More options");
+                var flyout = Assert.IsType<Flyout>(more.Flyout);
+                flyout.ShowAt(more);
+                Pump(window);
+                Click(Find<Button>(Assert.IsType<StackPanel>(flyout.Content), "Restore all defaults"));
+            }
+            Restore();
             var prompt = Assert.Single(window.OwnedWindows.OfType<PromptWindow>());
-            var reset = Find<Button>(prompt, "Reset all shortcuts");
+            var reset = Find<Button>(prompt, "Restore defaults");
             Assert.Contains("danger", reset.Classes);
             Assert.False(reset.IsDefault);
             Click(Find<Button>(prompt, "Cancel"));
             await Settle();
             Assert.Equal("Ctrl+Alt+F9", window.WorkingRegistry.GetGesture(CommandIds.ViewReading));
-            Click(Find<Button>(window, "Reset all shortcuts"));
+            Restore();
             prompt = Assert.Single(window.OwnedWindows.OfType<PromptWindow>());
-            Click(Find<Button>(prompt, "Reset all shortcuts"));
+            Click(Find<Button>(prompt, "Restore defaults"));
             await Settle();
-            Assert.Equal("Ctrl+Alt+F9", f.Shell.Registry.GetGesture(CommandIds.ViewReading));
-            Assert.Equal(CommandRegistry.CreateDefault().GetGesture(CommandIds.ViewReading),
-                window.WorkingRegistry.GetGesture(CommandIds.ViewReading));
-            Click(Find<Button>(window, "Cancel"));
-            Click(Find<Button>(Assert.Single(window.OwnedWindows.OfType<PromptWindow>()), "Discard changes"));
+            var standard = CommandRegistry.CreateDefault().GetGesture(CommandIds.ViewReading);
+            Assert.Equal(standard, window.WorkingRegistry.GetGesture(CommandIds.ViewReading));
+            Assert.Equal(standard, f.Shell.Registry.GetGesture(CommandIds.ViewReading));
+            Click(Find<Button>(window, "Undo"));
             await Settle();
             Assert.Equal("Ctrl+Alt+F9", f.Shell.Registry.GetGesture(CommandIds.ViewReading));
         }
@@ -204,13 +213,13 @@ public sealed class ShortcutTransactionTests
         try
         {
             Assert.True(await window.TryAssignAsync(CommandIds.ViewReading, "Ctrl+Alt+F9"));
-            Click(Find<Button>(window, "Record shortcut keys"));
+            Click(Find<Button>(window, "Change · Save"));
             var capture = Find<TextBox>(window, "New shortcut");
             capture.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
-            Assert.Contains("Recording canceled", window.Message);
+            Assert.DoesNotContain(window.GetVisualDescendants().OfType<TextBox>(), c => AutomationProperties.GetName(c) == "New shortcut");
             Assert.Empty(window.OwnedWindows.OfType<PromptWindow>());
             Assert.True(window.IsVisible);
-            capture.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            window.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
             var prompt = Assert.Single(window.OwnedWindows.OfType<PromptWindow>());
             Click(Find<Button>(prompt, "Discard changes"));
             await Settle();
@@ -272,11 +281,11 @@ public sealed class ShortcutTransactionTests
             Pump(window);
             var row = Assert.Single(window.Commands.Items.OfType<ShortcutsWindow.ShortcutRow>());
             window.Commands.SelectedItem = row;
+            Click(Find<Button>(window, "Review · future.command"));
             Assert.Contains("inactive", Find<TextBlock>(window, "Selected command details").Text, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("Ctrl+F9", Find<TextBlock>(window, "Current and default shortcut").Text);
-            Click(Find<Button>(window, "Remove"));
             Assert.Contains("future.command", f.Shell.Registry.Overrides.Keys);
-            Click(Find<Button>(window, "Apply"));
+            Click(Find<Button>(window, "Remove shortcut"));
             Assert.DoesNotContain("future.command", f.Shell.Registry.Overrides.Keys);
             window.Close();
             await Settle();

@@ -104,7 +104,7 @@ internal sealed class GuidanceStrip : Border
             DialogGuidance.About => ("Read the version and notices. Close returns to your document.", "About Tern"),
             DialogGuidance.Connections => ("Choose a service, configure its details, then validate and save the connection.", "AI connections"),
             DialogGuidance.Settings => ("Choose a category. Apply saves; Cancel asks before discarding.", "Settings"),
-            DialogGuidance.Shortcuts => ("Edit shortcuts here, then use Apply or Done. Cancel keeps the last applied assignments.", "Keyboard shortcuts"),
+            DialogGuidance.Shortcuts => ("Choose Change, press the new keys and select Save. Find by keys looks up a shortcut without running it.", "Keyboard shortcuts"),
             DialogGuidance.Print => ("Review the selected pages, then choose Print. Open selected PDF hands them to an external reader instead.", "Print preview"),
             DialogGuidance.Image => ("Choose an image, review its description and destination, then confirm the insertion.", "Insert image"),
             DialogGuidance.Link => ("Review the link label and exact destination before confirming.", "Insert link"),

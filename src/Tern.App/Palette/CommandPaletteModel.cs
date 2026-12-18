@@ -20,11 +20,12 @@ public static class CommandPaletteModel
         [CommandIds.Settings] = ["check spelling", "spell check", "dark mode", "light mode"],
         [CommandIds.GitDiff] = ["previous versions", "git history"],
         [CommandIds.ChangeEncoding] = ["change language encoding"],
-        [CommandIds.Find] = ["find word"],
+        [CommandIds.Find] = ["find word", "search text"],
         [CommandIds.Replace] = ["replace word"],
         [CommandIds.AskAI] = ["ask ai"],
         [CommandIds.InsertTable] = ["make a table", "add columns"],
-        [CommandIds.ToggleTask] = ["make a checklist", "add a todo"],
+        [CommandIds.ToggleTask] = ["make a checklist", "add a todo", "checkbox"],
+        [CommandIds.ToggleTaskAtCaret] = ["tick task", "complete task", "mark done"],
         [CommandIds.InsertCodeBlock] = ["add code", "code example"],
     };
     public static IReadOnlyList<PaletteEntry> Filter(CommandRegistry registry, string? query)

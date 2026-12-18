@@ -101,7 +101,7 @@ public class FeatureDiscoveryTests
     }
 
     [AvaloniaFact]
-    public async Task Shortcut_category_details_record_and_clear_are_explicit_and_preserve_binding_until_assigned()
+    public async Task Shortcut_category_details_and_cancellation_preserve_binding_until_saved()
     {
         using var fixture = new DesktopFixture();
         var registry = fixture.Shell.Registry;
@@ -109,21 +109,21 @@ public class FeatureDiscoveryTests
         var window = new ShortcutsWindow(registry);
         window.Show(fixture.Window);
         await Settle();
-        Assert.Contains("Current:", Find<TextBlock>(window, "Current and default shortcut").Text, StringComparison.Ordinal);
-        Find<ListBox>(window, "Shortcut categories").SelectedItem = "File";
+        Find<ComboBox>(window, "Shortcut categories").SelectedItem = "File";
         Find<TextBox>(window, "Search keyboard shortcuts").Text = "Save";
         await Settle();
         var rows = window.Commands.Items.OfType<ShortcutsWindow.ShortcutRow>().ToArray();
         Assert.All(rows, r => Assert.Equal("File", r.Category));
         window.Commands.SelectedItem = rows.Single(r => r.Id == CommandIds.Save);
+        Click(Find<Button>(window, "Change · Save"));
+        Assert.Contains("Current:", Find<TextBlock>(window, "Current and default shortcut").Text, StringComparison.Ordinal);
         Assert.Contains("Write changed text", Find<TextBlock>(window, "Selected command details").Text, StringComparison.Ordinal);
-        Click(Find<Button>(window, "Record shortcut keys"));
         var capture = Find<TextBox>(window, "New shortcut");
         capture.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F12, KeyModifiers = KeyModifiers.Control | KeyModifiers.Alt });
         Assert.Equal("Ctrl+Alt+F12", capture.Text);
         Assert.Equal(before, registry.GetGesture(CommandIds.Save));
-        Click(Find<Button>(window, "Clear recorded shortcut"));
-        Assert.Empty(capture.Text!);
+        capture.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+        Assert.True(window.Commands.IsEffectivelyVisible);
         Assert.Equal(before, registry.GetGesture(CommandIds.Save));
         window.Close();
     }

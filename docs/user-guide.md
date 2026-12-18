@@ -323,7 +323,17 @@ Settings navigation has a fixed, task-based order rather than following the firs
 
 Applying these defaults never converts existing tabs, existing daily notes or restored text. Use **File → Encoding and line endings** to convert the current document explicitly. **Settings → Theme and accessibility → Theme** is the same saved preference as View's theme controls and is used at startup; Apply updates open windows. **Default view** is a startup preference, while workspace layouts can restore their own mode.
 
-Keyboard shortcuts also uses **Apply**, **Done** and **Cancel**, regardless of its entry point. Edits stay private until applied; Cancel keeps the last successful Apply. From Settings, select **Apply** in Settings after applying changes in the shortcut editor to save them. **Reset all** requires confirmation and leaves the defaults pending until applied. Failed persistence keeps the editor open with its pending edits for retry.
+### Customize keyboard shortcuts
+
+Open **Help → Keyboard Shortcuts**. Start with **Popular**, browse **All commands**, review **Customized** shortcuts or choose **Unassigned**. Search from Popular to look through all commands. Try a phrase such as `make PDF`, type `Ctrl+S`, or select **Find by keys** and press a combination to see what it does without running it.
+
+1. Choose **Change** or **Add shortcut** beside a command. You can also select a row and press Enter.
+2. Press the new keys together. If Tern reports a conflict, try other keys or choose **Review move** to see which command will lose its shortcut. **Cancel** keeps the original assignment.
+3. Choose **Save** for available keys or confirm **Move shortcut**. **Undo** reverses the most recent saved change while the window stays open.
+
+From Help, changes take effect immediately after saving. If you opened the editor from Settings, choose **Apply** in Settings to keep the changes. If a save fails, your previous shortcuts stay active and you can retry the pending change.
+
+Use **Remove shortcut** to leave a command without keys or **Restore default** to restore its original keys. **More options → Restore all defaults** asks for confirmation before removing customizations, including inactive assignments.
 
 AI is optional. Read [protocols, credentials and reviewed text](privacy.md#optional-ai-connections) before using sensitive content.
 
