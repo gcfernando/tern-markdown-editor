@@ -41,7 +41,7 @@ Six-screen usability and shared-style corrections
 Tern 1.0.5
 Tern 1.0.6
 Characters sent to AI
-Tern 1.0.7 unreleased
+Tern 1.0.7
 Changed performance
 Downloads and releases
 Download and verify
