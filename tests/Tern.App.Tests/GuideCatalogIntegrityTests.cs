@@ -104,7 +104,11 @@ public sealed partial class GuideCatalogIntegrityTests
         {
             foreach (Match shortcut in ShortcutText().Matches(text))
             {
-                if (!assigned.Contains(Normalize(shortcut.Value)) && !DialogKeys.Contains(Normalize(shortcut.Value)))
+                var key = Normalize(shortcut.Value);
+                // MainWindow.Commands handles both Find keys. RichTextBlock also accepts Shift+Enter on a link.
+                var contextKey = (id, key) is ("controls.findkeys", "Ctrl+Alt+Enter" or "Shift+Enter")
+                    or ("controls.readinglinks", "Shift+Enter");
+                if (!assigned.Contains(key) && !DialogKeys.Contains(key) && !contextKey)
                     invented.Add($"{id}: {shortcut.Value}");
             }
         }

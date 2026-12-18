@@ -2,6 +2,20 @@
 
 **Unreleased**
 
+## Help Center
+
+- Choose **Help → Learn Tern…** to search offline by task or control name, browse common questions or start a learning course.
+- Read all steps together or choose **One step at a time**. Course progress is stored locally. Where available, **Show me where** reveals the command in the main menu without running it.
+- **Controls and tools** includes 93 guides. Search for a button or shortcut such as **Inspect image**, **Review anchor updates**, **Retry saving** or **Shift+Insert**. The guides also cover tab gestures, workspace searches, report review, connection setup and print options.
+- All 412 installed topics explain what you need before you start, which steps to follow, what to expect and how to troubleshoot problems. Updated guides explain why checklists are unavailable in Basic Markdown and where to find Git revisions.
+- Offline search and **Ask & learn** now distinguish **Retry save** for a document from **Retry saving** for a kept Explore task. Searching for **Clear discarded drafts** explains that clearing also removes drafts hidden by the current filter.
+- In-dialog tips now explain how to count the header row when inserting a table, save a shortcut changed through Settings and choose between inserting or copying an MCP answer.
+- Recovery and Explore guides explain which copy each action keeps, when an action permanently discards work and how to cancel. The merge guide explains when **Rebuild result** replaces manual edits.
+- Guides and **Ask & learn** can explain why a command is unavailable in the current document. These checks stay on your computer. Choose **Use offline guides only** for local answers.
+- Open **Activity help** from Session activity. In an article, expand **I still need help** to copy a feedback template for the version and topic. Copying sends nothing.
+
+The [Help coverage report](BEGINNER_REVIEW_VALIDATION.md) records checks for 402 search phrases and control labels across both local Help paths, plus steps and tips for 27 dialog categories.
+
 ## Keyboard shortcuts
 
 - **Help → Keyboard Shortcuts** opens a shorter list of popular commands. Search by name, phrase or shortcut, or browse **All commands**, **Customized** and **Unassigned**.

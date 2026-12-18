@@ -21,10 +21,16 @@ public sealed class ModelessGuideTests
         var guide = Assert.Single(fixture.Window.OwnedWindows.OfType<HelpWindow>());
         try
         {
+            guide.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Write and save my first note")
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            guide.UpdateLayout();
+            guide.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "One step at a time"))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var step = guide.GetVisualDescendants().OfType<TextBlock>().Single(t => AutomationProperties.GetName(t) == "Tutorial step");
             guide.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Next"))
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var currentStep = step.Text;
+            Assert.StartsWith("Step 2 of", currentStep, StringComparison.Ordinal);
             await fixture.Window.RunCommandAsync(CommandIds.Help);
             Assert.Same(guide, Assert.Single(fixture.Window.OwnedWindows.OfType<HelpWindow>()));
             Assert.Equal(currentStep, step.Text);

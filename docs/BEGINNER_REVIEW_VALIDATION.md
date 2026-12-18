@@ -1,5 +1,43 @@
 # Feature inventory and validation
 
+## Help Center review for 1.0.8 development
+
+The installed catalog was inspected with the default command registry. A topic can cover several controls, such as the Open, Done and All task filters. These counts describe the catalog and its connections to the application.
+
+| Area | Scope checked | Evidence |
+| --- | --- | --- |
+| Article completeness | 412 articles with a description, prerequisite, steps, expected result and troubleshooting advice | `FeatureHelpTests` and `HelpCoverageTests` check the installed catalog. The review filled missing result and troubleshooting fields on 85 earlier articles. |
+| Commands and preferences | 138 registered commands and 67 setting definitions | `FeatureHelpTests` checks current bindings, explicit command instructions and the correspondence with configurable settings. `GuideCatalogIntegrityTests` checks menu routes and shortcut references. |
+| Smaller controls | 93 workflow articles, including tab menus, task filters, document status, reading controls, report review and connection setup | `HelpCoverageTests` reads all 308 declared Click bindings in MainWindow.axaml across 88 handlers. It resolves command tags, context help targets and the guide mapped to each remaining handler. It also checks the first search result for normalized control labels. |
+| Dialogs and control names | 27 dialog guidance categories and 402 control labels and search phrases | `HelpInteractionTests` checks each guidance category for steps and tips and requires a search example for every Controls and tools article. For each phrase it checks the first reference result and verifies that the local Ask & learn answer contains the intended guide’s first step. |
+| Learning | 18 beginner lessons and 17 additional tutorials | `BeginnerGuideTests` covers both themes and compact navigation. `HelpCenterTests` checks progress after reading settings back from disk, menu discovery without invocation, context guidance and an unchanged source document. |
+| Answer quality | Installed retrieval and follow-ups | `GuideQuestionTests` checks expected first results and required answer text. `HelpCenterTests` compares the offline reference and question picker for small tasks. Provider tests use controlled responses. |
+
+The review corrected the old Inspector History instructions. The current Inspector has Outline, Links and Details. Viewing Git revisions requires a tracked file, accessed through File → History and recovery. Checklist instructions now include the Markdown style requirement, direct editing of the task marker, the alternative menu action and saving.
+
+The December 18 Release runs passed 208 of 208 selected application tests and 330 of 330 selected desktop tests. The builds reported 12 and 38 warnings respectively, with zero errors. All 402 of 402 label and phrase checks passed. The desktop run included 40 of 40 existing question and paraphrase cases with the expected first result and required answer text. An additional 25 of 25 small-control queries returned the intended topic first in both reference search and the question picker. These are regression sets, so their scores do not estimate accuracy for arbitrary user questions. The Help Center tests covered 100%, 125%, 150%, 175% and 200% interface scaling.
+
+The discarded-drafts regression test caught a search result that omitted the effect of the filter. “Clear discarded drafts” now opens the command guide explaining that clearing also removes hidden entries.
+
+### Secondary controls and conditional actions
+
+The second review added 26 of the 93 workflow articles. It compared control labels, prompt choices and input handlers with the installed catalog. These examples identify the implementation behind the instructions.
+
+| Area | Source checked | Example searches |
+| --- | --- | --- |
+| Tab strip and Library | `MainWindow.Tabs.cs`, `MainWindow.ContextMenus.cs`, `MainWindow.LibraryActions.cs` | Middle click tab, Double click tab bar, Library Delete key |
+| Editing and navigation | `MainWindow.Commands.cs`, `InsertTableWindow.cs`, `InsertLinkWindow.cs`, `MainWindow.Knowledge.cs` | Shift+Insert, Ctrl+Alt+Enter, Table dimensions, Search headings, Forget saved search |
+| Native Reading | `RichTextBlock.cs`, `ImageView.cs`, `DiagramWindow.cs`, `BlockFactory.cs`, `ViewControls.cs` | Tab through links, Fit image, Readable size, Copy all source, Toggle details |
+| Files and recovery | `DesktopDialogs.cs`, `MergeWindow.cs`, `RecoveryReviewWindow.cs`, `Startup.cs`, `ResetWindow.cs` | Save my copy, Rebuild result, Replace open original, Delete damaged files, Session restore list |
+| Export and shortcuts | `ExportWindow.cs`, `ShortcutsWindow.Editor.cs`, `ShortcutsWindow.cs` | Document language, PDF margins, Shortcut recorder, Inactive shortcuts |
+| Connections and Explore | `AIConnectionsWindow.cs`, `MCPConnectWindow.cs`, `KnowledgeAssistantPanel.Task.cs`, `ExploreRetainedTasksWindow.cs` | Connection settings JSON, Run once, Decide later, Retry saving |
+
+The label checks found that normalizing “Retry saving” to “Retry save” returned instructions for a document instead of a kept Explore task. The two labels now have separate results. “File changed on disk” opens the existing troubleshooting guide. Individual conflict actions such as “Save my copy” lead to the decision steps.
+
+The binding inventory covers declarative main-window clicks. Secondary dialogs, dynamic menu items and keyboard interactions were reviewed separately. A mapped handler or a populated article alone cannot establish that every variation works on a native desktop. Live provider accounts, physical printers and an independent end-user study remain outside this check.
+
+## Earlier review
+
 This records a previous review of Tern 1.0.5, not a certificate of stable-release acceptance. The current unreleased development version is 1.0.8. See the repository `handover.md` for its status and remaining work. Historical changelog counts must not be reused as results for a new source/package snapshot.
 
 ## Source understanding

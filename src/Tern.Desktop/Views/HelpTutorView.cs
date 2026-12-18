@@ -57,7 +57,8 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         GuideQuestionRequest? Plan, bool SizeProblem = false);
 
     public HelpTutorView(AIWorkspaceService workspace, CommandRegistry registry, Func<Task> configure,
-        Func<string, Task>? open, Func<string, bool>? canOpen, Action<FeatureHelp> lesson, Action<string>? practice)
+        Func<string, Task>? open, Func<string, bool>? canOpen, Action<FeatureHelp> lesson, Action<string>? practice,
+        Func<string, string?>? disabledReason = null)
     {
         _workspace = workspace; _registry = registry; _open = open; _canOpen = canOpen; _lesson = lesson; _practice = practice;
         Connections.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<WorkspaceConnection>((p, _) => new TextBlock { Text = p?.Name, TextWrapping = TextWrapping.Wrap });
@@ -261,7 +262,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
                             "The provider did not confirm the recovery guide.", [FeatureCatalog.SavedConnectionRecovery]);
                         return;
                     }
-                    if (!await Transcript.ShowAsync(completed.display, () => TargetIsCurrent(), request.Token))
+                    if (!await Transcript.ShowAsync(WithContext(completed.display, completed.answer.Features), () => TargetIsCurrent(), request.Token))
                     {
                         CanUseSnapshot(snapshot, generation);
                         return;
@@ -275,7 +276,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
                         ? "The selected steps come from Tern's installed guides. No note was changed."
                         : "The service's answer could not be checked. Name the command or describe the result you want.";
                     _status.Text += DisplayLimitNotice();
-                    _guidance.Message = "Each AI question stands alone. Include the feature name when asking for another example.";
+                    _guidance.Message = "Use Related installed guides for local follow-ups. A new AI question should include the feature name.";
                     PopulateReferences(answer.Features);
                 }
                 catch (OperationCanceledException) when (!request.IsCancellationRequested)
@@ -347,6 +348,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         composer.MaxHeight = 280;
         SizeChanged += (_, _) => FitQuestion();
         Transcript.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) FitQuestion(); };
+        _disabledReason = disabledReason;
         var related = GuideParts.Details("Related installed guides", new ScrollViewer { MaxHeight = 140, Content = _references, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
         related.IsVisible = false;
         _references.Children.CollectionChanged += (_, _) => related.IsVisible = _references.Children.Count > 0;
@@ -554,6 +556,16 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         }
     }
 
+    private readonly Func<string, string?>? _disabledReason;
+
+    // Keep local availability checks on the UI thread, outside any provider request.
+    private string WithContext(string answer, IReadOnlyList<FeatureHelp> features)
+    {
+        if (features is not [{ LaunchCommandId: { } id }] || _disabledReason?.Invoke(id) is not { Length: > 0 } reason)
+            return answer;
+        return "**In your current window** — " + reason + "\n\n" + answer;
+    }
+
     private void PopulateReferences(IReadOnlyList<FeatureHelp> features)
     {
         _references.Children.Clear();
@@ -573,8 +585,20 @@ internal sealed class HelpTutorView : UserControl, IDisposable
                 actions.Children.Add(tool);
             }
             var tryIt = new Button { Content = "Try in practice document", IsVisible = _practice is not null };
-            tryIt.Click += (_, _) => _practice?.Invoke("# Practice · " + feature.Name + "\n\n");
+            tryIt.Click += (_, _) => _practice?.Invoke(feature.MarkdownExample ?? "# Practice · " + feature.Name + "\n\n");
             actions.Children.Add(tryIt);
+            if (features.Count == 1)
+            {
+                void FollowUp(string label, string query)
+                {
+                    var button = new Button { Content = label };
+                    button.Click += (_, _) => { Question.Text = query; Question.Focus(); };
+                    actions.Children.Add(button);
+                }
+                FollowUp("First step", "What is the first step?");
+                FollowUp("Simpler steps", "Explain that more simply");
+                FollowUp("Troubleshoot", "It doesn't work");
+            }
             _references.Children.Add(GuideParts.Card(GuideParts.Vertical(GuideParts.Caption(feature.Name + " · installed guide"), GuideParts.Body(feature.Description), actions)));
         }
     }
@@ -587,10 +611,19 @@ internal sealed class HelpTutorView : UserControl, IDisposable
             return null;
         if (GuideQuestionPrompt.WantsFirstStep(question, token))
             return GuideQuestionPrompt.FirstStepAnswer(features[0]);
+        var feature = features[0];
+        var words = GuideQuery.Words(question, token);
+        if (words.Any(w => w is "disabled" or "work" or "working" or "stuck" or "unavailable") && feature.Troubleshooting is { } fix)
+            return $"### {feature.Name}\n\n{feature.Prerequisite}\n\n{fix}\n\n" +
+                string.Join("\n\n", feature.Steps.Select((s, i) => $"{i + 1}. {s}"));
+        if (question.Contains("where", StringComparison.OrdinalIgnoreCase) && feature.MenuPath is { } path)
+            return $"**{path}**\n\n{feature.Prerequisite}\n\n{feature.Description}";
         if (!GuideQuestionPrompt.WantsSimplerSteps(question, token)) return null;
         var topic = features[0].Name;
         token.ThrowIfCancellationRequested();
-        return GuideQuestionPrompt.SimplerAnswer(registry, features[0], topic, token);
+        return GuideQuestionPrompt.SimplerAnswer(registry, feature, topic, token)
+            ?? "### " + topic + "\n\n" + feature.Prerequisite + "\n\n"
+            + string.Join("\n\n", feature.Steps.Select((s, i) => $"{i + 1}. {s}"));
     }
 
     private async Task ShowOfflineAnswer(string question, int generation, RegistrySnapshot snapshot,
@@ -608,7 +641,7 @@ internal sealed class HelpTutorView : UserControl, IDisposable
         }, token);
         token.ThrowIfCancellationRequested();
         if (_disposed || generation != _generation || !CanUseSnapshot(snapshot, generation)) return;
-        if (!await Transcript.ShowAsync(completed.display, () => !_disposed && generation == _generation && RegistryMatches(snapshot), token))
+        if (!await Transcript.ShowAsync(WithContext(completed.display, completed.related), () => !_disposed && generation == _generation && RegistryMatches(snapshot), token))
         {
             CanUseSnapshot(snapshot, generation);
             return;

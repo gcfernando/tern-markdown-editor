@@ -2,7 +2,7 @@
 
 Tern works with ordinary text files containing Markdown. Local notes need no account or internet connection; remote pictures, URL imports and optional connections have separate [network behavior](privacy.md).
 
-Press `F1` to open **Learn Tern**. Tern University lessons remain open while you practise. Reading a lesson does not save, send or change a note; the action you deliberately choose does that.
+Press `F1` to open the Help Center. Search for a task or the name of a button. Choose **Learning courses** to open Tern University. Read the full instructions or choose **One step at a time**. Reading a lesson leaves your notes unchanged. Choose **Try in a new note** to put an example in a separate draft.
 
 ![Ask and learn explains connection setup while offline Guides remain available](images/gui/tutor-setup-paper.png)
 
@@ -32,7 +32,9 @@ Use `Ctrl+1` for Source, `Ctrl+2` for Split or `Ctrl+3` for Reading. Native prev
 
 ## 5. Format text
 
-Select words and use `Ctrl+B` for bold or `Ctrl+I` for italic. Format also inserts headings, links, lists, task lists and code. `Ctrl+Shift+K` inserts a link; `Ctrl+Enter` toggles a task.
+Select words and use `Ctrl+B` for bold or `Ctrl+I` for italic. Format also inserts headings, links, lists, task lists and code. `Ctrl+Shift+K` inserts a link.
+
+To make a checklist, choose **Source** or **Split**. If the status bar shows Basic, click it, choose **GitHub** or **Extended**, and choose **Apply style**. Write one task per line, select the lines and choose **Format → Checklist**. Click `[ ]` in the writing pane to finish a task or `[x]` to reopen it. The default keyboard shortcut is `Ctrl+Enter` on a task line. Save the document to keep the change.
 
 ```markdown
 ## Things to remember

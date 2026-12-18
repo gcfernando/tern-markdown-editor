@@ -100,7 +100,7 @@ internal sealed class GuidanceStrip : Border
         if (window.Content is not Control content || content is HelpTutorView) return null;
         var (message, topic) = key switch
         {
-            DialogGuidance.Help => ("Choose a goal in Guides, or ask a Tern question in Ask & learn.", "Learn Tern"),
+            DialogGuidance.Help => ("Search offline by task or control name. Ask & learn lets you review your question before sending.", "Learn Tern"),
             DialogGuidance.About => ("Read the version and notices. Close returns to your document.", "About Tern"),
             DialogGuidance.Connections => ("Choose a service, configure its details, then validate and save the connection.", "AI connections"),
             DialogGuidance.Settings => ("Choose a category. Apply saves; Cancel asks before discarding.", "Settings"),
@@ -112,7 +112,7 @@ internal sealed class GuidanceStrip : Border
             DialogGuidance.Create => ("Choose a name and destination. Create makes only the item described above.", "New file"),
             DialogGuidance.ItemName => ("Enter a valid file or folder name. Cancel leaves the existing item unchanged.", "Rename document"),
             DialogGuidance.Export => ("Choose a format, scope and output options, then export a separate copy. The source stays unchanged.", "Export"),
-            DialogGuidance.History => ("Compare the last committed version with your current text.", "Git history"),
+            DialogGuidance.History => ("Review the selected version and check the differences before copying any text.", "Version history"),
             DialogGuidance.AIReview => ("Review the exact destination and text before sending. Apply only changes you have reviewed.", "AI writing"),
             DialogGuidance.Metadata => ("Edit the tags, then apply them to the document. Save is separate.", "Edit tags"),
             DialogGuidance.Merge => ("Review every conflict and the merged result before accepting. Cancel preserves your current edits.", "Merge changes"),

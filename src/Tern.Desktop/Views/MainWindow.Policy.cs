@@ -11,6 +11,32 @@ namespace Tern.Desktop.Views;
 public partial class MainWindow
 {
     private CommandControlIndex? _commandControls;
+
+    // Reveal the actual menu chain without invoking the command or changing its availability.
+    internal bool RevealHelpCommand(string id)
+    {
+        var path = new List<MenuItem>();
+        bool Find(IEnumerable<MenuItem> items)
+        {
+            foreach (var item in items)
+            {
+                if (!item.IsVisible) continue;
+                path.Add(item);
+                if (Equals(item.Tag, id) || Find(item.Items.OfType<MenuItem>())) return true;
+                path.RemoveAt(path.Count - 1);
+            }
+            return false;
+        }
+        if (!ApplicationMenu.IsEffectivelyVisible || !Find(ApplicationMenu.Items.OfType<MenuItem>())) return false;
+        Activate();
+        ApplicationMenu.Open();
+        foreach (var parent in path.SkipLast(1))
+            parent.IsSubMenuOpen = true;
+        var target = path[^1];
+        target.IsSelected = true;
+        if (target.IsEnabled) target.Focus(NavigationMethod.Directional);
+        return true;
+    }
     private void OnFeatureHelpClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (sender is Control control && Help.GetFeature(control) is { } featureId)
@@ -30,7 +56,15 @@ public partial class MainWindow
 
     internal HelpWindow CreateHelpWindow(string? feature = null, string? question = null) => new(_shell.Registry, feature,
         RunCommandAsync, AskGuideAIAsync, AnswerGuideQuestionAsync, question, _aiWorkspace,
-        () => ShowAIConnectionsAsync(this), CanRunCommand, text => _shell.NewDocument(text), BeginWalkthroughAsync);
+        () => ShowAIConnectionsAsync(this), CanRunCommand, text => _shell.NewDocument(text), BeginWalkthroughAsync,
+        disabledReason: CommandDisabledReason, showHome: feature is null && question is null,
+        progress: id => _shell.Settings.LessonStep(id),
+        remember: async (id, step) =>
+        {
+            _shell.Settings.RememberLesson(id, step);
+            if (!await _shell.SaveSettingsAsync())
+                _shell.SetStatus("Lesson progress was kept for this session. Check Activity for the settings error.", Tern.App.Shell.StatusSeverity.Warning);
+        });
     private void OnTabRename(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (sender is TextBlock { Parent: StackPanel panel, DataContext: Tern.App.Documents.DocumentTab tab } label)

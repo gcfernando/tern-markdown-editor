@@ -101,6 +101,8 @@ internal static class GuideQuestionPrompt
         bool Has(params string[] values) => values.Any(value => raw.Contains(value) || terms.Contains(value));
         if (FeatureCatalog.FindProblem(GuideQuery.Words(question, cancellationToken)) is { } problem)
             return problem.Id;
+        if (!IsCommandLookup(question, cancellationToken) && GuideQuery.TaskGuide(GuideQuery.Words(question, cancellationToken)) is { } task)
+            return task;
         if (Has("inline") && Has("code")) return CommandIds.InlineCode;
         if (Has("button") && Has("grey", "gray", "disabled", "unavailable"))
         {
@@ -178,6 +180,8 @@ internal static class GuideQuestionPrompt
     {
         var words = RawWords(question, cancellationToken);
         var refersBack = words.Any(word => word is "that" or "this" or "it" or "those" or "them" or "same");
+        refersBack |= words.Any(w => w is "example" or "sample" or "stuck")
+            && words.All(w => w is "i" or "am" or "stuck" or "give" or "show" or "me" or "an" or "a" or "example" or "sample" or "please");
         var genericRequest = words.All(word => word is "can" or "could" or "would" or "you" or "please" or "explain"
             or "say" or "describe" or "show" or "tell" or "me" or "more" or "much" or "in" or "a" or "way"
             or "words" or "simple" or "simpler" or "simply" or "easy" or "easier" or "again" or "one" or "time" or "slowly");
@@ -186,14 +190,14 @@ internal static class GuideQuestionPrompt
             or "replace" or "connection" or "workspace" or "theme" or "settings" or "shortcut"
             or "image" or "images" or "picture" or "pictures" or "table" or "checklist" or "markdown" or "folder");
         refersBack |= WantsFirstStep(question, cancellationToken);
-        return refersBack && !namesNewTask;
+        return refersBack && !namesNewTask && GuideQuery.TaskGuide(GuideQuery.Words(question, cancellationToken)) is null;
     }
 
     internal static bool WantsFirstStep(string question, CancellationToken cancellationToken = default)
     {
         var words = RawWords(question, cancellationToken);
         return words.Contains("first", StringComparer.Ordinal)
-            && words.Any(word => word is "click" or "press" or "do" or "start" or "begin");
+            && words.Any(word => word is "click" or "press" or "do" or "start" or "begin" or "step");
     }
 
     internal static string? FirstStepAnswer(FeatureHelp feature)
@@ -201,7 +205,7 @@ internal static class GuideQuestionPrompt
         var step = feature.Steps.FirstOrDefault(item => !string.IsNullOrWhiteSpace(item)
             && item != feature.Description && !item.StartsWith("Before you start:", StringComparison.OrdinalIgnoreCase));
         if (step is null) return null;
-        var prerequisite = string.IsNullOrWhiteSpace(feature.Prerequisite) ? "" : "\n\nBefore you start: " + feature.Prerequisite;
+        var prerequisite = string.IsNullOrWhiteSpace(feature.Prerequisite) || feature.Prerequisite == step ? "" : "\n\nBefore you start: " + feature.Prerequisite;
         return "### " + feature.Name + prerequisite + "\n\n1. " + step
             + "\n\nFor the remaining steps, open the related installed guide.";
     }
@@ -212,7 +216,7 @@ internal static class GuideQuestionPrompt
         if (IsFollowUp(question, cancellationToken)) return AIConfig.Message("guide.followUp");
         if (!CanAnswer(registry, question, cancellationToken)) return ScopeMessage;
         var features = Relevant(registry, question, cancellationToken).Take(1).ToArray();
-        if (features.Length == 0) return "Open Help → Learn Tern… and choose Feature reference to browse the installed guides. Use Help → Command Palette… to find a command by name. Describe which Tern screen or command you need help with for more specific steps.";
+        if (features.Length == 0) return "Open Help → Learn Tern… and choose All features to browse the Feature reference. Use Help → Command Palette… to find a command by name. Describe which Tern screen or command you need help with for more specific steps.";
         return FormatForQuestion(features, question, cancellationToken);
     }
 
@@ -346,8 +350,11 @@ internal static class GuideQuestionPrompt
             var troubleshooting = !string.IsNullOrWhiteSpace(f.Troubleshooting)
                 && !steps.Any(step => step.Contains(f.Troubleshooting, StringComparison.Ordinal))
                 ? "\n\nIf something does not work: " + f.Troubleshooting : "";
-            return "### " + f.Name + "\n\n" + f.Description + prerequisite + "\n\n"
-                + string.Join("\n\n", steps.Where(s => s != f.Description).Select((s, i) => $"{i + 1}. {s}")) + result + troubleshooting;
+            var sample = f.MarkdownExample is { Length: > 0 } source ? "\n\nExample:\n\n```text\n" + source + "\n```" : "";
+            var shortcut = f.Shortcut.Length > 0 && !steps.Any(step => step.Contains(f.Shortcut, StringComparison.Ordinal))
+                ? "\n\nCurrent shortcut: " + f.Shortcut : "";
+            return "### " + f.Name + "\n\n" + f.Description + prerequisite + shortcut + "\n\n"
+                + string.Join("\n\n", steps.Where(s => s != f.Description).Select((s, i) => $"{i + 1}. {s}")) + sample + result + troubleshooting;
         }));
 
     internal static bool WantsSimplerSteps(string question, CancellationToken cancellationToken = default)

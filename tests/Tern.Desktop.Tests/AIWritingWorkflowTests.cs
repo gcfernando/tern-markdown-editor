@@ -2028,6 +2028,8 @@ public sealed partial class AIWritingWorkflowTests
         await f.Window.RunCommandAsync(CommandIds.Help);
         var guide = Assert.Single(f.Window.OwnedWindows.OfType<HelpWindow>());
         Pump(guide);
+        Click(Assert.Single(guide.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Ask & learn")));
+        Pump(guide);
         var sections = Assert.Single(guide.GetLogicalDescendants().OfType<TabControl>(), t => t.Items.OfType<TabItem>().Any(i => Equals(i.Header, "Ask & learn")));
         sections.SelectedIndex = 1; Pump(guide);
         var tutor = Assert.Single(guide.GetLogicalDescendants().OfType<HelpTutorView>().Distinct());

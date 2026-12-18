@@ -40,6 +40,8 @@ public class GuideScreenshotsTests
             {
                 var step = guide.GetVisualDescendants().OfType<TextBlock>().Single(t => AutomationProperties.GetName(t) == "Tutorial step");
                 var buttons = guide.GetVisualDescendants().OfType<Button>().ToArray();
+                Assert.StartsWith("1. ", step.Text, StringComparison.Ordinal);
+                buttons.Single(b => Equals(b.Content, "One step at a time")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.StartsWith("Step 1 of", step.Text, StringComparison.Ordinal);
                 buttons.Single(b => Equals(b.Content, "Next")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.StartsWith("Step 2 of", step.Text, StringComparison.Ordinal);

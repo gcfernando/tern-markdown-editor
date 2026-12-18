@@ -17,7 +17,9 @@ public partial class MainWindow
         close.Click += (_, _) => HideOverlay();
         var dismiss = new Button { Content = "Dismiss All", Classes = { "accent" } };
         ToolTip.SetTip(dismiss, "Dismiss all finished activities");
-        var actions = GuideParts.Actions(dismiss, close);
+        var help = new Button { Content = "Activity help" };
+        help.Click += (_, _) => HelpWindow.ShowFor(this, () => CreateHelpWindow(), "controls.activity");
+        var actions = GuideParts.Actions(dismiss, close, help);
         var title = GuideParts.Title("Session activity");
         var activity = new ActivityPresenter(_shell.Activities);
         dismiss.Click += (_, _) => activity.DismissAll();

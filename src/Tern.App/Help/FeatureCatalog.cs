@@ -57,6 +57,7 @@ public static partial class FeatureCatalog
             .Concat(Subfeatures)
             .Concat(TutorialFeatures)
             .Concat(BeginnerFeatures(registry))
+            .Select(WithOutcome)
             .Select(f => f with { PaletteShortcut = Gesture.Describe(registry.GetGesture(CommandIds.CommandPalette)),
                 TutorialSteps = f.TutorialSteps?.Select(step => WithWritingShortcut(step, registry)).ToArray(),
                 Description = WithWritingShortcut(f.Description, registry) })
@@ -68,14 +69,19 @@ public static partial class FeatureCatalog
     {
         var recentFilesRequest = GuideQuery.IsRecentFilesRequest(words);
         var problem = FindProblem(words);
+        var task = GuideQuery.TaskGuide(words);
         FeatureHelp[] Find(IReadOnlyList<string> terms) => features
             .Where(f =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return terms.Count == 0 || f.Id == problem?.Id || GuideQuery.Matches(
+                if (terms.Count == 0 || f.Id == problem?.Id || f.Id == task) return true;
+                if (task == "help.checklist" && f.Id is CommandIds.ToggleTask or CommandIds.ToggleTaskAtCaret) return true;
+                if (task == "help.checklist" && !GuideQuery.Matches(f.Name, terms, cancellationToken)) return false;
+                return GuideQuery.Matches(
                     $"{f.Name} {f.Category} {f.Description} {f.Prerequisite} {f.AdvancedDetails} {f.ExpectedResult} {f.Troubleshooting} {string.Join(' ', f.TutorialSteps ?? [])}", terms, cancellationToken);
             })
             .OrderByDescending(f => f.Id == problem?.Id)
+            .ThenByDescending(f => f.Id == task)
             .ThenByDescending(f => recentFilesRequest && f.Id == CommandIds.LibraryRecent)
             .ThenBy(f => f.Category, StringComparer.OrdinalIgnoreCase).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         var matches = Find(words);

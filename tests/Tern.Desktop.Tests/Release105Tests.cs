@@ -240,11 +240,11 @@ public sealed class Release105Tests
         var guide = new HelpWindow(f.Shell.Registry, "tutorial.1.0.5.0"); guide.Show(f.Window); Pump(guide);
         try
         {
-            var screenshot = guide.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Screenshot · Tern " + ProductVersion.Current));
+            var screenshot = guide.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Example screenshot · Tern 1.0.5"));
             Assert.True(screenshot.IsVisible); screenshot.IsExpanded = true; Pump(guide);
             var image = Assert.IsType<Image>(screenshot.Content);
             Assert.NotNull(image.Source);
-            Assert.Equal("Tern " + ProductVersion.Current + " workflow screenshot: starter templates", AutomationProperties.GetName(image));
+            Assert.Equal("Tern 1.0.5 workflow screenshot: starter templates", AutomationProperties.GetName(image));
             Capture(guide, "installed-illustrated-guide");
         }
         finally { guide.Close(); }

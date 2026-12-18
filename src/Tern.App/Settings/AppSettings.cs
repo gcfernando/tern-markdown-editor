@@ -110,6 +110,12 @@ public sealed class AppSettings
 
     public bool RestoreSession { get; set; } = true;
     public bool OnboardingDismissed { get; set; }
+    // Installed lesson IDs only. Negative values mark completed lessons.
+    [JsonInclude]
+    internal Dictionary<string, int> LessonProgress { get; set; } = [];
+
+    public int LessonStep(string id) => LessonProgress?.GetValueOrDefault(id) ?? 0;
+    public void RememberLesson(string id, int step) => (LessonProgress ??= [])[id] = step;
     public bool ShowContextGuidance { get; set; } = true;
 
     /// <summary>Reload an unmodified document automatically when it changes on disk; modified ones always ask.</summary>
@@ -248,6 +254,7 @@ public sealed class AppSettings
     internal AppSettings Snapshot()
     {
         var copy = (AppSettings)MemberwiseClone();
+        copy.LessonProgress = LessonProgress?.ToDictionary() ?? [];
         copy.ReportTemplates = ReportTemplates is null ? [] : [.. ReportTemplates];
         copy.KeyBindings = KeyBindings is null ? [] : new Dictionary<string, string>(KeyBindings);
         copy.ShortcutBindingMetadata = ShortcutBindingMetadata?.DeepClone();
@@ -483,6 +490,13 @@ public sealed partial class SettingsStore(string directory)
         ValidateEnum<MarkdownProfile>(root, nameof(AppSettings.DefaultProfile), invalid);
         ValidateEnum<ViewMode>(root, nameof(AppSettings.DefaultViewMode), invalid);
         ValidateEnum<RemoteImagePolicy>(root, nameof(AppSettings.RemoteImages), invalid);
+        if (root.TryGetPropertyValue(nameof(AppSettings.LessonProgress), out var progress)
+            && (progress is not JsonObject entries || entries.Any(pair => pair.Value is not JsonValue value ||
+                !value.TryGetValue<int>(out var step) || step < -1)))
+        {
+            root.Remove(nameof(AppSettings.LessonProgress));
+            invalid.Add(nameof(AppSettings.LessonProgress));
+        }
         if (!root.ContainsKey(nameof(AppSettings.Version))) root[nameof(AppSettings.Version)] = 1;
         var settings = root.Deserialize<AppSettings>(Options) ?? throw new JsonException("Settings are empty.");
         Migrate(settings);

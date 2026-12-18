@@ -14,7 +14,10 @@ public static partial class FeatureCatalog
         var menuPath = command.Id is CommandIds.AIConnections or CommandIds.Welcome or CommandIds.AskKnowledge
             or CommandIds.HeadingUp or CommandIds.HeadingDown or CommandIds.ToggleReference ? null : MenuLocation(command);
         var guide = CommandGuideFor(command.Id, FeatureHelp.AccessStep(menuPath, shortcut, paletteShortcut, command.Title));
-        return new FeatureHelp(command.Id, command.Title, command.Category, Explain(command), Prerequisite(command),
+        var prerequisite = Prerequisite(command);
+        if (DocumentCommandPolicy.RequiresGfm(command.Id))
+            prerequisite += " In Basic Markdown, click the style in the bottom status bar, choose GitHub or Extended and select Apply style.";
+        return new FeatureHelp(command.Id, command.Title, command.Category, Explain(command), prerequisite,
             shortcut, command.Id, guide?.Steps, MenuPath: menuPath)
         {
             ExpectedResult = guide?.Result,
@@ -157,8 +160,8 @@ public static partial class FeatureCatalog
         CommandIds.Help => new(
             ["You can use the local guides without a note, account or internet connection.",
              open,
-             "Choose Guides · offline and search for the task you want to learn.",
-             "Select a result and use Back and Next to read its steps.",
+             "Search the Help Center for a task or control, or choose All features or Learning courses.",
+             "In Guides · offline, select a result to see every step. Choose One step at a time to use Back and Next. Home returns to the search page.",
              "Choose Ask & learn for a question, or Exit guide when finished."],
             "The guide explains the task without changing your notes.",
             "If search has no results, try fewer words or choose Tern University in Guides · offline. An online question requires the displayed connection and permission."),
