@@ -105,15 +105,10 @@ public partial class MainWindow
     private async void OnRestoreLibraryClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (_focusMode) ToggleFocusMode();
-        _shell.Settings.SidebarVisible = true;
-        _libraryForcedOpen = true;
-        _preferredPane = ResponsivePane.Library;
-        ApplySettings();
+        SetSidebarVisibility(true);
         // Focusing a TreeView restores its selected descendant and expands collapsed ancestors.
         // Enter the restored panel at its visible header so every section keeps the user's expansion state.
         if (Sidebar.IsVisible) WorkspaceAddButton.Focus();
-        else _shell.StatusMessage = "Not enough room for Library. Enlarge the window or hide another pane.";
         await _shell.SaveSettingsAsync();
     }
 
@@ -185,9 +180,9 @@ public partial class MainWindow
         var opened = await open(() =>
         {
             shown = true;
-            Dispatcher.UIThread.Post(async () => { if (!_windowClosed) await ShowNavAsync("Files"); });
+            Dispatcher.UIThread.Post(async () => { if (!_windowClosed) await ShowLibraryViewAsync("Files"); });
         });
-        if (opened && !shown && !_windowClosed) await ShowNavAsync("Files");
+        if (opened && !shown && !_windowClosed) await ShowLibraryViewAsync("Files");
         return opened;
     }
 

@@ -2,6 +2,13 @@
 
 **Unreleased**
 
+## Menu fixes
+
+- **View → Library** (**Ctrl+Shift+B**) now exits Focus mode and keeps the sidebar open. Choosing a Library view such as **Recent** or **Tasks** also reveals the sidebar if it was hidden.
+- Opening a folder or workspace, creating a workspace or choosing **Make Folder a Workspace…** now brings the file tree into view.
+- In Reading view, **Select All**, **Cut**, **Copy** and the **Paste** commands now switch to Source so you can see the text they act on. **Fold or Unfold Section** also switches to Source to show the result.
+- **Back to Previous Note** (**Alt+Left**) and **Forward to Next Note** (**Alt+Right**) now tell you when there is no note in that direction. If a file is missing, Tern keeps the message identifying it.
+
 ## Search and commands
 
 - **Ctrl+K** searches files, headings and commands together. Choose a category to narrow the results or switch directly to **Open tabs** or **Recent**. The search box accepts `#` for headings, `>` for commands and `@` for open tabs.

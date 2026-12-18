@@ -263,7 +263,9 @@ public partial class MainWindow
             return;
         }
         if (!EditorHost.IsVisible && (id.StartsWith("format.", StringComparison.Ordinal)
-            || id.StartsWith("insert.", StringComparison.Ordinal) || id == CommandIds.ToggleTaskAtCaret))
+            || id.StartsWith("insert.", StringComparison.Ordinal)
+            || id is CommandIds.ToggleTaskAtCaret or CommandIds.FoldSection or CommandIds.SelectAll
+                or CommandIds.Cut or CommandIds.Copy or CommandIds.Paste or CommandIds.PastePlain or CommandIds.PasteTable))
         {
             var line = Math.Clamp(CurrentReadingLine, 1, Editor.Document.LineCount);
             var start = Editor.SelectionLength > 0 ? Editor.SelectionStart : Editor.Document.GetLineByNumber(line).Offset;
@@ -296,15 +298,15 @@ public partial class MainWindow
             case CommandIds.CreateWorkspace: await CreateWorkspaceFromPickerAsync(); break;
             case CommandIds.PromoteFolder: await PromoteFolderFromUiAsync(null); break;
             case CommandIds.CloseAllWorkspaces: await _shell.CloseAllWorkspacesAsync(); break;
-            case CommandIds.LibraryFiles: await ShowNavAsync("Files"); break;
-            case CommandIds.LibraryRecent: await ShowNavAsync("Recent"); break;
-            case CommandIds.LibrarySearch: await ShowNavAsync("Search"); break;
-            case CommandIds.LibraryBacklinks: await ShowNavAsync("Backlinks"); break;
-            case CommandIds.LibraryBrokenLinks: await ShowNavAsync("Broken"); break;
-            case CommandIds.LibraryTasks: await ShowNavAsync("Tasks"); break;
-            case CommandIds.LibraryTags: await ShowNavAsync("Tags"); break;
-            case CommandIds.LibraryMentions: await ShowNavAsync("Mentions"); break;
-            case CommandIds.LibraryGraph: await ShowNavAsync("Graph"); break;
+            case CommandIds.LibraryFiles: await ShowLibraryViewAsync("Files"); break;
+            case CommandIds.LibraryRecent: await ShowLibraryViewAsync("Recent"); break;
+            case CommandIds.LibrarySearch: await ShowLibraryViewAsync("Search"); break;
+            case CommandIds.LibraryBacklinks: await ShowLibraryViewAsync("Backlinks"); break;
+            case CommandIds.LibraryBrokenLinks: await ShowLibraryViewAsync("Broken"); break;
+            case CommandIds.LibraryTasks: await ShowLibraryViewAsync("Tasks"); break;
+            case CommandIds.LibraryTags: await ShowLibraryViewAsync("Tags"); break;
+            case CommandIds.LibraryMentions: await ShowLibraryViewAsync("Mentions"); break;
+            case CommandIds.LibraryGraph: await ShowLibraryViewAsync("Graph"); break;
             case CommandIds.Help:
                 HelpWindow.ShowFor(this, () => CreateHelpWindow());
                 break;
@@ -394,12 +396,14 @@ public partial class MainWindow
             case CommandIds.ViewReading: SetMode(ViewMode.Reading); break;
             case CommandIds.LinkBack:
             case CommandIds.LinkForward:
-                if (!await _shell.NavigateLinkHistoryAsync(id == CommandIds.LinkBack) && !_shell.CanGoBackInLinks && !_shell.CanGoForwardInLinks)
-                    _shell.StatusMessage = "There is no earlier or later note to go to.";
+                var back = id == CommandIds.LinkBack;
+                if (back ? !_shell.CanGoBackInLinks : !_shell.CanGoForwardInLinks)
+                    _shell.StatusMessage = back ? "There is no earlier note to go to." : "There is no later note to go to.";
+                else await _shell.NavigateLinkHistoryAsync(back);
                 break;
             case CommandIds.ReadCurrentLine: AnnounceDocumentInformation(currentLine: true); break;
             case CommandIds.ReadDocumentStatus: AnnounceDocumentInformation(currentLine: false); break;
-            case CommandIds.ToggleSidebar: ToggleSidebar(); await _shell.SaveSettingsAsync(); break;
+            case CommandIds.ToggleSidebar: SetSidebarVisibility(_focusMode || !Sidebar.IsVisible); await _shell.SaveSettingsAsync(); break;
             case CommandIds.ToggleReference: ToggleReferencePane(); break;
             case CommandIds.ToggleFocus: ToggleFocusMode(); break;
             case CommandIds.ToggleRightPanel: await SetInspectorVisibilityAsync(!RightPanel.IsVisible); break;
@@ -507,10 +511,17 @@ public partial class MainWindow
         else if (changed) _shell.StatusMessage = mode + " view";
     }
 
-    private void ToggleSidebar()
+    private async Task ShowLibraryViewAsync(string nav)
+    {
+        var reveal = _focusMode || !Sidebar.IsVisible;
+        if (reveal) SetSidebarVisibility(true);
+        await ShowNavAsync(nav);
+        if (reveal && !_windowClosed) await _shell.SaveSettingsAsync();
+    }
+
+    private void SetSidebarVisibility(bool show)
     {
         if (_focusMode) ToggleFocusMode();
-        var show = !Sidebar.IsVisible;
         _shell.Settings.SidebarVisible = show;
         _libraryForcedOpen = show;
         _preferredPane = show ? ResponsivePane.Library : ResponsivePane.None;

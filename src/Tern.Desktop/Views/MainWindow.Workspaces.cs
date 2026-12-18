@@ -55,7 +55,7 @@ public partial class MainWindow
         var validation = FileNameValidator.Validate(name);
         if (!validation.IsValid) { _shell.StatusMessage = validation.Message ?? "Choose a valid workspace folder name."; return false; }
         var created = await _shell.CreateWorkspaceAsync(Path.Combine(parent, name), physicalCreationCompleted);
-        if (created) await ShowNavAsync("Files");
+        if (created && !_windowClosed) await ShowLibraryViewAsync("Files");
         return created;
     }
 
@@ -174,7 +174,7 @@ public partial class MainWindow
             _shell.SetStatus("Folder left as it was.", StatusSeverity.Info);
             return;
         }
-        if (await _shell.PromoteFolderAsync(path)) await ShowNavAsync("Files");
+        if (await _shell.PromoteFolderAsync(path) && !_windowClosed) await ShowLibraryViewAsync("Files");
     }
 
     private async void OnTreeCreateClick(object? sender, RoutedEventArgs e)
