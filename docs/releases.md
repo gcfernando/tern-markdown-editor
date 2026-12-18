@@ -1,12 +1,12 @@
 # Downloads and releases
 
-Tern's distribution target is **Windows x64**. The unreleased development version is **1.0.7**. A preview label, passing subset of checks or release publication does not establish stable native acceptance.
+Tern's distribution target is **Windows x64**. The release version is **1.0.7**. A preview label, passing subset of checks or release publication does not establish stable native acceptance.
 
-See the [1.0.5 release notes](release-notes-1.0.5.md) and [current workflow guide](workflows-1.0.5.md) for the updated controls and Windows distributions.
+See the [1.0.7 release notes](release-notes-1.0.7.md) and [current workflow guide](workflows-1.0.5.md) for the updated controls and Windows distributions.
 
 ## Download and verify
 
-Use [GitHub Releases](https://github.com/gcfernando/tern-markdown-editor/releases). The latest published version, 1.0.6, contains `Tern.exe`, `Tern-1.0.6.msi`, `Tern-win-x64.zip` and `SHA256SUMS.txt`; read its signing and validation notes. The automatically generated source archives are not application packages. If a release has no application assets, do not treat its source ZIP as a substitute.
+Use [GitHub Releases](https://github.com/gcfernando/tern-markdown-editor/releases). Version 1.0.7 contains `Tern.exe`, `Tern-1.0.7.msi`, `Tern-win-x64.zip` and `SHA256SUMS.txt`; read its signing and validation notes. The automatically generated source archives are not application packages. If a release has no application assets, do not treat its source ZIP as a substitute.
 
 ```powershell
 Get-FileHash .\Tern-win-x64.zip -Algorithm SHA256

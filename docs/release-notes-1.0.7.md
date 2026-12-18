@@ -1,4 +1,4 @@
-# Tern 1.0.7 (unreleased)
+# Tern 1.0.7
 
 ## Changed
 

@@ -12,7 +12,7 @@ public sealed class ReleaseMetadataTests
     }
 
     [Fact]
-    public void Development_version_is_consistent_and_stays_unreleased()
+    public void Release_version_matches_dated_changelog_notes_and_downloads()
     {
         var root = Root();
         var props = File.ReadAllText(Path.Combine(root, "Directory.Build.props"));
@@ -21,16 +21,16 @@ public sealed class ReleaseMetadataTests
 
         var notesPath = Path.Combine(root, "docs", "release-notes-" + version + ".md");
         Assert.True(File.Exists(notesPath));
-        Assert.Contains("(unreleased)", File.ReadLines(notesPath).First(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("# Tern " + version, File.ReadLines(notesPath).First());
 
         var row = File.ReadLines(Path.Combine(root, "CHANGELOG.md")).Single(line => line.StartsWith("| [" + version + "]", StringComparison.Ordinal));
         Assert.Contains("release-notes-" + version + ".md", row, StringComparison.Ordinal);
-        Assert.Contains("Unreleased", row, StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"\b(19|20)\d\d\b", row);
+        Assert.Equal("December 18 2026", row.Split('|')[2].Trim());
+        Assert.DoesNotContain("Unreleased", row, StringComparison.OrdinalIgnoreCase);
 
         var readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert.Contains("current development version is **" + version + "**", readme, StringComparison.Ordinal);
-        Assert.Contains("not an authorized release", readme, StringComparison.Ordinal);
+        Assert.Contains("release version is **" + version + "**", readme, StringComparison.Ordinal);
+        Assert.Contains("Tern-" + version + ".msi", readme, StringComparison.Ordinal);
     }
 
     [Fact]

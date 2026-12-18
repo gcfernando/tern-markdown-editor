@@ -4,9 +4,9 @@ Each release has its own notes in [`docs`](docs). Newest first.
 
 | Version | Date | Highlights |
 | --- | --- | --- |
-| [1.0.7](docs/release-notes-1.0.7.md) | Unreleased | Safer keyboard shortcuts, consistent themes with seven new choices, Git history, Library drag-and-drop, bounded workspace indexing, a safer AI tutor, large-input AI and AI settings held in each connection ([details](docs/ai-configuration.md)) |
-| [1.0.6](docs/release-notes-1.0.6.md) | — | Per-connection AI limits, Explore your notes, reliability, accessibility, Settings and menu reorganization |
-| [1.0.5](docs/release-notes-1.0.5.md) | — | Onboarding, starter templates, authoring dialogs, PDF page selection, MSI and portable distributions |
+| [1.0.7](docs/release-notes-1.0.7.md) | December 18 2026 | Safer keyboard shortcuts, consistent themes with seven new choices, Git history, Library drag-and-drop, bounded workspace indexing, a safer AI tutor, large-input AI and AI settings held in each connection ([details](docs/ai-configuration.md)) |
+| [1.0.6](docs/release-notes-1.0.6.md) | November 26 2026 | Per-connection AI limits, Explore your notes, reliability, accessibility, Settings and menu reorganization |
+| [1.0.5](docs/release-notes-1.0.5.md) | November 15 2026 | Onboarding, starter templates, authoring dialogs, PDF page selection, MSI and portable distributions |
 | [1.0.4](docs/release-notes-1.0.4.md) | November 15 2026 | Usability corrections, export and print fidelity, Help, recovery and settings consistency |
 | [1.0.3](docs/release-notes-1.0.3.md) | November 5 2026 | AI edit review, performance improvements, signing tooling |
 | [1.0.2](docs/release-notes-1.0.2.md) | November 1 2026 | Unified API, Copilot and MCP connections |

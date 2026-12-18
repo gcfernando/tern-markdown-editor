@@ -22,7 +22,7 @@ The screenshot shows an existing note in Split view. See the [user guide](docs/u
 
 ## Download and run
 
-Open [GitHub Releases](https://github.com/gcfernando/tern-markdown-editor/releases) and choose a complete Windows x64 release. Version 1.0.6 provides **Tern-1.0.6.msi**, a standalone **Tern.exe**, **Tern-win-x64.zip**, and **SHA256SUMS.txt**. Source-code archives do not run the application.
+Open [GitHub Releases](https://github.com/gcfernando/tern-markdown-editor/releases) and choose a complete Windows x64 release. Version 1.0.7 provides **Tern-1.0.7.msi**, a standalone **Tern.exe**, **Tern-win-x64.zip**, and **SHA256SUMS.txt**. Source-code archives do not run the application.
 
 - The **MSI** installs for your user and registers Markdown support. It preserves your default app.
 - The standalone **Tern.exe** runs the editor directly, with its runtime and native dependencies bundled.
@@ -70,7 +70,7 @@ Dependencies and lockfiles are pinned. Compiler and recommended analyzer warning
 
 ## Automated releases
 
-The [release workflow](https://github.com/gcfernando/tern-markdown-editor/actions/workflows/release.yml) is configured to build, run its documented automated gate and package Windows x64, then publish a separate main-branch preview after required checks succeed. Preview tags identify the run and source commit. The current development version is **1.0.7**, not an authorized release. A failed check must not be described as a verified release.
+The [release workflow](https://github.com/gcfernando/tern-markdown-editor/actions/workflows/release.yml) is configured to build, run its documented automated gate and package Windows x64, then publish a separate main-branch preview after required checks succeed. Preview tags identify the run and source commit. The release version is **1.0.7**. A failed check must not be described as a verified release.
 
 For a local candidate, use `./tools/BuildRelease.ps1`; it publishes, invokes the packaging helper and smokes the extracted application. The legacy `./scripts/publish.ps1` remains available for a local self-contained publish. These have different output directories; the [release guide](docs/releases.md) explains each and the unsigned/manual-acceptance limitations.
 
@@ -104,7 +104,7 @@ The previous README's detailed workflow and architecture reference is preserved 
 
 The [current GUI task guide](docs/gui-tasks.md) documents the implemented controls and synthetic screenshots. Native screen-reader, physical-DPI, printer, clipboard and clean-machine startup checks still require verification on Windows.
 
-See the [changelog](CHANGELOG.md) for development changes. The published download details above remain those of 1.0.6 until another release is authorized and published.
+See the [1.0.7 release notes](docs/release-notes-1.0.7.md) and [changelog](CHANGELOG.md) for details.
 
 Version **1.0.5** updates onboarding, ten starter templates, authoring dialogs, task rendering and actual PDF page selection. Windows distributions include MSI, standalone Tern.exe and the portable ZIP. See the [illustrated workflows](docs/workflows-1.0.5.md) and [release notes](docs/release-notes-1.0.5.md).
 
