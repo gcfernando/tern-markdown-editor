@@ -5,6 +5,7 @@ using Tern.App.Commands;
 using Tern.App.Documents;
 using Tern.App.Editing;
 using Tern.Markdown;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -102,7 +103,7 @@ public partial class MainWindow
     private Task<string?> ChooseCodeLanguageAsync()
     {
         var dialog = new Window();
-        DialogParts.Setup(dialog, "Code block language", 460, 300, DialogGuidance.Table, guidance: false);
+        DialogParts.Setup(dialog, "Code block language", 460, 300, DialogGuidance.Table, guidance: false, sizeFamily: DialogSizeFamily.CodeLanguage);
         var languages = CreateCodeLanguagePicker("text");
         AutomationProperties.SetName(languages, "Code language");
         var insert = new Button { Content = "Insert code block", IsDefault = true };

@@ -260,7 +260,7 @@ public sealed class AppSettings
 }
 
 /// <summary>Loads and saves <see cref="AppSettings"/> as JSON, atomically, tolerating corrupt or missing files.</summary>
-public sealed class SettingsStore(string directory)
+public sealed partial class SettingsStore(string directory)
 {
     private static readonly SemaphoreSlim SaveGate = new(1, 1);
     private static readonly JsonSerializerOptions Options = new()
@@ -284,10 +284,11 @@ public sealed class SettingsStore(string directory)
         try
         {
             LastLoadProblem = null;
+            _initialGeometries = null;
             _saveBlocked = false;
             try
             {
-                var settings = Deserialize(ReadWithRetry(FilePath), out var invalid);
+                var settings = Deserialize(ReadWithRetry(FilePath), out var invalid, out _initialGeometries);
                 if (invalid.Count > 0)
                     LastLoadProblem = $"Unrecognized settings values were reset to defaults: {string.Join(", ", invalid)}. Other preferences and shortcuts were kept.";
                 return settings;
@@ -326,7 +327,7 @@ public sealed class SettingsStore(string directory)
         try
         {
             var bytes = ReadWithRetry(BackupPath);
-            var settings = Deserialize(bytes, out var invalid);
+            var settings = Deserialize(bytes, out var invalid, out _initialGeometries);
             LastLoadProblem = "Settings were restored from backup. " + (problem ?? "The primary settings file was missing.");
             if (invalid.Count > 0)
                 LastLoadProblem += $" Unrecognized backup values were defaulted: {string.Join(", ", invalid)}.";
@@ -368,7 +369,7 @@ public sealed class SettingsStore(string directory)
             if (File.Exists(FilePath))
             {
                 var previous = ReadWithRetry(FilePath);
-                try { _ = Deserialize(previous, out _); }
+                try { bytes = PreserveGeometries(previous, bytes); }
                 catch (JsonException ex) { throw new IOException("The existing settings file is invalid. Reload settings before replacing it so its original bytes can be preserved.", ex); }
                 AtomicFile.WriteAllBytes(BackupPath, previous);
             }
@@ -405,7 +406,7 @@ public sealed class SettingsStore(string directory)
             if (File.Exists(FilePath))
             {
                 previous = await ReadWithRetryAsync(FilePath, cancellationToken).ConfigureAwait(false);
-                try { _ = Deserialize(previous, out _); }
+                try { bytes = PreserveGeometries(previous, bytes); }
                 catch (JsonException ex) { throw new IOException("The existing settings file is invalid. Reload settings before replacing it so its original bytes can be preserved.", ex); }
             }
             else createBackup = !File.Exists(BackupPath);
@@ -442,15 +443,22 @@ public sealed class SettingsStore(string directory)
         }
     }
 
-    private static AppSettings Deserialize(byte[] bytes, out List<string> invalid)
+    private static JsonObject ParseRoot(byte[] bytes)
     {
         var payload = bytes.AsSpan();
         if (payload.StartsWith(new byte[] { 0xEF, 0xBB, 0xBF })) payload = payload[3..];
-        var root = JsonNode.Parse(payload, documentOptions: new JsonDocumentOptions
+        return JsonNode.Parse(payload, documentOptions: new JsonDocumentOptions
         {
             CommentHandling = JsonCommentHandling.Skip,
             AllowTrailingCommas = true,
         }) as JsonObject ?? throw new JsonException("Settings must be a JSON object.");
+    }
+
+    private static AppSettings Deserialize(byte[] bytes, out List<string> invalid, out JsonObject? geometries)
+    {
+        var root = ParseRoot(bytes);
+        geometries = root[GeometryKey] as JsonObject;
+        root.Remove(GeometryKey);
         invalid = [];
         ValidateEnum<ThemeChoice>(root, nameof(AppSettings.Theme), invalid);
         ValidateEnum<LineEnding>(root, nameof(AppSettings.DefaultLineEnding), invalid);

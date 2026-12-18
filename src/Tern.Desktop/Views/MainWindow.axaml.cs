@@ -27,7 +27,7 @@ namespace Tern.Desktop.Views;
 /// The single main window. It only presents <see cref="ShellViewModel"/>: tabs, one editor and one preview that swap
 /// documents, and panels derived from the active tab. Each tab keeps its own AvaloniaEdit document so undo history survives tab switches.
 /// </summary>
-public sealed partial class MainWindow : Window, IDisposable
+public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.IInspectorWindowHost
 {
     internal enum UiRefreshMetric { Status, Chrome, CommandAvailability, TreeRow, Inspector }
     internal Action<UiRefreshMetric>? ObserveUiRefresh { get; set; }
@@ -109,9 +109,13 @@ public sealed partial class MainWindow : Window, IDisposable
         AutomationProperties.SetName(MaximizeButton, maximized ? "Restore down" : "Maximize");
     }
 
+    void Tern.PreviewView.IInspectorWindowHost.RegisterInspector(Window inspector, Tern.PreviewView.InspectorKind kind) =>
+        DialogGeometry.Attach(inspector, kind == Tern.PreviewView.InspectorKind.Image
+            ? DialogSizeFamily.ImageInspector : DialogSizeFamily.DiagramInspector, null);
+
     private void OnWindowOpened(object? sender, EventArgs e)
     {
-        WindowSizing.ApplyInitial(this, _shell.Settings.UiScale, _shell.InitialSessionLayout);
+        WindowSizing.ApplyInitial(this, _shell.Settings.UiScale, DialogSizes.InitialLayout);
         UpdateCaptionButtons();
         UpdateResponsiveLayout();
         if (Screens is { } screens) screens.Changed += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(RecoverFromDisplayChange, Avalonia.Threading.DispatcherPriority.Background);
@@ -128,7 +132,7 @@ public sealed partial class MainWindow : Window, IDisposable
         IExternalLauncher? launcher = null)
     {
         _shell = shell;
-        DialogSizes = new DialogSizeStore(shell.Paths.SettingsDirectory);
+        DialogSizes = new DialogSizeStore(shell.WindowPreferences, shell.LegacyWindowLayout);
         _dialogs = dialogs;
         _launcher = launcher ?? new SystemLauncher();
         _remoteImages = remoteImages;
@@ -142,6 +146,8 @@ public sealed partial class MainWindow : Window, IDisposable
         }
 
         InitializeComponent();
+        foreach (var item in ApplicationMenu.Items.OfType<MenuItem>().SelectMany(MenuDescendants))
+            if (item.Tag is string id) MenuIconExtension.Apply(item, id);
         ConfigureBrowserReading();
         ConfigureSurfaceMotion();
         ConfigureGitAwareness();
@@ -212,8 +218,9 @@ public sealed partial class MainWindow : Window, IDisposable
             UpdateResponsiveLayout();
         };
         // Placement is applied before the first paint; Opened re-applies it once the real monitor is known.
-        WindowSizing.ApplyInitial(this, _shell.Settings.UiScale, _shell.InitialSessionLayout);
+        WindowSizing.ApplyInitial(this, _shell.Settings.UiScale, DialogSizes.InitialLayout);
         Opened += OnWindowOpened;
+        DialogGeometry.Attach(this, DialogSizeFamily.MainWindow, null);
         PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty) UpdateCaptionButtons(); };
         Closing += OnWindowClosing;
         Activated += async (_, _) =>
@@ -892,7 +899,10 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             if (_focusMode) ToggleFocusMode();
             if (_shown is not null) _shell.RememberViewState(_shown, Editor.CaretOffset, Editor.VerticalOffset);
-            var layout = new WindowLayoutHint(Position.X, Position.Y, Width, Height, WindowState == WindowState.Maximized, Sidebar.Bounds.Width, _shell.Settings.SidebarVisible);
+            var normal = DialogGeometry.LastNormal(this);
+            var layout = new WindowLayoutHint(normal?.X ?? Position.X, normal?.Y ?? Position.Y,
+                normal?.Width ?? Width, normal?.Height ?? Height, normal?.Maximized ?? WindowState == WindowState.Maximized,
+                Sidebar.Bounds.Width, _shell.Settings.SidebarVisible);
             var store = ExploreTaskStore.For(_shell);
             long taskVersion = 0, panelRevision = 0;
             KnowledgeAssistantPanel? panel = null;
@@ -914,7 +924,8 @@ public sealed partial class MainWindow : Window, IDisposable
                 _shell.SetStatus("An Explore task changed while Tern was closing. Review it and try again.", StatusSeverity.Warning);
                 return false;
             }
-            if (await _shell.PrepareExitAsync(layout, ConfirmExploreExitAsync, ExploreStillReady))
+            if (await _shell.PrepareExitAsync(layout, ConfirmExploreExitAsync, ExploreStillReady,
+                () => DialogGeometry.FlushAllAsync(this)))
             {
                 _exitApproved = true;
                 IsEnabled = false;

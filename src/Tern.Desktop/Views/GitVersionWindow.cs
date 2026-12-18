@@ -11,7 +11,7 @@ public sealed class GitVersionWindow : Window
     public GitVersionWindow(string name, string versionLabel, string text)
     {
         DialogParts.Setup(this, "Git version — " + name, 820, 600,         DialogGuidance.History,
-            sizeFamily: DialogSizeFamily.Comparison);
+            sizeFamily: DialogSizeFamily.GitVersion);
         CanMaximize = true; CanMinimize = false;
         var body = new TextBox
         {

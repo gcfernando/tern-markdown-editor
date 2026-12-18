@@ -173,20 +173,20 @@ internal sealed class ProseBox : Border
             var issue = _spelling.Issues.FirstOrDefault(i => caret >= i.Start && caret <= i.Start + i.Length && i.Start + i.Length <= Editor.Document.TextLength);
             if (issue is not null)
             {
-                if (issue.Suggestions.Count == 0) menu.Items.Add(new MenuItem { Header = "No Suggestions for " + issue.Word, IsEnabled = false });
+                if (issue.Suggestions.Count == 0) menu.Items.Add(new MenuItem { Icon = MenuIconExtension.Create("text_proofing_tools"), Header = "No Suggestions for " + issue.Word, IsEnabled = false });
                 foreach (var suggestion in issue.Suggestions)
                 {
-                    var item = new MenuItem { Header = suggestion.Length == 0 ? "Remove Repeated Word" : suggestion };
+                    var item = new MenuItem { Icon = MenuIconExtension.Create("text_proofing_tools"), Header = suggestion.Length == 0 ? "Remove Repeated Word" : suggestion };
                     item.Click += (_, _) => Editor.Document.Replace(issue.Start, issue.Length, suggestion);
                     menu.Items.Add(item);
                 }
                 menu.Items.Add(new Separator());
             }
             var hasSelection = Editor.SelectionLength > 0;
-            var cut = new MenuItem { Header = "Cut", InputGesture = new KeyGesture(Key.X, KeyModifiers.Control), IsEnabled = hasSelection && !IsReadOnly }; cut.Click += (_, _) => Editor.Cut();
-            var copy = new MenuItem { Header = "Copy", InputGesture = new KeyGesture(Key.C, KeyModifiers.Control), IsEnabled = hasSelection }; copy.Click += (_, _) => Editor.Copy();
-            var paste = new MenuItem { Header = "Paste", InputGesture = new KeyGesture(Key.V, KeyModifiers.Control), IsEnabled = !IsReadOnly }; paste.Click += (_, _) => Editor.Paste();
-            var all = new MenuItem { Header = "Select All", InputGesture = new KeyGesture(Key.A, KeyModifiers.Control) }; all.Click += (_, _) => Editor.SelectAll();
+            var cut = new MenuItem { Icon = MenuIconExtension.Create("cut"), Header = "Cut", InputGesture = new KeyGesture(Key.X, KeyModifiers.Control), IsEnabled = hasSelection && !IsReadOnly }; cut.Click += (_, _) => Editor.Cut();
+            var copy = new MenuItem { Icon = MenuIconExtension.Create("copy"), Header = "Copy", InputGesture = new KeyGesture(Key.C, KeyModifiers.Control), IsEnabled = hasSelection }; copy.Click += (_, _) => Editor.Copy();
+            var paste = new MenuItem { Icon = MenuIconExtension.Create("clipboard_paste"), Header = "Paste", InputGesture = new KeyGesture(Key.V, KeyModifiers.Control), IsEnabled = !IsReadOnly }; paste.Click += (_, _) => Editor.Paste();
+            var all = new MenuItem { Icon = MenuIconExtension.Create("select_all_on"), Header = "Select All", InputGesture = new KeyGesture(Key.A, KeyModifiers.Control) }; all.Click += (_, _) => Editor.SelectAll();
             menu.Items.Add(cut); menu.Items.Add(copy); menu.Items.Add(paste); menu.Items.Add(new Separator()); menu.Items.Add(all);
         };
         Editor.ContextMenu = menu;

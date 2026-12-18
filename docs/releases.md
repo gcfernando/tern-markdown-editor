@@ -1,6 +1,6 @@
 # Downloads and releases
 
-Tern's distribution target is **Windows x64**. The release version is **1.0.7**. A preview label, passing subset of checks or release publication does not establish stable native acceptance.
+Tern's distribution target is **Windows x64**. The current release is **1.0.7**. The [1.0.8 development notes](release-notes-1.0.8.md) track the next release. A preview label, passing subset of checks or release publication does not establish stable native acceptance.
 
 See the [1.0.7 release notes](release-notes-1.0.7.md) and [current workflow guide](workflows-1.0.5.md) for the updated controls and Windows distributions.
 
@@ -44,7 +44,7 @@ Before publishing it runs `tools\UpdateDocumentationScreenshots.ps1`: current Re
 
 ```text
 ../tern-build-output/release/Tern.exe
-../tern-build-output/release/Tern-1.0.7.msi
+../tern-build-output/release/Tern-1.0.8.msi
 ../tern-build-output/release/Tern-win-x64.zip
 ../tern-build-output/release/SHA256SUMS.txt
 ```

@@ -86,13 +86,13 @@
           <Separator />
           <MenuItem Header="_O" Tag="file.open" InputGesture="Ctrl+O" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.file.openUrl}" Tag="file.openUrl" Click="OnMenuCommandClick" />
-          <MenuItem x:Name="OpenRecentMenu" Header="Open Recent" SubmenuOpened="OnOpenRecentSubmenuOpened">
-            <MenuItem x:Name="RecentMoreMenuItem" Header="More…" IsEnabled="False" Click="OnRecentMoreClick" />
+          <MenuItem Icon="{views:MenuIcon history}" x:Name="OpenRecentMenu" Header="Open Recent" SubmenuOpened="OnOpenRecentSubmenuOpened">
+            <MenuItem Icon="{views:MenuIcon more_horizontal}" x:Name="RecentMoreMenuItem" Header="More…" IsEnabled="False" Click="OnRecentMoreClick" />
             <MenuItem x:Name="DiscardedDraftsMenuItem" Header="{DynamicResource Tern.Command.history.discarded}" Tag="history.discarded" IsEnabled="False" Click="OnMenuCommandClick" />
             <Separator />
             <MenuItem Header="{DynamicResource Tern.Command.history.clear}" Tag="history.clear" Click="OnMenuCommandClick" />
           </MenuItem>
-          <MenuItem Header="Folders and workspaces" AutomationProperties.Name="Folders and workspaces">
+          <MenuItem Icon="{views:MenuIcon folder}" Header="Folders and workspaces" AutomationProperties.Name="Folders and workspaces">
             <MenuItem Header="_F" Tag="workspace.openFolder" InputGesture="Ctrl+Shift+O" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.workspace.open}" Tag="workspace.open" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.workspace.create}" Tag="workspace.create" Click="OnMenuCommandClick" />
@@ -109,26 +109,26 @@
           <MenuItem Header="_A" Tag="file.saveAs" InputGesture="Ctrl+Shift+S" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.file.saveAll}" Tag="file.saveAll" Click="OnMenuCommandClick" />
           <Separator />
-          <MenuItem Header="Document actions" AutomationProperties.Name="Document actions">
+          <MenuItem Icon="{views:MenuIcon document_edit}" Header="Document actions" AutomationProperties.Name="Document actions">
             <MenuItem Header="{DynamicResource Tern.Command.file.rename}" Tag="file.rename" InputGesture="F2" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.file.move}" Tag="file.move" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.file.duplicate}" Tag="file.duplicate" Click="OnMenuCommandClick" />
             <Separator />
             <MenuItem Header="{DynamicResource Tern.Command.file.reveal}" Tag="file.reveal" Click="OnMenuCommandClick" />
           </MenuItem>
-          <MenuItem Header="History and recovery" AutomationProperties.Name="History and recovery">
+          <MenuItem Icon="{views:MenuIcon history}" Header="History and recovery" AutomationProperties.Name="History and recovery">
             <MenuItem Header="{DynamicResource Tern.Command.file.gitDiff}" Tag="file.gitDiff" Click="OnMenuCommandClick" />
             <Separator />
             <MenuItem Header="{DynamicResource Tern.Command.file.reload}" Tag="file.reload" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.file.saveFragments}" Tag="file.saveFragments" Click="OnMenuCommandClick" />
             <Separator />
-            <MenuItem Header="History Privacy">
+            <MenuItem Icon="{views:MenuIcon shield_lock}" Header="History Privacy">
               <MenuItem Header="{DynamicResource Tern.Command.workspace.privacy}" Tag="workspace.privacy" Click="OnMenuCommandClick" />
               <MenuItem Header="{DynamicResource Tern.Command.file.clearHistory}" Tag="file.clearHistory" Click="OnMenuCommandClick" />
               <MenuItem Header="{DynamicResource Tern.Command.workspace.clearHistory}" Tag="workspace.clearHistory" Click="OnMenuCommandClick" />
             </MenuItem>
           </MenuItem>
-          <MenuItem Header="Encoding and line endings" AutomationProperties.Name="Encoding and line endings">
+          <MenuItem Icon="{views:MenuIcon text_font}" Header="Encoding and line endings" AutomationProperties.Name="Encoding and line endings">
             <MenuItem Header="{DynamicResource Tern.Command.file.reopenWithEncoding}" Tag="file.reopenWithEncoding" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.file.changeEncoding}" Tag="file.changeEncoding" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.file.changeLineEnding}" Tag="file.changeLineEnding" Click="OnMenuCommandClick" />
@@ -171,7 +171,7 @@
           <MenuItem Header="{DynamicResource Tern.Command.format.code}" Tag="format.code"  ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.format.strikethrough}" Tag="format.strikethrough"  ToggleType="CheckBox" Click="OnMenuCommandClick" />
           <Separator />
-          <MenuItem Header="Paragraph style">
+          <MenuItem Icon="{views:MenuIcon text_paragraph}" Header="Paragraph style">
             <MenuItem Header="Normal text" Tag="format.paragraph" ToggleType="CheckBox" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.format.heading1}" Tag="format.heading1" ToggleType="CheckBox" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.format.heading2}" Tag="format.heading2" ToggleType="CheckBox" Click="OnMenuCommandClick" />
@@ -190,7 +190,7 @@
           <MenuItem Header="{DynamicResource Tern.Command.format.indent}" Tag="format.indent" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.format.outdent}" Tag="format.outdent" Click="OnMenuCommandClick" />
           <Separator />
-          <MenuItem Header="Table">
+          <MenuItem Icon="{views:MenuIcon table}" Header="Table">
             <MenuItem Header="{DynamicResource Tern.Command.insert.table}" Tag="insert.table" Click="OnMenuCommandClick" />
             <Separator />
             <MenuItem Header="{DynamicResource Tern.Command.format.table.rowAbove}" Tag="format.table.rowAbove" Click="OnMenuCommandClick" />
@@ -215,7 +215,7 @@
             <MenuItem Header="{DynamicResource Tern.Command.format.table.format}" Tag="format.table.format" Click="OnMenuCommandClick" />
           </MenuItem>
           <Separator />
-          <MenuItem Header="Section">
+          <MenuItem Icon="{views:MenuIcon text_collapse}" Header="Section">
             <MenuItem Header="{DynamicResource Tern.Command.nav.foldSection}" Tag="nav.foldSection" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.format.moveSectionUp}" Tag="format.moveSectionUp" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.format.moveSectionDown}" Tag="format.moveSectionDown" Click="OnMenuCommandClick" />
@@ -243,21 +243,21 @@
           <MenuItem Header="{DynamicResource Tern.Command.view.resetLayout}" Tag="view.resetLayout" Click="OnMenuCommandClick" />
           <Separator />
           <MenuItem Header="{DynamicResource Tern.Command.view.toggleTheme}" Tag="view.toggleTheme" Click="OnMenuCommandClick" />
-          <MenuItem Header="Theme">
-            <MenuItem x:Name="SystemThemeMenu" Header="Follow System" ToggleType="Radio" GroupName="Theme" Tag="System" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="PaperThemeMenu" Header="Paper" ToggleType="Radio" GroupName="Theme" Tag="Paper" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="MidnightThemeMenu" Header="Midnight" ToggleType="Radio" GroupName="Theme" Tag="Midnight" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="GraphiteThemeMenu" Header="Graphite" ToggleType="Radio" GroupName="Theme" Tag="Graphite" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="HarborThemeMenu" Header="Harbor" ToggleType="Radio" GroupName="Theme" Tag="Harbor" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="LinenThemeMenu" Header="Linen" ToggleType="Radio" GroupName="Theme" Tag="Linen" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="MistThemeMenu" Header="Mist" ToggleType="Radio" GroupName="Theme" Tag="Mist" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="WindowsLightThemeMenu" Header="Windows 11 Light" ToggleType="Radio" GroupName="Theme" Tag="WindowsLight" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="WindowsDarkThemeMenu" Header="Windows 11 Dark" ToggleType="Radio" GroupName="Theme" Tag="WindowsDark" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="OfficeWhiteThemeMenu" Header="Office White" ToggleType="Radio" GroupName="Theme" Tag="OfficeWhite" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="OfficeColorfulThemeMenu" Header="Office Colorful" ToggleType="Radio" GroupName="Theme" Tag="OfficeColorful" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="OfficeDarkGrayThemeMenu" Header="Office Dark Gray" ToggleType="Radio" GroupName="Theme" Tag="OfficeDarkGray" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="SepiaThemeMenu" Header="Sepia" ToggleType="Radio" GroupName="Theme" Tag="Sepia" Click="OnThemeMenuClick" />
-            <MenuItem x:Name="NordThemeMenu" Header="Nord" ToggleType="Radio" GroupName="Theme" Tag="Nord" Click="OnThemeMenuClick" />
+          <MenuItem Icon="{views:MenuIcon color}" Header="Theme">
+            <MenuItem Icon="{views:MenuIcon desktop}" x:Name="SystemThemeMenu" Header="Follow System" ToggleType="Radio" GroupName="Theme" Tag="System" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_sunny}" x:Name="PaperThemeMenu" Header="Paper" ToggleType="Radio" GroupName="Theme" Tag="Paper" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_moon}" x:Name="MidnightThemeMenu" Header="Midnight" ToggleType="Radio" GroupName="Theme" Tag="Midnight" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_moon}" x:Name="GraphiteThemeMenu" Header="Graphite" ToggleType="Radio" GroupName="Theme" Tag="Graphite" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_moon}" x:Name="HarborThemeMenu" Header="Harbor" ToggleType="Radio" GroupName="Theme" Tag="Harbor" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_sunny}" x:Name="LinenThemeMenu" Header="Linen" ToggleType="Radio" GroupName="Theme" Tag="Linen" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_sunny}" x:Name="MistThemeMenu" Header="Mist" ToggleType="Radio" GroupName="Theme" Tag="Mist" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_sunny}" x:Name="WindowsLightThemeMenu" Header="Windows 11 Light" ToggleType="Radio" GroupName="Theme" Tag="WindowsLight" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_moon}" x:Name="WindowsDarkThemeMenu" Header="Windows 11 Dark" ToggleType="Radio" GroupName="Theme" Tag="WindowsDark" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_sunny}" x:Name="OfficeWhiteThemeMenu" Header="Office White" ToggleType="Radio" GroupName="Theme" Tag="OfficeWhite" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon color}" x:Name="OfficeColorfulThemeMenu" Header="Office Colorful" ToggleType="Radio" GroupName="Theme" Tag="OfficeColorful" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_moon}" x:Name="OfficeDarkGrayThemeMenu" Header="Office Dark Gray" ToggleType="Radio" GroupName="Theme" Tag="OfficeDarkGray" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_sunny}" x:Name="SepiaThemeMenu" Header="Sepia" ToggleType="Radio" GroupName="Theme" Tag="Sepia" Click="OnThemeMenuClick" />
+            <MenuItem Icon="{views:MenuIcon weather_moon}" x:Name="NordThemeMenu" Header="Nord" ToggleType="Radio" GroupName="Theme" Tag="Nord" Click="OnThemeMenuClick" />
           </MenuItem>
           <Separator />
           <MenuItem Header="{DynamicResource Tern.Command.view.zoomIn}" Tag="view.zoomIn" Click="OnMenuCommandClick" />
@@ -269,7 +269,7 @@
           <MenuItem Header="{DynamicResource Tern.Command.view.readCurrentLine}" Tag="view.readCurrentLine" Click="OnMenuCommandClick" />
           <MenuItem Header="{DynamicResource Tern.Command.view.readDocumentStatus}" Tag="view.readDocumentStatus" Click="OnMenuCommandClick" />
           <Separator />
-          <MenuItem Header="Library views" AutomationProperties.Name="Library views">
+          <MenuItem Icon="{views:MenuIcon library}" Header="Library views" AutomationProperties.Name="Library views">
             <MenuItem Header="{DynamicResource Tern.Command.nav.libraryFiles}" Tag="nav.libraryFiles" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.nav.libraryRecent}" Tag="nav.libraryRecent" Click="OnMenuCommandClick" />
             <MenuItem Header="{DynamicResource Tern.Command.nav.librarySearch}" Tag="nav.librarySearch" Click="OnMenuCommandClick" />
@@ -330,16 +330,16 @@
             <Button x:Name="WorkspaceAddButton" Grid.Column="1" Classes="flat" Content="+ Add" Padding="9,5" AutomationProperties.Name="Add files or folders">
               <Button.Flyout>
                 <MenuFlyout>
-                  <MenuItem Classes="global-add" Header="{DynamicResource Tern.Command.file.new}" Tag="file.new" Click="OnGlobalAddCommandClick" />
-                  <MenuItem Header="{DynamicResource Tern.Command.file.newFromTemplate}" Tag="file.newFromTemplate" Click="OnMenuCommandClick" />
-                  <MenuItem Header="{DynamicResource Tern.Command.file.open}" Tag="file.open" Click="OnMenuCommandClick" />
-                  <MenuItem Header="{DynamicResource Tern.Command.file.openUrl}" Tag="file.openUrl" Click="OnMenuCommandClick" />
-                  <MenuItem Header="{DynamicResource Tern.Command.workspace.openFolder}" Tag="workspace.openFolder" Click="OnMenuCommandClick" />
-                  <MenuItem Header="{DynamicResource Tern.Command.workspace.open}" Tag="workspace.open" Click="OnMenuCommandClick" />
-                  <MenuItem Classes="global-add" Header="{DynamicResource Tern.Command.workspace.create}" Tag="workspace.create" Click="OnGlobalAddCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon document_add}" Classes="global-add" Header="{DynamicResource Tern.Command.file.new}" Tag="file.new" Click="OnGlobalAddCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon document_page_top_center}" Header="{DynamicResource Tern.Command.file.newFromTemplate}" Tag="file.newFromTemplate" Click="OnMenuCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon folder_open}" Header="{DynamicResource Tern.Command.file.open}" Tag="file.open" Click="OnMenuCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon globe}" Header="{DynamicResource Tern.Command.file.openUrl}" Tag="file.openUrl" Click="OnMenuCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon folder_open}" Header="{DynamicResource Tern.Command.workspace.openFolder}" Tag="workspace.openFolder" Click="OnMenuCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon folder}" Header="{DynamicResource Tern.Command.workspace.open}" Tag="workspace.open" Click="OnMenuCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon apps_add_in}" Classes="global-add" Header="{DynamicResource Tern.Command.workspace.create}" Tag="workspace.create" Click="OnGlobalAddCommandClick" />
                   <Separator />
-                  <MenuItem Classes="global-add" Header="{DynamicResource Tern.Command.workspace.newFile}" Tag="workspace.newFile" Click="OnGlobalAddCommandClick" />
-                  <MenuItem Classes="global-add" Header="{DynamicResource Tern.Command.workspace.newFolder}" Tag="workspace.newFolder" Click="OnGlobalAddCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon document_add}" Classes="global-add" Header="{DynamicResource Tern.Command.workspace.newFile}" Tag="workspace.newFile" Click="OnGlobalAddCommandClick" />
+                  <MenuItem Icon="{views:MenuIcon folder_add}" Classes="global-add" Header="{DynamicResource Tern.Command.workspace.newFolder}" Tag="workspace.newFolder" Click="OnGlobalAddCommandClick" />
                 </MenuFlyout>
               </Button.Flyout>
             </Button>
@@ -416,16 +416,16 @@
                     <Border x:Name="WorkspaceSectionCard" Classes.selected="{Binding IsSelected}" Margin="0,6,4,4" Padding="10" CornerRadius="{DynamicResource Tern.Radius.Card}" BorderThickness="1" BorderBrush="{DynamicResource Tern.Border}" Background="{DynamicResource Tern.Panel}" AutomationProperties.Name="{Binding SectionAccessibleName}">
                       <Border.ContextMenu>
                         <ContextMenu Closed="OnLibraryContextClosed">
-                          <MenuItem Header="Create File…" Tag="file" Click="OnTreeCreateClick" />
-                          <MenuItem Header="Create Folder…" Tag="folder" Click="OnTreeCreateClick" />
-                          <MenuItem Header="Create Workspace…" Tag="workspace" Click="OnTreeCreateClick" />
-                          <MenuItem Header="Make Folder a Workspace…" IsVisible="{Binding CanPromote}" Click="OnTreePromoteClick" />
+                          <MenuItem Icon="{views:MenuIcon document_add}" Header="Create File…" Tag="file" Click="OnTreeCreateClick" />
+                          <MenuItem Icon="{views:MenuIcon folder_add}" Header="Create Folder…" Tag="folder" Click="OnTreeCreateClick" />
+                          <MenuItem Icon="{views:MenuIcon apps_add_in}" Header="Create Workspace…" Tag="workspace" Click="OnTreeCreateClick" />
+                          <MenuItem Icon="{views:MenuIcon folder_arrow_up}" Header="Make Folder a Workspace…" IsVisible="{Binding CanPromote}" Click="OnTreePromoteClick" />
                           <Separator />
-                          <MenuItem Header="Rescan This Section" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionRescanClick" />
-                          <MenuItem Header="{DynamicResource Tern.Command.workspace.privacy}" IsVisible="{Binding IsWorkspace}" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionPrivacyClick" />
-                          <MenuItem Header="{DynamicResource Tern.Command.workspace.clearHistory}" IsVisible="{Binding IsWorkspace}" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionClearHistoryClick" />
+                          <MenuItem Icon="{views:MenuIcon arrow_sync}" Header="Rescan This Section" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionRescanClick" />
+                          <MenuItem Icon="{views:MenuIcon shield_lock}" Header="{DynamicResource Tern.Command.workspace.privacy}" IsVisible="{Binding IsWorkspace}" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionPrivacyClick" />
+                          <MenuItem Icon="{views:MenuIcon delete}" Header="{DynamicResource Tern.Command.workspace.clearHistory}" IsVisible="{Binding IsWorkspace}" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionClearHistoryClick" />
                           <Separator />
-                          <MenuItem Header="Close This Section" IsVisible="{Binding IsSectionOpen}" Click="OnWorkspaceSectionCloseClick" />
+                          <MenuItem Icon="{views:MenuIcon dismiss}" Header="Close This Section" IsVisible="{Binding IsSectionOpen}" Click="OnWorkspaceSectionCloseClick" />
                         </ContextMenu>
                       </Border.ContextMenu>
                       <Border.Styles><Style Selector="Border.selected"><Setter Property="BorderBrush" Value="{DynamicResource Tern.Accent}" /><Setter Property="Background" Value="{DynamicResource Tern.AccentSoft}" /></Style></Border.Styles>
@@ -459,13 +459,13 @@
                           <Button Classes="flat" Padding="6,3" Content="{Binding SectionToggleText}" Click="OnWorkspaceSectionToggleClick" ToolTip.Tip="{Binding SectionToggleHint}" AutomationProperties.Name="{Binding SectionToggleHint}" />
                           <Button Classes="flat" Padding="6,3" Content="Actions…" AutomationProperties.Name="Create and manage this section" ToolTip.Tip="Create, rescan or manage this workspace or folder">
                             <Button.Flyout><MenuFlyout>
-                              <MenuItem Header="Create File…" Tag="file" Click="OnTreeCreateClick" />
-                              <MenuItem Header="Create Folder…" Tag="folder" Click="OnTreeCreateClick" />
-                              <MenuItem Header="Create Workspace…" Tag="workspace" Click="OnTreeCreateClick" />
+                              <MenuItem Icon="{views:MenuIcon document_add}" Header="Create File…" Tag="file" Click="OnTreeCreateClick" />
+                              <MenuItem Icon="{views:MenuIcon folder_add}" Header="Create Folder…" Tag="folder" Click="OnTreeCreateClick" />
+                              <MenuItem Icon="{views:MenuIcon apps_add_in}" Header="Create Workspace…" Tag="workspace" Click="OnTreeCreateClick" />
                               <Separator />
-                              <MenuItem Header="Rescan This Section" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionRescanClick" />
-                              <MenuItem Header="{DynamicResource Tern.Command.workspace.privacy}" IsVisible="{Binding IsWorkspace}" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionPrivacyClick" />
-                              <MenuItem Header="{DynamicResource Tern.Command.workspace.clearHistory}" IsVisible="{Binding IsWorkspace}" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionClearHistoryClick" />
+                              <MenuItem Icon="{views:MenuIcon arrow_sync}" Header="Rescan This Section" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionRescanClick" />
+                              <MenuItem Icon="{views:MenuIcon shield_lock}" Header="{DynamicResource Tern.Command.workspace.privacy}" IsVisible="{Binding IsWorkspace}" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionPrivacyClick" />
+                              <MenuItem Icon="{views:MenuIcon delete}" Header="{DynamicResource Tern.Command.workspace.clearHistory}" IsVisible="{Binding IsWorkspace}" IsEnabled="{Binding IsSectionOpen}" Click="OnWorkspaceSectionClearHistoryClick" />
                             </MenuFlyout></Button.Flyout>
                           </Button>
                           <Button Classes="flat" Padding="6,3" Content="Make workspace…" IsVisible="{Binding CanPromote}" Click="OnTreePromoteClick" AutomationProperties.Name="Make this folder a workspace" ToolTip.Tip="Make Folder a Workspace: add content search, backlinks, link checks and tasks without moving files" />
@@ -503,26 +503,26 @@
                 </DataTemplate>
                 <DataTemplate x:Key="LibraryEntryMenuTemplate" x:DataType="vm:TreeRow">
                       <ContextMenu>
-                        <MenuItem Header="Create File…" Tag="file" IsVisible="{Binding IsDirectory}" Click="OnTreeCreateClick" />
-                        <MenuItem Header="Create Folder…" Tag="folder" IsVisible="{Binding IsDirectory}" Click="OnTreeCreateClick" />
-                        <MenuItem Header="Create Workspace…" Tag="workspace" IsVisible="{Binding IsDirectory}" Click="OnTreeCreateClick" />
-                        <MenuItem Header="Make Folder a Workspace…" IsVisible="{Binding CanPromote}" Click="OnTreePromoteClick" />
-                        <MenuItem Header="Open" IsVisible="{Binding CanRename}" Click="OnLibraryOpenContextClick" />
-                        <MenuItem Header="Rename…" IsVisible="{Binding CanRename}" Click="OnLibraryRenameClick" />
-                        <MenuItem Header="Rename Folder…" IsVisible="{Binding IsFolderEntry}" Click="OnFolderRenameClick" />
-                        <MenuItem Header="Move to…" IsVisible="{Binding CanRename}" Click="OnLibraryMoveClick" />
-                        <MenuItem Header="Move Folder to…" IsVisible="{Binding IsFolderEntry}" Click="OnLibraryMoveClick" />
-                        <MenuItem Header="Duplicate" IsVisible="{Binding CanRename}" Click="OnLibraryDuplicateClick" />
-                        <MenuItem Header="Duplicate Folder" IsVisible="{Binding IsFolderEntry}" Click="OnLibraryDuplicateClick" />
-                        <MenuItem Header="Reveal in File Explorer" Click="OnLibraryRevealClick" />
+                        <MenuItem Icon="{views:MenuIcon document_add}" Header="Create File…" Tag="file" IsVisible="{Binding IsDirectory}" Click="OnTreeCreateClick" />
+                        <MenuItem Icon="{views:MenuIcon folder_add}" Header="Create Folder…" Tag="folder" IsVisible="{Binding IsDirectory}" Click="OnTreeCreateClick" />
+                        <MenuItem Icon="{views:MenuIcon apps_add_in}" Header="Create Workspace…" Tag="workspace" IsVisible="{Binding IsDirectory}" Click="OnTreeCreateClick" />
+                        <MenuItem Icon="{views:MenuIcon folder_arrow_up}" Header="Make Folder a Workspace…" IsVisible="{Binding CanPromote}" Click="OnTreePromoteClick" />
+                        <MenuItem Icon="{views:MenuIcon folder_open}" Header="Open" IsVisible="{Binding CanRename}" Click="OnLibraryOpenContextClick" />
+                        <MenuItem Icon="{views:MenuIcon rename}" Header="Rename…" IsVisible="{Binding CanRename}" Click="OnLibraryRenameClick" />
+                        <MenuItem Icon="{views:MenuIcon rename}" Header="Rename Folder…" IsVisible="{Binding IsFolderEntry}" Click="OnFolderRenameClick" />
+                        <MenuItem Icon="{views:MenuIcon document_arrow_right}" Header="Move to…" IsVisible="{Binding CanRename}" Click="OnLibraryMoveClick" />
+                        <MenuItem Icon="{views:MenuIcon folder_arrow_right}" Header="Move Folder to…" IsVisible="{Binding IsFolderEntry}" Click="OnLibraryMoveClick" />
+                        <MenuItem Icon="{views:MenuIcon copy}" Header="Duplicate" IsVisible="{Binding CanRename}" Click="OnLibraryDuplicateClick" />
+                        <MenuItem Icon="{views:MenuIcon copy}" Header="Duplicate Folder" IsVisible="{Binding IsFolderEntry}" Click="OnLibraryDuplicateClick" />
+                        <MenuItem Icon="{views:MenuIcon folder_search}" Header="Reveal in File Explorer" Click="OnLibraryRevealClick" />
                         <Separator IsVisible="{Binding CanRename}" />
-                        <MenuItem Header="Git" IsVisible="{Binding CanRename}" IsEnabled="{Binding GitMenuEnabled}" AutomationProperties.HelpText="Read-only history and comparison. Needs a file in a Git repository." ToolTip.Tip="{Binding GitMenuTip}" ToolTip.ShowOnDisabled="True">
-                                                  <MenuItem Header="Git history and changes…" Click="OnLibraryGitHistoryClick" ToolTip.Tip="See what you changed since the last commit and every earlier version of this file. Read-only." />
+                        <MenuItem Icon="{views:MenuIcon branch_compare}" Header="Git" IsVisible="{Binding CanRename}" IsEnabled="{Binding GitMenuEnabled}" AutomationProperties.HelpText="Read-only history and comparison. Needs a file in a Git repository." ToolTip.Tip="{Binding GitMenuTip}" ToolTip.ShowOnDisabled="True">
+                                                  <MenuItem Icon="{views:MenuIcon branch_compare}" Header="Git history and changes…" Click="OnLibraryGitHistoryClick" ToolTip.Tip="See what you changed since the last commit and every earlier version of this file. Read-only." />
                         </MenuItem>
-                        <MenuItem Header="Close Workspace" IsVisible="{Binding IsWorkspace}" Click="OnTreeWorkspaceCloseClick" />
-                        <MenuItem Header="Close Document" IsVisible="{Binding IsOpen}" Click="OnTreeCloseClick" />
-                        <MenuItem Header="Close Folder Documents" IsVisible="{Binding IsDirectory}" Click="OnFolderCloseClick" />
-                        <MenuItem Header="Collapse Folder" IsVisible="{Binding IsDirectory}" Click="OnFolderCollapseClick" />
+                        <MenuItem Icon="{views:MenuIcon dismiss}" Header="Close Workspace" IsVisible="{Binding IsWorkspace}" Click="OnTreeWorkspaceCloseClick" />
+                        <MenuItem Icon="{views:MenuIcon dismiss}" Header="Close Document" IsVisible="{Binding IsOpen}" Click="OnTreeCloseClick" />
+                        <MenuItem Icon="{views:MenuIcon dismiss}" Header="Close Folder Documents" IsVisible="{Binding IsDirectory}" Click="OnFolderCloseClick" />
+                        <MenuItem Icon="{views:MenuIcon text_collapse}" Header="Collapse Folder" IsVisible="{Binding IsDirectory}" Click="OnFolderCollapseClick" />
                         <Separator IsVisible="{Binding IsRecyclable}" />
                         <MenuItem Header="Move to Recycle Bin…" IsVisible="{Binding CanRename}" Click="OnLibraryDeleteClick"                         ToolTip.Tip="Move the file to the Recycle Bin; open tabs close and confirmed unsaved edits are discarded. Saved History may be kept separately for 30 days unless the workspace is Private.">
                           <MenuItem.Icon><Path Width="16" Height="16" Data="{DynamicResource Tern.Icon.Trash}" Stroke="{DynamicResource Tern.Danger}" StrokeThickness="1.5" /></MenuItem.Icon>
@@ -563,15 +563,15 @@
                       <Style Selector="Grid.result-row.group"><Setter Property="MinHeight" Value="{DynamicResource Tern.Size.Row}" /></Style>
                     </Grid.Styles>
                     <Grid.ContextMenu><ContextMenu Opened="OnFileMenuOpening" Closed="OnLibraryContextClosed">
-                      <MenuItem Header="{Binding OpenLabel}" Click="OnLibraryOpenContextClick" />
-                      <MenuItem Header="Save Portable Copy…" IsVisible="{Binding IsOnline}" Click="OnLibraryDownloadClick" />
-                      <MenuItem Header="Rename…" IsVisible="{Binding IsDocument}" IsEnabled="{Binding CanRename}" Click="OnLibraryRenameClick" ToolTip.Tip="Download an online file before renaming its local copy." />
-                      <MenuItem Header="Reveal in File Explorer" IsVisible="{Binding IsDocument}" IsEnabled="{Binding CanRename}" Click="OnLibraryRevealClick" />
+                      <MenuItem Icon="{views:MenuIcon folder_open}" Header="{Binding OpenLabel}" Click="OnLibraryOpenContextClick" />
+                      <MenuItem Icon="{views:MenuIcon arrow_download}" Header="Save Portable Copy…" IsVisible="{Binding IsOnline}" Click="OnLibraryDownloadClick" />
+                      <MenuItem Icon="{views:MenuIcon rename}" Header="Rename…" IsVisible="{Binding IsDocument}" IsEnabled="{Binding CanRename}" Click="OnLibraryRenameClick" ToolTip.Tip="Download an online file before renaming its local copy." />
+                      <MenuItem Icon="{views:MenuIcon folder_search}" Header="Reveal in File Explorer" IsVisible="{Binding IsDocument}" IsEnabled="{Binding CanRename}" Click="OnLibraryRevealClick" />
                       <Separator IsVisible="{Binding IsDocument}" />
-                      <MenuItem Header="Git history and changes…" IsVisible="{Binding IsDocument}" IsEnabled="{Binding CanReviewGit}" Click="OnLibraryGitHistoryClick" AutomationProperties.HelpText="Read-only history and comparison. Needs a file in a Git repository." ToolTip.Tip="See what you changed since the last commit and every earlier version of this file. Read-only. Needs a file in a Git repository." ToolTip.ShowOnDisabled="True" />
+                      <MenuItem Icon="{views:MenuIcon branch_compare}" Header="Git history and changes…" IsVisible="{Binding IsDocument}" IsEnabled="{Binding CanReviewGit}" Click="OnLibraryGitHistoryClick" AutomationProperties.HelpText="Read-only history and comparison. Needs a file in a Git repository." ToolTip.Tip="See what you changed since the last commit and every earlier version of this file. Read-only. Needs a file in a Git repository." ToolTip.ShowOnDisabled="True" />
                       <Separator IsVisible="{Binding IsDocument}" />
-                      <MenuItem Header="{DynamicResource Tern.Command.tab.close}" IsVisible="{Binding IsDocument}" Tag="tab.close" Click="OnDocumentContextClick" />
-                      <MenuItem Header="{Binding RemoveLabel}" IsVisible="{Binding CanRemoveReference}" Click="OnRemoveRecentClick" ToolTip.Tip="Remove the reference only; keep the file and open edits." /></ContextMenu></Grid.ContextMenu>
+                      <MenuItem Icon="{views:MenuIcon dismiss}" Header="{DynamicResource Tern.Command.tab.close}" IsVisible="{Binding IsDocument}" Tag="tab.close" Click="OnDocumentContextClick" />
+                      <MenuItem Icon="{views:MenuIcon subtract_circle}" Header="{Binding RemoveLabel}" IsVisible="{Binding CanRemoveReference}" Click="OnRemoveRecentClick" ToolTip.Tip="Remove the reference only; keep the file and open edits." /></ContextMenu></Grid.ContextMenu>
                     <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}" VerticalAlignment="Center" IsVisible="{Binding !IsOnline}">
                     <Path Width="15" Height="15" Stretch="Uniform" Stroke="{DynamicResource Tern.Muted}" StrokeThickness="1.2" Data="{Binding IconPath}" VerticalAlignment="Center" IsVisible="{Binding HasIcon}" />
                     <CheckBox IsVisible="{Binding IsTask}" IsChecked="{Binding TaskChecked, Mode=OneWay}" Click="OnTaskToggleClick" AutomationProperties.Name="{Binding TaskAccessibleName}" ToolTip.Tip="Toggle this task; Undo in its document to revert" />
@@ -596,7 +596,7 @@
                     <Button Grid.Column="2" Classes="flat icon-button" Width="32" Padding="6" VerticalAlignment="Center"
                             IsVisible="{Binding CanRemoveReference}" ToolTip.Tip="{Binding RemoveHint}" AutomationProperties.Name="{Binding RemoveAccessibleName}">
                       <views:VectorIcon Kind="ChevronDown" />
-                      <Button.Flyout><MenuFlyout><MenuItem Header="{Binding RemoveLabel}" Click="OnRemoveRecentClick" /></MenuFlyout></Button.Flyout>
+                      <Button.Flyout><MenuFlyout><MenuItem Icon="{views:MenuIcon subtract_circle}" Header="{Binding RemoveLabel}" Click="OnRemoveRecentClick" /></MenuFlyout></Button.Flyout>
                     </Button>
                   </Grid>
                 </DataTemplate>

@@ -279,7 +279,9 @@ Online imports fetch at most four dependencies at once and stop after a two-minu
 
 Settings (`Ctrl+,`) controls the theme, fonts, reading width, wrapping, line numbers, indentation, layout, session restoration, shortcuts and exclusions. New documents default to Extended Markdown and Split view. Shortcut preferences can override the defaults below.
 
-Settings, Shortcuts, Help, History, comparisons, merge, Export and Print remember their last normal window size independently of pending Settings changes. Restored sizes are fitted to the current working area. To restore their default sizes, close those windows, open **Reset Tern**, select **Remembered window sizes**, review the other selected categories and choose **Reset selected**. If a size cannot be saved, the window stays open with its work intact; resolve the reported storage problem and try closing again.
+Tern remembers where you place the main window, dialogs, image inspector and diagram inspector. It saves the position and size after you pause moving or resizing a window. Maximized windows retain their previous normal size. If a monitor is disconnected, Tern fits the window to an available display. Turning off session restoration or cancelling unapplied Settings edits leaves these window preferences intact.
+
+To restore the default positions and sizes, close other dialogs and inspectors, open **Reset Tern**, select **Remembered window sizes**, review the other selected categories and choose **Reset selected**. The defaults take effect when you reopen each window. If Tern reports that it cannot save a working window's size, resolve the storage problem and try closing the window again.
 
 | Data | Default location |
 | --- | --- |

@@ -21,7 +21,7 @@
     <Deterministic>true</Deterministic>
     <!-- Normalize source and symbol paths in distributable Release assemblies. -->
     <ContinuousIntegrationBuild Condition="'$(Configuration)' == 'Release' and $([System.String]::Copy('$(MSBuildProjectDirectory)').StartsWith('$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory), src))'))">true</ContinuousIntegrationBuild>
-    <Version>1.0.7</Version>
+    <Version>1.0.8</Version>
     <Authors>Tern contributors</Authors>
     <Product>Tern</Product>
     <NuGetAudit>true</NuGetAudit>

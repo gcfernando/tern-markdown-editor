@@ -145,7 +145,7 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
                 remove.Classes.Add("flat");
                 AutomationProperties.SetName(remove, "Recent entry actions");
                 ToolTip.SetTip(remove, "Recent entry actions; the file and open edits are kept.");
-                var forget = new MenuItem { Header = "Forget Recent Entry" };
+                var forget = new MenuItem { Icon = MenuIconExtension.Create("history_dismiss"), Header = "Forget Recent Entry" };
                 AutomationProperties.SetName(forget, "Forget recent entry");
                 remove.Flyout = new MenuFlyout { Items = { forget } };
                 forget.Click += (_, e) =>

@@ -245,11 +245,20 @@ internal sealed class RichTextBlock : SelectableTextBlock
 
     private void ShowLinkMenu(int index)
     {
-        var open = new MenuItem { Header = "Open" };
+        var open = new MenuItem { Header = "Open", Icon = LinkIcon("link") };
         open.Click += (_, _) => Invoke(index, false);
-        var openNew = new MenuItem { Header = "Open in new tab" };
+        var openNew = new MenuItem { Header = "Open in new tab", Icon = LinkIcon("tab_add") };
         openNew.Click += (_, _) => Invoke(index, true);
         new ContextMenu { ItemsSource = new[] { open, openNew } }.Open(this);
+
+        PathIcon? LinkIcon(string name)
+        {
+            if (!this.TryFindResource("Tern.MenuIcon." + name, out var value) || value is not Geometry data)
+                return null;
+            var icon = new PathIcon { Data = data };
+            AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
+            return icon;
+        }
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)

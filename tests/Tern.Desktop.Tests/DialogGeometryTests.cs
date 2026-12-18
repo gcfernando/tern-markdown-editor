@@ -22,8 +22,8 @@ public sealed class DialogGeometryTests
     [InlineData("Settings")]
     [InlineData("Shortcuts")]
     [InlineData("Help")]
-    [InlineData("History")]
-    [InlineData("Comparison")]
+    [InlineData("GitHistory")]
+    [InlineData("GitVersion")]
     [InlineData("Merge")]
     [InlineData("Export")]
     [InlineData("Print")]
@@ -100,7 +100,7 @@ public sealed class DialogGeometryTests
     public async Task Position_and_maximized_state_round_trip_and_reset_and_legacy_entries_still_load()
     {
         using var fixture = new DesktopFixture();
-        var path = fixture.Window.DialogSizes.FilePath;
+        var path = fixture.Window.DialogSizes.LegacyFilePath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, """{"Version":1,"Families":{"Settings":{"Width":800,"Height":600}}}""");
         var store = new DialogSizeStore(fixture.Shell.Paths.SettingsDirectory);
@@ -121,7 +121,7 @@ public sealed class DialogGeometryTests
         var path = fixture.Window.DialogSizes.FilePath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, """
-            {"Version":1,"Extra":"kept","Families":{
+            {"Version":1,"Extra":"kept","WindowGeometries":{
               "Settings":{"Width":"NaN","Height":600,"Extra":"kept"},
               "Shortcuts":{"Width":1e500,"Height":600},
               "Help":{"Width":700,"Height":-1}}}
@@ -133,8 +133,8 @@ public sealed class DialogGeometryTests
         await store.SaveAsync(DialogSizeFamily.Merge, new DialogSize(800, 600));
         var root = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
         Assert.Equal("kept", root["Extra"]!.GetValue<string>());
-        Assert.Equal("NaN", root["Families"]!["Settings"]!["Width"]!.GetValue<string>());
-        Assert.Equal("kept", root["Families"]!["Settings"]!["Extra"]!.GetValue<string>());
+        Assert.Equal("NaN", root["WindowGeometries"]!["Settings"]!["Width"]!.GetValue<string>());
+        Assert.Equal("kept", root["WindowGeometries"]!["Settings"]!["Extra"]!.GetValue<string>());
         Assert.Equal(new DialogSize(800, 600), (await store.GetAsync(DialogSizeFamily.Merge)).Size);
     }
 
@@ -150,7 +150,7 @@ public sealed class DialogGeometryTests
         Assert.NotNull((await store.GetAsync(DialogSizeFamily.Settings)).Problem);
         await Assert.ThrowsAsync<IOException>(() => store.SaveAsync(DialogSizeFamily.Settings, new DialogSize(800, 600)));
         Assert.Equal(corrupt, await File.ReadAllTextAsync(path));
-        await File.WriteAllTextAsync(path, """{"Version":1,"Families":{}}""");
+        await File.WriteAllTextAsync(path, """{"Version":1,"WindowGeometries":{}}""");
         await store.SaveAsync(DialogSizeFamily.Settings, new DialogSize(800, 600));
         Assert.Equal(new DialogSize(800, 600), (await store.GetAsync(DialogSizeFamily.Settings)).Size);
     }
@@ -196,7 +196,7 @@ public sealed class DialogGeometryTests
         await store.SaveAsync(DialogSizeFamily.Help, new DialogSize(900, 700));
         var json = JsonNode.Parse(await File.ReadAllTextAsync(store.FilePath))!;
         json["Extra"] = "kept";
-        json["Families"]!["Settings"]!["Extra"] = "kept";
+        json["WindowGeometries"]!["Settings"]!["Extra"] = "kept";
         await File.WriteAllTextAsync(store.FilePath, json.ToJsonString());
         var window = new ResetWindow(fixture.Shell);
         window.Show(fixture.Window);
@@ -210,7 +210,7 @@ public sealed class DialogGeometryTests
         Assert.True(fixture.Shell.Settings.WordWrap);
         var root = JsonNode.Parse(await File.ReadAllTextAsync(store.FilePath))!;
         Assert.Equal("kept", root["Extra"]!.GetValue<string>());
-        Assert.Equal("kept", root["Families"]!["Settings"]!["Extra"]!.GetValue<string>());
+        Assert.Equal("kept", root["WindowGeometries"]!["Settings"]!["Extra"]!.GetValue<string>());
     }
 
     [AvaloniaFact]
@@ -324,13 +324,156 @@ public sealed class DialogGeometryTests
         Assert.Null(await result.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
     }
 
+    [AvaloniaFact]
+    public async Task Live_moves_and_small_resizes_survive_an_independent_restart_without_session_restore()
+    {
+        using var fixture = new DesktopFixture();
+        var store = fixture.Window.DialogSizes;
+        fixture.Shell.Settings.RestoreSession = false;
+        await fixture.Shell.SaveSettingsAsync();
+        var main = fixture.Window;
+        main.Width = 930;
+        main.Height = 640;
+        main.Position = new Avalonia.PixelPoint(71, 83);
+        var dialog = new RecentFilesWindow([], (_, _, _) => throw new InvalidOperationException(), _ => Task.CompletedTask);
+        dialog.Show(main);
+        await Settle(dialog);
+        dialog.Width += 1;
+        dialog.Height += 2;
+        dialog.Position = new Avalonia.PixelPoint(143, 125);
+        await Settle(dialog);
+        var expected = new DialogSize(dialog.Width, dialog.Height, dialog.Position.X, dialog.Position.Y);
+        var elapsed = Stopwatch.StartNew();
+        while (await fixture.Shell.WindowPreferences.ReadAsync() is not { } windows ||
+            !windows.ContainsKey("RecentFiles") || !windows.ContainsKey("MainWindow"))
+        {
+            Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(10), "The two live windows were not saved.");
+            await Settle(dialog);
+        }
+        Assert.True(dialog.IsVisible);
+        var freshStore = new DialogSizeStore(fixture.Shell.Paths.SettingsDirectory);
+        Assert.Equal(expected, (await freshStore.GetAsync(DialogSizeFamily.RecentFiles)).Size);
+        Assert.Equal(new DialogSize(930, 640, 71, 83), (await freshStore.GetAsync(DialogSizeFamily.MainWindow)).Size);
+        dialog.Close();
+        await Until(() => !dialog.IsVisible);
+        main.Close();
+        await Until(() => !main.IsVisible);
+
+        using var shell = new ShellViewModel(fixture.Shell.Paths, fixture.Dialogs, fixture.Launcher);
+        Assert.False(shell.Settings.RestoreSession);
+        using var reopened = new MainWindow(shell, launcher: fixture.Launcher);
+        reopened.Show();
+        await Settle(reopened);
+        Assert.Equal(new Avalonia.PixelPoint(71, 83), reopened.Position);
+        Assert.Equal(930, reopened.Width);
+        Assert.Equal(640, reopened.Height);
+        var recent = new RecentFilesWindow([], (_, _, _) => throw new InvalidOperationException(), _ => Task.CompletedTask);
+        recent.Show(reopened);
+        await Settle(recent);
+        Assert.Equal(expected, new DialogSize(recent.Width, recent.Height, recent.Position.X, recent.Position.Y));
+        recent.Close();
+        await Until(() => !recent.IsVisible);
+        reopened.Close();
+        await Until(() => !reopened.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public async Task Legacy_shared_entries_split_once_and_reset_does_not_reimport_them()
+    {
+        using var fixture = new DesktopFixture();
+        var directory = Path.Combine(fixture.Docs, "legacy");
+        Directory.CreateDirectory(directory);
+        const string old = """{"Version":1,"Families":{"AIConnections":{"Width":820,"Height":610,"X":-1280,"Y":60}}}""";
+        var legacy = Path.Combine(directory, "window-sizes.json");
+        await File.WriteAllTextAsync(legacy, old);
+        var layout = new Tern.Workspaces.WindowLayoutHint(15, 75, 920, 660, false, null, true);
+        var store = new DialogSizeStore(new SettingsStore.WindowPreferences(new SettingsStore(directory)), layout);
+        Assert.Equal(new DialogSize(820, 610, -1280, 60), (await store.GetAsync(DialogSizeFamily.Copilot)).Size);
+        Assert.Equal(new DialogSize(920, 660, 15, 75), (await store.GetAsync(DialogSizeFamily.MainWindow)).Size);
+        await store.SaveAsync(DialogSizeFamily.Copilot, new DialogSize(740, 580));
+        Assert.Equal(820, (await store.GetAsync(DialogSizeFamily.AIConnections)).Size!.Value.Width);
+        await store.ResetAsync();
+        var settings = new SettingsStore(directory);
+        settings.Load();
+        var after = new DialogSizeStore(new SettingsStore.WindowPreferences(settings), layout);
+        Assert.Null(after.InitialLayout);
+        Assert.Null((await after.GetAsync(DialogSizeFamily.Copilot)).Size);
+        Assert.Null((await after.GetAsync(DialogSizeFamily.AIConnections)).Size);
+        Assert.Equal(old, await File.ReadAllTextAsync(legacy));
+    }
+
+    [AvaloniaFact]
+    public async Task Preference_snapshots_and_concurrent_geometry_updates_do_not_overwrite_each_other()
+    {
+        using var fixture = new DesktopFixture();
+        var dir = fixture.Shell.Paths.SettingsDirectory;
+        var settings = new SettingsStore(dir);
+        var preferences = settings.Load();
+        preferences.WordWrap = false;
+        var store = fixture.Window.DialogSizes;
+        await Task.WhenAll(settings.SaveAsync(preferences),
+            store.SaveAsync(DialogSizeFamily.ImageInspector, new DialogSize(871, 610, -980, 30)),
+            store.SaveAsync(DialogSizeFamily.DiagramInspector, new DialogSize(751, 530, 15, 80)));
+        Assert.False(settings.Load().WordWrap);
+        settings.Save(preferences);
+        await settings.SaveAsync(preferences);
+        var after = new DialogSizeStore(dir);
+        Assert.Equal(new DialogSize(871, 610, -980, 30), (await after.GetAsync(DialogSizeFamily.ImageInspector)).Size);
+        Assert.Equal(new DialogSize(751, 530, 15, 80), (await after.GetAsync(DialogSizeFamily.DiagramInspector)).Size);
+    }
+
+    [AvaloniaFact]
+    public async Task Resized_modal_prompt_preserves_the_clicked_result_and_nested_owner()
+    {
+        using var fixture = new DesktopFixture();
+        var owner = new AboutWindow();
+        owner.Show(fixture.Window);
+        await Settle(owner);
+        var prompt = new PromptWindow("Confirm", "Continue?", ["Cancel", "Continue"], 0, 0);
+        var result = prompt.ShowDialog<int?>(owner);
+        await Settle(prompt);
+        prompt.Width += 80;
+        await Settle(prompt);
+        var width = prompt.Width;
+        Click(Find<Button>(prompt, "Continue"));
+        Assert.Equal(1, await result.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Equal(width, (await fixture.Window.DialogSizes.GetAsync(DialogSizeFamily.Confirmation)).Size!.Value.Width);
+        Assert.Null((await fixture.Window.DialogSizes.GetAsync(DialogSizeFamily.DestructiveConfirmation)).Size);
+        owner.Close();
+        await Until(() => !owner.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public async Task Inspector_windows_use_distinct_settings_and_recover_an_offscreen_position()
+    {
+        using var fixture = new DesktopFixture();
+        await fixture.Window.DialogSizes.SaveAsync(DialogSizeFamily.ImageInspector,
+            new DialogSize(712, 504, int.MaxValue, int.MinValue));
+        var host = (Tern.PreviewView.IInspectorWindowHost)fixture.Window;
+        foreach (var kind in new[] { Tern.PreviewView.InspectorKind.Image, Tern.PreviewView.InspectorKind.Diagram })
+        {
+            var window = new Window { Width = 830, Height = 621 };
+            host.RegisterInspector(window, kind);
+            window.Show(fixture.Window);
+            await Settle(window);
+            Assert.Equal(kind == Tern.PreviewView.InspectorKind.Image ? 712 : 830, window.Width);
+            Assert.Contains(window.Screens.All, screen => screen.WorkingArea.Contains(window.Position));
+            window.Width += 1;
+            await Settle(window);
+            window.Close();
+            await Until(() => !window.IsVisible);
+        }
+        Assert.Equal(713, (await fixture.Window.DialogSizes.GetAsync(DialogSizeFamily.ImageInspector)).Size!.Value.Width);
+        Assert.Equal(831, (await fixture.Window.DialogSizes.GetAsync(DialogSizeFamily.DiagramInspector)).Size!.Value.Width);
+    }
+
     private static Window Create(DesktopFixture fixture, DialogSizeFamily family) => family switch
     {
         DialogSizeFamily.Settings => new SettingsWindow(new AppSettings(), fixture.Shell.Registry),
         DialogSizeFamily.Shortcuts => new ShortcutsWindow(fixture.Shell.Registry),
         DialogSizeFamily.Help => new HelpWindow(fixture.Shell.Registry),
-        DialogSizeFamily.History => new GitHistoryWindow(Path.Combine(fixture.Docs, "note.md"), "current", "Current snapshot"),
-        DialogSizeFamily.Comparison => new GitVersionWindow("note.md", "Git 1a2b3c4d", "old"),
+        DialogSizeFamily.GitHistory => new GitHistoryWindow(Path.Combine(fixture.Docs, "note.md"), "current", "Current snapshot"),
+        DialogSizeFamily.GitVersion => new GitVersionWindow("note.md", "Git 1a2b3c4d", "old"),
         DialogSizeFamily.Merge => new MergeWindow("note.md", ThreeWayMerger.Merge("base", "mine", "disk")),
         DialogSizeFamily.Export => new ExportWindow("note.md", null, "current", MarkdownProfile.Extended, null, ExportFormat.Html),
         DialogSizeFamily.Print => new PrintPreviewWindow("note.md", "current", Tern.Export.ExportDefaults.PreviewOptions),

@@ -8,7 +8,7 @@
       "tern.filesystem": {
         "type": "Project",
         "dependencies": {
-          "Tern.Domain": "[1.0.7, )"
+          "Tern.Domain": "[1.0.8, )"
         }
       }
     },

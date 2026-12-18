@@ -75,7 +75,7 @@ public sealed class GitHistoryWindow : Window, IAsyncDisposable
         _working = new GitHistoryEntry(new string('0', 40), DateTimeOffset.Now, "You", "Your changes now", path, "Working", true);
         _current = current;
         _currentLabel = currentLabel;
-        DialogParts.Setup(this, "Git history and changes — " + Path.GetFileName(path), 1100, 720,         DialogGuidance.History, sizeFamily: DialogSizeFamily.History);
+        DialogParts.Setup(this, "Git history and changes — " + Path.GetFileName(path), 1100, 720,         DialogGuidance.History, sizeFamily: DialogSizeFamily.GitHistory);
         CanMaximize = true; CanMinimize = false;
         _statusBar = GitUi.StatusBar(_status);
         AutomationProperties.SetLiveSetting(_status, AutomationLiveSetting.Polite);

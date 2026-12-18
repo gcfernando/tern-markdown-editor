@@ -85,7 +85,7 @@ public sealed partial class ShellViewModel
 
     /// <summary>Persists the reopenable session after save decisions, then retires explicitly closed recovery records.</summary>
     public async Task<bool> PrepareExitAsync(Tern.Workspaces.WindowLayoutHint layout, Func<Task<bool>>? beforeClose = null,
-        Func<bool>? stillReadyToClose = null)
+        Func<bool>? stillReadyToClose = null, Func<Task>? flushWindowPreferences = null)
     {
         var tabs = Tabs.ToList();
         if (!await ConfirmCloseAsync(tabs).ConfigureAwait(true)) return false;
@@ -98,10 +98,10 @@ public sealed partial class ShellViewModel
             if (!await SaveSettingsAsync(transactional: true).ConfigureAwait(true)) failures.Add("Settings could not be saved.");
             return failures;
         }, exiting: true).ConfigureAwait(true)) return false;
-        if (beforeClose is not null)
+        if (beforeClose is not null && !await beforeClose().ConfigureAwait(true)) return false;
+        if (beforeClose is not null || flushWindowPreferences is not null)
         {
-            if (!await beforeClose().ConfigureAwait(true)) return false;
-            if (!await FlushSettingsBeforeExitAsync().ConfigureAwait(true)) return false;
+            if (!await FlushSettingsBeforeExitAsync(flushWindowPreferences).ConfigureAwait(true)) return false;
         }
         if (reviewed.Any(state => state.Tab.Session.Revision != state.Revision || state.Tab.FilePath != state.FilePath)
             || Tabs.Any(tab => !tabs.Contains(tab)))
@@ -113,8 +113,20 @@ public sealed partial class ShellViewModel
     }
 
     /// <summary>Finishes settings changes made while other exit checkpoints were being flushed.</summary>
-    public Task<bool> FlushSettingsBeforeExitAsync() =>
-        PersistMetadataAsync(async () => await FlushSettingsAsync().ConfigureAwait(true) ? [] : ["Settings could not be saved."], exiting: true);
+    public Task<bool> FlushSettingsBeforeExitAsync(Func<Task>? flushWindowPreferences = null) =>
+        PersistMetadataAsync(async () =>
+        {
+            var failures = new List<string>();
+            if (!await FlushSettingsAsync().ConfigureAwait(true)) failures.Add("Settings could not be saved.");
+            if (flushWindowPreferences is not null)
+            {
+                try { await flushWindowPreferences().ConfigureAwait(true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
+                    or InvalidOperationException or NotSupportedException or ArgumentException)
+                { failures.Add("Window positions and sizes could not be saved. " + UserProblem.Plain(ex)); }
+            }
+            return failures;
+        }, exiting: true);
 
     private async Task<List<string>> SaveWorkspaceContextsAsync(IReadOnlyList<WorkspaceSession> workspaces, Dictionary<WorkspaceSession, string?>? activePaths)
     {

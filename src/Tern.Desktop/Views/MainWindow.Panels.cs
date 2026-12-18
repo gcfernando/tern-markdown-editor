@@ -1480,7 +1480,7 @@ public partial class MainWindow
         var menu = new ContextMenu();
         foreach (var (ending, label) in new[] { (LineEnding.CrLf, "CRLF (Windows)"), (LineEnding.Lf, "LF (Unix / macOS)"), (LineEnding.Cr, "CR (classic Mac)") })
         {
-            var item = new MenuItem { Header = label };
+            var item = new MenuItem { Header = label, Icon = MenuIconExtension.Create("text_paragraph") };
             item.Click += (_, _) =>
             {
                 if (ReferenceEquals(tab, _shown) && CanRunCommand(Tern.App.Commands.CommandIds.ChangeLineEnding)) tab.ConvertLineEndings(ending);

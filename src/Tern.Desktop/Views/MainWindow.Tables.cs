@@ -31,7 +31,7 @@ public partial class MainWindow
             item.Click += OnMenuCommandClick;
             context.Items.Add(item);
         }
-        var tableMenu = new MenuItem { Header = "Table" };
+        var tableMenu = new MenuItem { Header = "Table", Icon = MenuIconExtension.Create("table") };
         AutomationProperties.SetName(tableMenu, "Table editing commands");
         foreach (var id in TableEditingService.Commands)
         {
@@ -42,7 +42,7 @@ public partial class MainWindow
         }
         context.Items.Add(new Separator());
         context.Items.Add(tableMenu);
-        var spellingMenu = new MenuItem { Header = "Spelling" };
+        var spellingMenu = new MenuItem { Header = "Spelling", Icon = MenuIconExtension.Create("text_proofing_tools") };
         context.Items.Add(spellingMenu);
         context.Opening += (_, _) =>
         {

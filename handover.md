@@ -1,4 +1,6 @@
-# Tern v1.0.7 handover
+# Tern v1.0.8 handover
+
+Development for [1.0.8](docs/release-notes-1.0.8.md) has started. The acceptance results below apply to earlier builds.
 
 ## Acceptance status on 2026-12-14
 
@@ -113,8 +115,8 @@ specification still mentions some of them; ignore those references and do
 not recreate the files.
 
 `CHANGELOG.md` is now only an index table. Each release's notes live in
-`docs\release-notes-<version>.md`; record v1.0.7 changes in
-`docs\release-notes-1.0.7.md` and keep the index row's highlights current.
+`docs\release-notes-<version>.md`. Record v1.0.8 changes in
+`docs\release-notes-1.0.8.md` and keep the index row's highlights current.
 
 The next tool must use the files themselves as the authoritative source.
 Implement **all 88 issues across 19 work packages** and every additional

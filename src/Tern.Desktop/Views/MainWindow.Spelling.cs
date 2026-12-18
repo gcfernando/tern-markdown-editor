@@ -89,14 +89,14 @@ public partial class MainWindow
         var issue = _spelling.Issues.FirstOrDefault(item => Editor.CaretOffset >= item.Start && Editor.CaretOffset <= item.Start + item.Length);
         if (issue is null || !tab.Session.IsCurrent(revision))
         {
-            menu.Items.Add(new MenuItem { Header = _spellingUnavailable ? "Windows Spelling Unavailable; Check Settings" : "No Spelling Suggestions at Cursor", IsEnabled = false });
+            menu.Items.Add(new MenuItem { Icon = MenuIconExtension.Create("text_proofing_tools"), Header = _spellingUnavailable ? "Windows Spelling Unavailable; Check Settings" : "No Spelling Suggestions at Cursor", IsEnabled = false });
             return;
         }
         if (issue.Suggestions.Count == 0)
-            menu.Items.Add(new MenuItem { Header = "No Suggestions for " + issue.Word, IsEnabled = false });
+            menu.Items.Add(new MenuItem { Icon = MenuIconExtension.Create("text_proofing_tools"), Header = "No Suggestions for " + issue.Word, IsEnabled = false });
         foreach (var suggestion in issue.Suggestions)
         {
-            var item = new MenuItem { Header = suggestion.Length == 0 ? "Remove Repeated Word" : suggestion, IsEnabled = !tab.IsReadOnly && !_shell.IsBusy };
+            var item = new MenuItem { Icon = MenuIconExtension.Create("text_proofing_tools"), Header = suggestion.Length == 0 ? "Remove Repeated Word" : suggestion, IsEnabled = !tab.IsReadOnly && !_shell.IsBusy };
             item.Click += (_, _) =>
             {
                 if (_windowClosed || !ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision) || tab.IsReadOnly || _shell.IsBusy)

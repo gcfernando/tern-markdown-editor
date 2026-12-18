@@ -108,7 +108,7 @@ public sealed class SafetyCleanupTests
         Assert.False(encoding.HasBom);
         Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
         var productVersion = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
-        Assert.Equal("1.0.7", productVersion);
+        Assert.Equal("1.0.8", productVersion);
         Assert.Equal("v" + productVersion, f.Window.VersionLabel.Text);
         var about = new AboutWindow();
         about.Show(f.Window);

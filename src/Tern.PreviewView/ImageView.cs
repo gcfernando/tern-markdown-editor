@@ -436,7 +436,7 @@ internal sealed class ImageView : Border, IDisposable
             if (returnFocus.IsAttachedToVisualTree() && returnFocus.Focus()) return;
             if (preview?.IsAttachedToVisualTree() == true) preview.Focus();
         };
-        try { window.Show(owner); }
+        try { InspectorWindowGeometry.Show(window, owner, InspectorKind.Image); }
         catch { lease.Dispose(); throw; }
     }
 

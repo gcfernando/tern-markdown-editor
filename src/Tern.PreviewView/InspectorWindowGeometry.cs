@@ -8,6 +8,13 @@ using Avalonia.Threading;
 
 namespace Tern.PreviewView;
 
+public enum InspectorKind { Image, Diagram }
+
+public interface IInspectorWindowHost
+{
+    void RegisterInspector(Window inspector, InspectorKind kind);
+}
+
 internal sealed class InspectorWindowGeometry : IDisposable
 {
     private readonly Window _window;
@@ -34,6 +41,17 @@ internal sealed class InspectorWindowGeometry : IDisposable
 
     internal readonly record struct InspectorScreen(PixelRect Bounds, PixelRect WorkArea, double Scale);
     internal readonly record struct InspectorLimits(double MinWidth, double MinHeight, double MaxWidth, double MaxHeight);
+
+    internal static void Show(Window window, Window owner, InspectorKind kind)
+    {
+        for (var parent = owner; parent is not null; parent = parent.Owner as Window)
+        {
+            if (parent is not IInspectorWindowHost host) continue;
+            host.RegisterInspector(window, kind);
+            break;
+        }
+        window.Show(owner);
+    }
 
     internal static InspectorWindowGeometry Attach(Window window) => new(window);
 

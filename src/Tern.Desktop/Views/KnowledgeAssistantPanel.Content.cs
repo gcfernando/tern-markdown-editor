@@ -215,7 +215,7 @@ internal sealed partial class KnowledgeAssistantPanel
                 ? await Task.Run(() => ReportTemplates.Render(template, content)) : CurrentReportMarkdown;
             if (_disposed || task != _taskId || revision != _reportEditRevision || !TemplateStillCurrent(kind, template)) return;
             var window = new Window();
-            DialogParts.Setup(window, "Report preview", 880, 760, DialogGuidance.Connections, guidance: false);
+            DialogParts.Setup(window, "Report preview", 880, 760, DialogGuidance.Connections, guidance: false, sizeFamily: DialogSizeFamily.ReportPreview);
             var close = new Button { Content = "Close" }; close.Click += (_, _) => window.Close();
             Control view;
             var note = GuideParts.Caption(content is null

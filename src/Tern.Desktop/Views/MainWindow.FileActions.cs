@@ -74,9 +74,15 @@ public partial class MainWindow
 
 public sealed class FileNameWindow : Window
 {
-    public FileNameWindow(bool folder, string parent, bool rename = false, string? initialName = null, string? dialogTitle = null, Func<string, string?>? validateName = null)
+    public FileNameWindow(bool folder, string parent, bool rename = false, string? initialName = null, string? dialogTitle = null, Func<string, string?>? validateName = null, bool unsaved = false)
     {
-        DialogParts.Setup(this, dialogTitle ?? (rename ? "Rename document" : folder ? "New folder" : "New Markdown file"), 480, 360, DialogGuidance.ItemName, fitContentOnFirstOpen: true, sizeFamily: DialogSizeFamily.ItemName);
+        DialogParts.Setup(this, dialogTitle ?? (rename ? "Rename document" : folder ? "New folder" : "New Markdown file"), 480, 360, DialogGuidance.ItemName, fitContentOnFirstOpen: true, sizeFamily: (rename, folder) switch
+        {
+            (false, true) => DialogSizeFamily.NewFolderName,
+            (false, false) => DialogSizeFamily.NewFileName,
+            (true, true) => DialogSizeFamily.RenameFolder,
+            _ => unsaved ? DialogSizeFamily.RenameDocument : DialogSizeFamily.ItemName
+        });
         var input = new TextBox { Text = initialName ?? (folder ? "New folder" : "New document.md") };
         Avalonia.Automation.AutomationProperties.SetName(input, folder ? "Folder name" : "File name");
         var status = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap, IsVisible = false };

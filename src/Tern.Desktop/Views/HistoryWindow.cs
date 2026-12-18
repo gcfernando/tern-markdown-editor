@@ -21,7 +21,7 @@ public sealed class HistoryWindow : Window
         damaged ??= [];
         var empty = versions.Count == 0 && damaged.Count == 0;
         DialogParts.Setup(this, "Version history — " + name, empty ? 560 : 1020, empty ? 350 : 620, DialogGuidance.History,
-            sizeFamily: empty ? null : DialogSizeFamily.History);
+            sizeFamily: DialogSizeFamily.History);
         CanMaximize = !empty;
         MinWidth = empty ? 360 : 700;
         MinHeight = empty ? 280 : 450;

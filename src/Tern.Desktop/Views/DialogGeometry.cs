@@ -14,7 +14,11 @@ internal sealed class DialogGeometry
 
     private readonly Window _window;
     private readonly DialogSizeFamily _family;
-    private readonly DialogParts.DialogScreenPolicy _screenPolicy;
+    private readonly DialogParts.DialogScreenPolicy? _screenPolicy;
+    // Use the same quiet period as session persistence to coalesce native drag events.
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private Task? _write;
+    private bool _resetting;
     private MainWindow? _main;
     private DialogSize? _baseline;
     private DialogSize? _lastNormal;
@@ -27,23 +31,60 @@ internal sealed class DialogGeometry
     private bool _maximized;
     private bool _closed;
 
-    private DialogGeometry(Window window, DialogSizeFamily family, DialogParts.DialogScreenPolicy screenPolicy)
+    private DialogGeometry(Window window, DialogSizeFamily family, DialogParts.DialogScreenPolicy? screenPolicy)
     {
         _window = window;
         _family = family;
         _screenPolicy = screenPolicy;
+        _timer.Tick += SaveWhenIdle;
         window.Opened += OnOpened;
         window.SizeChanged += OnSizeChanged;
         window.PositionChanged += OnPositionChanged;
         window.PropertyChanged += OnStateChanged;
-        window.Closing += OnClosing;
-        window.Closed += (_, _) => _closed = true;
+        if (window is not MainWindow) window.Closing += OnClosing;
+        window.Closed += (_, _) => { _closed = true; _timer.Stop(); };
     }
 
-    public static void Attach(Window window, DialogSizeFamily family, DialogParts.DialogScreenPolicy screenPolicy) =>
+    public static void Attach(Window window, DialogSizeFamily family, DialogParts.DialogScreenPolicy? screenPolicy) =>
         Attached.Add(window, new DialogGeometry(window, family, screenPolicy));
 
+    public static async Task FlushAllAsync(Window window)
+    {
+        foreach (var child in window.OwnedWindows.ToArray()) await FlushAllAsync(child);
+        if (Attached.TryGetValue(window, out var geometry)) await geometry.FlushAsync();
+    }
+
+    public static async Task ResetAsync(MainWindow main, ResetWindow reset)
+    {
+        var active = new List<DialogGeometry>();
+        if (Attached.TryGetValue(main, out var mainTracker)) active.Add(mainTracker);
+        if (Attached.TryGetValue(reset, out var resetTracker)) active.Add(resetTracker);
+        foreach (var tracker in active) { tracker._resetting = true; tracker._timer.Stop(); }
+        try
+        {
+            foreach (var tracker in active)
+                if (tracker._write is { } pending) await pending;
+            await main.DialogSizes.ResetAsync();
+            foreach (var tracker in active)
+            {
+                tracker._baseline = tracker._lastNormal;
+                tracker._dirty = false;
+            }
+        }
+        finally
+        {
+            foreach (var tracker in active)
+            {
+                tracker._resetting = false;
+                if (tracker._dirty) tracker._timer.Start();
+            }
+        }
+    }
+
     public static bool IsAttached(Window window) => Attached.TryGetValue(window, out _);
+
+    public static DialogSize? LastNormal(Window window) =>
+        Attached.TryGetValue(window, out var tracker) ? tracker._lastNormal : null;
 
     /// <summary>Closes only after the size is durable; callers that launch another task can await the outcome.</summary>
     public static async Task<bool> CloseAsync(Window window)
@@ -57,6 +98,14 @@ internal sealed class DialogGeometry
     private void OnOpened(object? sender, EventArgs e)
     {
         if (_main is not null) return;
+        if (_window is MainWindow root)
+        {
+            _main = root;
+            _maximized = root.WindowState == WindowState.Maximized;
+            _baseline = _lastNormal = CurrentSize();
+            _tracking = true;
+            return;
+        }
         for (var owner = _window.Owner; owner is not null; owner = owner.Owner)
         {
             if (owner is not MainWindow main) continue;
@@ -83,9 +132,21 @@ internal sealed class DialogGeometry
         _applying = true;
         try
         {
+            PixelPoint? target = null;
+            if (saved.X is { } x && saved.Y is { } y)
+            {
+                var point = new PixelPoint(x, y);
+                if (_window.Screens.All.Any(screen => screen.Bounds.Contains(point)))
+                {
+                    target = point;
+                    _window.Position = point;
+                    _screenPolicy?.Start();
+                }
+            }
             _window.Width = Math.Clamp(saved.Width, _window.MinWidth, _window.MaxWidth);
             _window.Height = Math.Clamp(saved.Height, _window.MinHeight, _window.MaxHeight);
-            if (saved.X is { } x && saved.Y is { } y) _window.Position = new PixelPoint(x, y);
+            // Screen fitting may have moved the larger default frame before the saved size was applied.
+            if (target is { } position) _window.Position = position;
             // A saved spot on a disconnected or resized screen is pulled back into view.
             DialogParts.KeepInWorkingArea(_window);
             var normal = CurrentSize();
@@ -102,30 +163,67 @@ internal sealed class DialogGeometry
         finally { _applying = false; }
     }
 
-    private void OnPositionChanged(object? sender, PixelPointEventArgs e)
+    private void OnPositionChanged(object? sender, PixelPointEventArgs e) => TrackNormal();
+    private void OnSizeChanged(object? sender, SizeChangedEventArgs e) => TrackNormal();
+
+    private void TrackNormal()
     {
-        if (!_tracking || _applying || _screenPolicy.IsApplying || _closed
+        if (!_tracking || _applying || _screenPolicy?.IsApplying == true || _closed
             || _window.WindowState != WindowState.Normal) return;
-        if (CurrentSize() is not { } size) return;
-        _lastNormal = size;
-        _dirty = _baseline is not { } baseline || Different(size, baseline);
+        if (CurrentSize() is { } size) Track(size);
     }
 
     private void OnStateChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
-        if (e.Property != Window.WindowStateProperty || !_tracking || _applying || _closed) return;
+        if (e.Property == Window.WidthProperty || e.Property == Window.HeightProperty)
+        {
+            TrackNormal();
+            return;
+        }
+        if (e.Property != Window.WindowStateProperty || !_tracking || _applying || _closed
+            || _window.WindowState == WindowState.Minimized) return;
         _maximized = _window.WindowState == WindowState.Maximized;
-        if (_lastNormal is { } last) _lastNormal = last with { Maximized = _maximized };
-        _dirty = _lastNormal is { } now && (_baseline is not { } baseline || Different(now, baseline));
+        if (_lastNormal is { } last) Track(last with { Maximized = _maximized });
     }
 
-    private void OnSizeChanged(object? sender, SizeChangedEventArgs e)
+    private void Track(DialogSize size)
     {
-        if (!_tracking || _applying || _screenPolicy.IsApplying || _closed
-            || _window.WindowState != WindowState.Normal) return;
-        if (CurrentSize() is not { } size) return;
         _lastNormal = size;
-        _dirty = _baseline is not { } baseline || Different(size, baseline);
+        _dirty = _baseline != size;
+        _timer.Stop();
+        if (!_resetting && !_saving && (_dirty || _write is not null)) _timer.Start();
+    }
+
+    private async void SaveWhenIdle(object? sender, EventArgs args)
+    {
+        _timer.Stop();
+        if (_closed || _resetting || _saving || _main is null) return;
+        try { await FlushAsync(); }
+        catch (Exception ex) when (IsStorageError(ex))
+        {
+            if (!_closed) _main.Shell.SetStatus("Could not save window placement. " + UserProblem.Plain(ex), StatusSeverity.Warning);
+        }
+    }
+
+    private static bool IsStorageError(Exception ex) => ex is IOException or UnauthorizedAccessException
+        or System.Security.SecurityException or NotSupportedException or ArgumentException or InvalidOperationException;
+
+    private async Task FlushAsync()
+    {
+        _timer.Stop();
+        while (!_resetting && _main is not null && _lastNormal is { } size && (_dirty || _write is not null))
+        {
+            var pending = _write ??= SaveAsync(_main.DialogSizes, size);
+            try { await pending; }
+            finally { if (ReferenceEquals(_write, pending)) _write = null; }
+        }
+    }
+
+    private async Task SaveAsync(DialogSizeStore store, DialogSize size)
+    {
+        await store.SaveAsync(_family, size);
+        _baseline = size;
+        _dirty = _lastNormal != size;
     }
 
     private DialogSize? CurrentSize()
@@ -134,14 +232,10 @@ internal sealed class DialogGeometry
         return size.IsValid ? size : null;
     }
 
-    private static bool Different(DialogSize a, DialogSize b) =>
-        Math.Abs(a.Width - b.Width) > 2 || Math.Abs(a.Height - b.Height) > 2
-        || a.Maximized != b.Maximized || a.X != b.X || a.Y != b.Y;
-
     private async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         if (_clearingResult) { e.Cancel = true; return; }
-        if (e.Cancel || _allowClose || _closed || !_dirty || _main is null) return;
+        if (e.Cancel || _allowClose || _closed || (!_dirty && _write is null) || _main is null) return;
         e.Cancel = true;
         if (_saving) return;
         await CloseAfterSaveAsync();
@@ -151,7 +245,7 @@ internal sealed class DialogGeometry
     {
         if (_closed) return true;
         if (_saving) return false;
-        if (_dirty && _main is not null && _lastNormal is { } size)
+        if ((_dirty || _write is not null) && _main is not null)
         {
             _saving = true;
             var enabled = _window.IsEnabled;
@@ -159,12 +253,9 @@ internal sealed class DialogGeometry
             string? failure = null;
             try
             {
-                await _main.DialogSizes.SaveAsync(_family, size);
-                _baseline = size;
-                _dirty = _lastNormal is { } latest && Different(size, latest);
+                await FlushAsync();
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
-                or NotSupportedException or ArgumentException or InvalidOperationException)
+            catch (Exception ex) when (IsStorageError(ex))
             {
                 if (!_closed)
                 {
@@ -188,6 +279,8 @@ internal sealed class DialogGeometry
             if (failure is not null)
             {
                 _main.Shell.SetStatus(failure, StatusSeverity.Warning);
+                // A failed preference write must never trap the user in its own error prompt.
+                if (_window is PromptWindow) { _allowClose = true; _window.Close(); return true; }
                 _ = PromptWindow.AskAsync(_window, "Window size not saved", failure, ["Keep editing"], 0, 0);
                 return false;
             }

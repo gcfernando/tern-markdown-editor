@@ -19,6 +19,31 @@ namespace Tern.Desktop.Tests;
 public sealed class MenuGroupingTests
 {
     [AvaloniaFact]
+    public void Menu_actions_have_individual_vector_icons_and_keep_their_labels()
+    {
+        using var f = new DesktopFixture();
+        var icons = new HashSet<PathIcon>();
+        foreach (var root in f.Window.ApplicationMenu.Items.OfType<MenuItem>())
+            Check(root);
+        Check(f.Window.Editor.ContextMenu!);
+        Check(f.Window.TabStrip.ContextMenu!);
+        Assert.NotEmpty(icons);
+
+        void Check(ItemsControl parent)
+        {
+            foreach (var item in parent.Items.OfType<MenuItem>())
+            {
+                Assert.False(string.IsNullOrWhiteSpace(item.Header?.ToString()));
+                var icon = Assert.IsType<PathIcon>(item.Icon);
+                Assert.True(icons.Add(icon));
+                Assert.True(icon.Data is { Bounds.Width: > 0, Bounds.Height: > 0 }, item.Header?.ToString());
+                Assert.Equal(AccessibilityView.Raw, AutomationProperties.GetAccessibilityView(icon));
+                Check(item);
+            }
+        }
+    }
+
+    [AvaloniaFact]
     public void Sibling_menu_mnemonics_are_unique_and_survive_shortcut_changes()
     {
         using var f = new DesktopFixture();

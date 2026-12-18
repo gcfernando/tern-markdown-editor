@@ -42,7 +42,12 @@ public sealed class CreateItemWindow : Window
         _destinations = destinations ?? [];
         _validateParent = validateParent;
         var noun = kind switch { CreateItemKind.File => "file", CreateItemKind.Folder => "folder", _ => "workspace" };
-        DialogParts.Setup(this, "New " + noun, 620, 500, DialogGuidance.Create, fitContentOnFirstOpen: true, sizeFamily: DialogSizeFamily.CreateItem);
+        DialogParts.Setup(this, "New " + noun, 620, 500, DialogGuidance.Create, fitContentOnFirstOpen: true, sizeFamily: kind switch
+        {
+            CreateItemKind.Folder => DialogSizeFamily.CreateFolder,
+            CreateItemKind.Workspace => DialogSizeFamily.CreateWorkspace,
+            _ => DialogSizeFamily.CreateItem
+        });
         Closed += (_, _) => _closed = true;
         Closing += (_, e) => { if (_submitting) e.Cancel = true; };
         _parent = new TextBox { Text = initialParent, IsReadOnly = !outside };

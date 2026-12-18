@@ -51,6 +51,7 @@ internal static class ThemeMetrics
         Size("Row2", d.Row2);
         Size("TreeIndent", d.TreeIndent);
         Size("MenuItem", d.MenuItem);
+        Size("MenuIcon", 16);
         Size("Tab", d.Tab);
         Size("Toolbar", d.Toolbar);
         Size("StatusBar", d.StatusBar);

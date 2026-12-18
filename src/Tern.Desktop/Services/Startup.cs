@@ -17,10 +17,10 @@ public static class Startup
         var cleanupFailures = await Task.Run(() => PrintPreviewFiles.CleanupOld());
         if (cleanupFailures.Count > 0)
             shell.SetStatus("Some old temporary print PDFs could not be removed: " + string.Join("; ", cleanupFailures), StatusSeverity.Warning);
-        var layout = await shell.RestoreSessionAsync(() => StartupMeasurements.Mark(shell.ActiveTab is null ? "session-restored-without-active-document" : "active-document-attached"));
+        await shell.RestoreSessionAsync(() => StartupMeasurements.Mark(shell.ActiveTab is null ? "session-restored-without-active-document" : "active-document-attached"));
         if (!window.IsVisible) return;
         // First launch on a short or narrow screen: Split would leave two unusably small panes.
-        if (!WindowSizing.HasSavedGeometry(layout) && window is MainWindow { } main && (main.IsShortScreen || main.LibraryAutoCollapsed)
+        if (!WindowSizing.HasSavedGeometry(window.DialogSizes.InitialLayout) && window is MainWindow { } main && (main.IsShortScreen || main.LibraryAutoCollapsed)
             && shell.ViewMode == Tern.App.Settings.ViewMode.Split)
             shell.ViewMode = Tern.App.Settings.ViewMode.Source;
 

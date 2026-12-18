@@ -126,6 +126,24 @@ public sealed class WorkspaceClosingTests
     }
 
     [Fact]
+    public async Task Failed_window_preferences_flush_respects_cancel_and_retry_on_exit()
+    {
+        using var f = new ShellFixture();
+        var tab = await f.Shell.OpenFileAsync(await f.WriteAsync("placed.md", "original"));
+        var layout = new WindowLayoutHint(40, 50, 900, 600, false, 260, true);
+        var attempts = 0;
+        Task Flush() => ++attempts < 3 ? Task.FromException(new IOException("Locked settings")) : Task.CompletedTask;
+
+        f.Dialogs.MetadataResponses.Enqueue(MetadataFailureChoice.Cancel);
+        Assert.False(await f.Shell.PrepareExitAsync(layout, flushWindowPreferences: Flush));
+        Assert.Contains(tab!, f.Shell.Tabs);
+        f.Dialogs.MetadataResponses.Enqueue(MetadataFailureChoice.Retry);
+        Assert.True(await f.Shell.PrepareExitAsync(layout, flushWindowPreferences: Flush));
+        Assert.Equal(3, attempts);
+        Assert.Empty(f.Shell.Tabs);
+    }
+
+    [Fact]
     public async Task Exit_never_prompts_for_metadata_when_session_is_written()
     {
         using var f = new ShellFixture();

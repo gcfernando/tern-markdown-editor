@@ -26,7 +26,7 @@ internal sealed class ExploreRetainedTasksWindow : Window
         _store = store;
         _currentRoot = currentRoot;
         _ownerIsCurrent = ownerIsCurrent;
-        DialogParts.Setup(this, "Manage kept Explore tasks", 700, 560, DialogGuidance.Confirmation);
+        DialogParts.Setup(this, "Manage kept Explore tasks", 700, 560, DialogGuidance.Confirmation, sizeFamily: DialogSizeFamily.RetainedTasks);
         AutomationProperties.SetName(_tasks, "Earlier Explore tasks kept in memory");
         AutomationProperties.SetName(_status, "Kept Explore task status");
         AutomationProperties.SetName(_retry, "Retry saving earlier Explore task");

@@ -18,7 +18,7 @@ internal sealed class KnowledgeAssistantWindow : Window
         Action<KnowledgeAnswer, string?, Func<bool>, Func<CancellationToken, Task>> review, Func<Task> configure, Func<Task>? openFolder = null, Func<Task>? openSettings = null)
     {
         DialogParts.Setup(this, "Explore your notes", 1120, 1040, DialogGuidance.Connections,
-            stableViewport: true, guidance: false, sizeFamily: DialogSizeFamily.Explore);
+            stableViewport: true, guidance: false, sizeFamily: DialogSizeFamily.KnowledgeAssistant);
         MinHeight = Math.Min(MinHeight, 240);
         CanMaximize = true;
         Assistant = new KnowledgeAssistantPanel(shell, ai, open, review, configure, openFolder, openSettings);

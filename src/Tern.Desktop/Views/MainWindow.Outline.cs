@@ -134,6 +134,7 @@ public partial class MainWindow
         foreach (var id in new[] { CommandIds.FoldSection, CommandIds.MoveSectionUp, CommandIds.MoveSectionDown, CommandIds.PromoteSection, CommandIds.DemoteSection })
         {
             var item = new MenuItem { Header = _shell.Registry.Commands.Single(command => command.Id == id).Title, IsEnabled = CanRunCommand(id) };
+            MenuIconExtension.Apply(item, id);
             item.Click += async (_, _) =>
             {
                 if (!ReferenceEquals(tab, _shown) || !tab.Session.IsCurrent(revision))

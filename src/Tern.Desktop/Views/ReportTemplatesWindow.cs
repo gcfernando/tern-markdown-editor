@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Tern.App.Knowledge;
 using Tern.App.Shell;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -27,7 +28,7 @@ internal sealed class ReportTemplatesWindow : Window
     {
         _shell = shell;
         _initialKind = initialKind;
-        DialogParts.Setup(this, "Report templates", 820, 650, DialogGuidance.Templates, guidance: false);
+        DialogParts.Setup(this, "Report templates", 820, 650, DialogGuidance.Templates, guidance: false, sizeFamily: DialogSizeFamily.ReportTemplates);
         CanMaximize = true;
         AutomationProperties.SetName(_list, "Saved report templates");
         AutomationProperties.SetName(_status, "Report template status");
@@ -157,7 +158,8 @@ internal sealed class ReportTemplateEditorWindow : Window
             && shell.Settings.ReportTemplates.Count(item => item?.Id == existing) == 1 ? existing : Guid.NewGuid();
         var kind = original is not null && Enum.IsDefined(original.Kind) ? original.Kind : initialKind;
         _initial = new(_id, original?.Name ?? "", kind, original?.Body ?? ReportTemplates.NewBody(kind));
-        DialogParts.Setup(this, original is null ? "New report template" : "Edit report template", 840, 760, DialogGuidance.Templates, guidance: false);
+        DialogParts.Setup(this, original is null ? "New report template" : "Edit report template", 840, 760, DialogGuidance.Templates, guidance: false,
+            sizeFamily: original is null ? DialogSizeFamily.NewReportTemplate : DialogSizeFamily.EditReportTemplate);
         CanMaximize = true;
         _name.Text = _initial.Name; _kind.SelectedItem = _initial.Kind; _body.Text = _initial.Body;
         AutomationProperties.SetName(_name, "Report template name");

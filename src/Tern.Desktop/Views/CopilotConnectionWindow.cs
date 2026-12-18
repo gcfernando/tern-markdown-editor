@@ -18,7 +18,7 @@ public sealed class CopilotConnectionWindow : Window
         : this(new CopilotTextClient(), settingsDirectory, credentialStore, selectedProfileId) { }
     internal CopilotConnectionWindow(CopilotTextClient client, string? settingsDirectory = null, IAICredentialStore? credentialStore = null, string? selectedProfileId = null)
     {
-        DialogParts.SetupWizard(this, "AI connections", DialogGuidance.Connections, DialogSizeFamily.AIConnections);
+        DialogParts.SetupWizard(this, "AI connections", DialogGuidance.Connections, DialogSizeFamily.Copilot);
         this[!FontSizeProperty] = GuideParts.Font("Body").ToBinding(); MinWidth = 640; MinHeight = 500;
         var executable = Field($"Installed native {AIConfig.Current.Copilot.ExecutableName}", CopilotTextClient.DefaultExecutable);
         var model = Field("Copilot model", ""); model.MaxLength = AIConfig.Limit("copilot.modelLength"); model.IsVisible = false;

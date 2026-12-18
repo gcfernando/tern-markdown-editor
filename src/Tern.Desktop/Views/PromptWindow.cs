@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Tern.Desktop.Themes;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -18,7 +19,9 @@ public sealed class PromptWindow : Window
     {
         // A destructive action is never the default button.
         if (defaultIndex == destructiveIndex) defaultIndex = -1;
-        DialogParts.Setup(this, title, 520, 360, DialogGuidance.Confirmation, fitContentOnFirstOpen: true);
+        DialogParts.Setup(this, title, 520, 360, DialogGuidance.Confirmation, fitContentOnFirstOpen: true,
+            sizeFamily: destructiveIndex >= 0 ? DialogSizeFamily.DestructiveConfirmation :
+                buttons.Count > 1 ? DialogSizeFamily.Confirmation : DialogSizeFamily.Prompt);
         MaxHeight = 720;
         MinWidth = 360;
         MinHeight = 120;

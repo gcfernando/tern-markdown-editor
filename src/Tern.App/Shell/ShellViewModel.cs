@@ -41,6 +41,8 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     private readonly DocumentFileService _files = new();
     internal DocumentFileService FileService => _files;
     private readonly SettingsStore _settingsStore;
+    public SettingsStore.WindowPreferences WindowPreferences => new(_settingsStore);
+    public WindowLayoutHint? LegacyWindowLayout => _sessionReset ? null : _sessionWindow;
     private readonly SettingsWriteQueue _settingsWriter;
     private readonly SemaphoreSlim _settingsTransactionGate = new(1, 1);
     private readonly Lock _settingsAppliedGate = new();

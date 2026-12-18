@@ -694,7 +694,7 @@ internal sealed class BlockFactory
                     if (open.IsAttachedToVisualTree() && open.Focus()) return;
                     if (preview?.IsAttachedToVisualTree() == true) preview.Focus();
                 };
-                window.Show(owner);
+                InspectorWindowGeometry.Show(window, owner, InspectorKind.Diagram);
             };
             return new StackPanel { Spacing = 4, Children = { open, frame } };
         }

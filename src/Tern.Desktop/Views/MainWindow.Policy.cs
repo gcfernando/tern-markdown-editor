@@ -305,6 +305,7 @@ public partial class MainWindow
     private void RefreshMenuCommand(MenuItem menu)
     {
         if (menu.Tag is not string id || !_shell.Registry.TryGet(id, out var command)) return;
+        MenuIconExtension.Apply(menu, id);
         var title = command.Title;
         if (menu.Header is string header && header.IndexOf('_') is var marker && marker >= 0 && marker + 1 < header.Length)
         {
@@ -356,7 +357,7 @@ public partial class MainWindow
         var name = await new FileNameWindow(false, tab.FilePath is null
             ? "Name this new document. The name is kept in memory until Save."
             : "Rename the file in " + Path.GetDirectoryName(tab.FilePath), true, tab.DisplayName,
-            validateName: candidate => LocalRenameError(tab.FilePath, candidate)).ShowDialog<string?>(this);
+            validateName: candidate => LocalRenameError(tab.FilePath, candidate), unsaved: tab.FilePath is null).ShowDialog<string?>(this);
         if (name is null) return;
         if (await _shell.RenameDocumentAsync(tab, name)) { await ReviewRenameLinksAsync(); RefreshWorkspace(); }
         else await PromptWindow.AskAsync(this, "Cannot rename", _shell.StatusMessage ?? "The file could not be renamed. Your file and edits were kept.", ["OK"], 0, 0);

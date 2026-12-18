@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using Tern.Desktop.Themes;
 using Tern.Desktop.ViewModels;
 using Tern.Workspaces;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -18,7 +19,7 @@ internal sealed class RecentFilesWindow : Window
     internal RecentFilesWindow(IReadOnlyList<RecentEntry> files,
         Func<string, bool, CancellationToken, RecentReferenceProbeResult> probe, Func<string, Task> openFile)
     {
-        DialogParts.Setup(this, "Recent files", 760, 580, DialogGuidance.Recovery, guidance: false);
+        DialogParts.Setup(this, "Recent files", 760, 580, DialogGuidance.Recovery, guidance: false, sizeFamily: DialogSizeFamily.RecentFiles);
         var selected = new HashSet<RecentFileRow>();
         var list = new ItemsControl
         {

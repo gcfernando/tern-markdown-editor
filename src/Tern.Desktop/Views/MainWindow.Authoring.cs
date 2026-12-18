@@ -89,6 +89,7 @@ public partial class MainWindow
     private MenuItem FormatMenu(string title, string id)
     {
         var item = new MenuItem { Header = title, Tag = id };
+        MenuIconExtension.Apply(item, id);
         AutomationProperties.SetName(item, title);
         item.Click += OnMenuCommandClick;
         _formatControls.Add(item);

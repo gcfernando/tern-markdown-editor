@@ -93,8 +93,6 @@ public partial class MainWindow
         {
             EnsureLibraryEntryMenu(menu);
             menu.Classes.Set("document-actions", true);
-            foreach (var item in menu.Items.OfType<MenuItem>())
-                if (item.Icon is null) item.Icon = MenuIcon(item, FolderActionIcon(item.Header as string));
             menu.Closed += RestoreFolderStyle;
             return;
         }
@@ -126,49 +124,49 @@ public partial class MainWindow
             foreach (var original in originalItems) menu.Items.Add(original);
         }
         menu.Closed += Restore;
-        MenuItem Add(string label, string tag, string glyph, bool enabled, EventHandler<RoutedEventArgs> click)
+        MenuItem Add(string label, string tag, string icon, bool enabled, EventHandler<RoutedEventArgs> click)
         {
             var item = new MenuItem { Header = label, Tag = tag, DataContext = context, IsEnabled = enabled };
-            item.Icon = MenuIcon(item, glyph);
+            item.Icon = MenuIconExtension.Create(icon);
             if (_shell.Registry.TryGet(tag, out _)) item.InputGesture = DesktopGesture(_shell.Registry.GetGesture(tag));
             item.Click += click;
             menu.Items.Add(item);
             return item;
         }
-        Add("Open", "open", "\uE8E5", true, async (_, _) =>
+        Add("Open", "open", "folder_open", true, async (_, _) =>
         {
             if (await FindContextTabAsync(context) is { } open) _shell.SelectTab(open, Tern.App.Shell.TabActivationReason.User);
             else if (online && context is SideRow { Path: { } url }) await OpenStoredUrlAsync(url);
             else if (path is not null) await OpenDocumentPathAsync(path);
         });
-        Add("Rename…", "tab.rename", "\uE8AC", !online && (local || tab?.CanRename == true), async (sender, args) =>
+        Add("Rename…", "tab.rename", "rename", !online && (local || tab?.CanRename == true), async (sender, args) =>
         {
             if (await FindContextTabAsync(context) is { } open) await RenameDocumentFromContextAsync(open);
             else OnLibraryRenameClick(sender, args);
         });
-        Add("Move to…", "move", "\uE8DE", local, OnLibraryMoveClick);
-        Add("Duplicate", "duplicate", "\uE8C8", local, OnLibraryDuplicateClick);
-        Add("Save Portable Copy…", "download", "\uE896", online, (sender,args) =>
+        Add("Move to…", "move", "document_arrow_right", local, OnLibraryMoveClick);
+        Add("Duplicate", "duplicate", "copy", local, OnLibraryDuplicateClick);
+        Add("Save Portable Copy…", "download", "arrow_download", online, (sender,args) =>
         {
             if (context is DocumentTab { SourceUrl: { } url }) OnLibraryDownloadClick(new MenuItem { DataContext = new SideRow("", "", url, 0, IsOnline: true) }, args);
             else OnLibraryDownloadClick(sender,args);
         });
         menu.Items.Add(new Separator());
-        Add("Copy Path", "tab.copyPath", "\uE71B", path is not null, async (_, _) =>
+        Add("Copy Path", "tab.copyPath", "copy", path is not null, async (_, _) =>
         { if (path is not null && Clipboard is { } clipboard) await clipboard.SetTextAsync(path); });
-        Add("Reveal in File Explorer", "tab.reveal", "\uE838", local, OnLibraryRevealClick);
+        Add("Reveal in File Explorer", "tab.reveal", "folder_search", local, OnLibraryRevealClick);
         menu.Items.Add(new Separator());
-        var git = Add("Git History and Changes…", "git", "\uE81C", false, OnLibraryGitHistoryClick);
+        var git = Add("Git History and Changes…", "git", "branch_compare", false, OnLibraryGitHistoryClick);
         menu.Items.Add(new Separator());
-        var close = Add("Close Tab", "tab.close", "\uE8BB", false, OnDocumentContextClick);
-        var right = Add("Close Tabs to the Right", "tab.closeRight", "\uE72A", false, OnDocumentContextClick);
-        var others = Add("Close Other Tabs", "tab.closeOthers", "\uE8A9", false, OnDocumentContextClick);
-        Add("Close All Documents", "tab.closeAll", "\uE8B1", _shell.Tabs.Count > 0, OnDocumentContextClick);
+        var close = Add("Close Tab", "tab.close", "dismiss", false, OnDocumentContextClick);
+        var right = Add("Close Tabs to the Right", "tab.closeRight", "arrow_right", false, OnDocumentContextClick);
+        var others = Add("Close Other Tabs", "tab.closeOthers", "dismiss_square_multiple", false, OnDocumentContextClick);
+        Add("Close All Documents", "tab.closeAll", "dismiss_square_multiple", _shell.Tabs.Count > 0, OnDocumentContextClick);
         menu.Items.Add(new Separator());
-        Add("Close and Forget", "forget", "\uE894",
+        Add("Close and Forget", "forget", "history_dismiss",
             (online || path is not null && _shell.WorkspaceForPath(path) is null), async (_, _) =>
             { if ((path ?? (context as SideRow)?.Path ?? tab?.SourceUrl) is { } reference) await _shell.CloseLibraryReferenceAsync(reference, online); });
-        var recycle = Add("Move to Recycle Bin…", "recycle", "\uE74D", local, OnLibraryDeleteClick);
+        var recycle = Add("Move to Recycle Bin…", "recycle", "delete", local, OnLibraryDeleteClick);
         recycle[!MenuItem.ForegroundProperty] = this.GetResourceObservable("Tern.Danger").ToBinding();
         var found = tab ?? await FindContextTabAsync(context);
         if (generation != _documentContextGeneration || _windowClosed) return;
@@ -189,31 +187,6 @@ public partial class MainWindow
         menu.Closed -= RestoreFolderStyle;
         menu.Classes.Remove("document-actions");
     }
-
-    private static TextBlock MenuIcon(MenuItem item, string glyph)
-    {
-        var icon = new TextBlock
-        {
-            FontFamily = new Avalonia.Media.FontFamily("Segoe MDL2 Assets"),
-            FontSize = 14, Text = glyph, Width = 18, TextAlignment = Avalonia.Media.TextAlignment.Center,
-            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
-        };
-        icon[!TextBlock.ForegroundProperty] = item.GetObservable(MenuItem.ForegroundProperty).ToBinding();
-        return icon;
-    }
-
-    private static string FolderActionIcon(string? label) => label switch
-    {
-        "Create File…" => "\uE8A5",
-        "Create Workspace…" or "Make Folder a Workspace…" => "\uE80A",
-        "Create Folder…" => "\uE8F4",
-        "Rename Folder…" => "\uE8AC",
-        "Move Folder to…" => "\uE8DE",
-        "Duplicate Folder" => "\uE8C8",
-        "Close Folder Documents" or "Close Workspace" => "\uE8BB",
-        "Collapse Folder" => "\uE70E",
-        _ => "\uE838"
-    };
 
     internal async Task<(bool Enabled, string Tip)> GitMenuStateAsync(object? context)
     {

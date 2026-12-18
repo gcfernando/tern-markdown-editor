@@ -44,7 +44,7 @@ public partial class MainWindow
 
         var title = related ? "Suggest related documents" : "Ask your workspace";
         var window = new Window();
-        DialogParts.Setup(window, title, 860, 660, DialogGuidance.AIReview, stableViewport: true, sizeFamily: DialogSizeFamily.AIReview);
+        DialogParts.Setup(window, title, 860, 660, DialogGuidance.AIReview, stableViewport: true, sizeFamily: related ? DialogSizeFamily.RelatedDocuments : DialogSizeFamily.AIReview);
         window.CanMaximize = true; window.CanMinimize = false;
         window.MinWidth = 440;
         window.MinHeight = 420;

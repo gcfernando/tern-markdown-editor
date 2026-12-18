@@ -1,6 +1,6 @@
 # Development
 
-Develop Tern on Windows using PowerShell and a stable .NET 10 SDK. [global.json](https://github.com/gcfernando/tern-markdown-editor/blob/main/global.json) looks for a compatible stable SDK in `.runtime/dotnet` first, then in the system installation. The unreleased application version in `Directory.Build.props` is **1.0.7**. Current distribution targets Windows x64.
+Develop Tern on Windows using PowerShell and a stable .NET 10 SDK. [global.json](https://github.com/gcfernando/tern-markdown-editor/blob/main/global.json) looks for a compatible stable SDK in `.runtime/dotnet` first, then in the system installation. The unreleased application version in `Directory.Build.props` is **1.0.8**. Current distribution targets Windows x64.
 
 ## Restore, build and run
 

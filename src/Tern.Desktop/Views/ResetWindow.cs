@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Tern.App.Shell;
+using Tern.Desktop.Services;
 
 namespace Tern.Desktop.Views;
 
@@ -11,7 +12,7 @@ public sealed class ResetWindow : Window
 {
     public ResetWindow(ShellViewModel shell)
     {
-        DialogParts.Setup(this, "Reset Tern", 760, 680, DialogGuidance.Reset, initialFocus: Avalonia.Input.NavigationMethod.Unspecified);
+        DialogParts.Setup(this, "Reset Tern", 760, 680, DialogGuidance.Reset, sizeFamily: DialogSizeFamily.Reset, initialFocus: Avalonia.Input.NavigationMethod.Unspecified);
         MinWidth = GuideParts.Scaled(480);
         MinHeight = GuideParts.Scaled(420);
         var recent = true; var preferences = false; var session = false; var caches = false; var remote = false; var windowSizes = false;
@@ -39,8 +40,8 @@ public sealed class ResetWindow : Window
             else if (remote && hasCachedTabs) status.Text = "Close cached online documents before clearing remote downloads.";
             else if (sizeBlocked) status.Text = "Close other working windows before resetting their remembered sizes, then reopen Reset Tern.";
         }
-        static bool HasWorkingWindow(Window owner) => owner.OwnedWindows.Any(child =>
-            child.IsVisible && (DialogGeometry.IsAttached(child) || HasWorkingWindow(child)));
+        bool HasWorkingWindow(Window owner) => owner.OwnedWindows.Any(child =>
+            child.IsVisible && ((!ReferenceEquals(child, this) && DialogGeometry.IsAttached(child)) || HasWorkingWindow(child)));
         Control Choice(string title, string detail, bool value, Action<bool> apply)
         {
             var box = DialogParts.Check(title, value, v => { apply(v); Update(); });
@@ -64,7 +65,7 @@ public sealed class ResetWindow : Window
                 }
                 if (windowSizes)
                 {
-                    try { await ((MainWindow)Owner!).DialogSizes.ResetAsync(); }
+                    try { await DialogGeometry.ResetAsync((MainWindow)Owner!, this); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException
                         or NotSupportedException or ArgumentException or InvalidOperationException)
                     {
@@ -96,7 +97,7 @@ public sealed class ResetWindow : Window
         var choices = GuideParts.Vertical(
             Choice("Recent history (including pinned references)", "Forget recent files, workspaces, URLs and the Reopen Closed Tab list, including pinned references. Workspace contents and open tabs are independent; physical documents stay on disk.", true, v => recent = v),
             Choice("Preferences and keyboard shortcuts", "Restore application defaults and default command bindings. Document text, attachments and saved files are preserved.", false, v => preferences = v),
-            Choice("Remembered window sizes", "Restore the default size of Settings, Help and other working windows the next time they open. Close those windows first. Other preferences and documents are kept.", false, v => windowSizes = v),
+            Choice("Remembered window sizes", "Restore default positions and sizes the next time Tern and its windows open. Close other dialogs first. Other preferences and documents are kept.", false, v => windowSizes = v),
             Choice("Session restore list", "Forget the saved list used to reopen document tabs and workspace roots. Open drafts and recovery copies remain available.", false, v => session = v),
             Choice("Search indexes (close all workspaces first)", "Remove rebuildable search-index data after closing all workspaces and browsed folders. Source files are preserved; reopening each root builds its index again.", false, v => caches = v),
             Choice("Cached online documents and assets", "Remove complete downloaded cache entries after closing their document tabs. Files you explicitly downloaded elsewhere, attachments and recovery copies are preserved.", false, v => remote = v));
