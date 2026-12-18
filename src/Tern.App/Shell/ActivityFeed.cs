@@ -1,6 +1,8 @@
+using Tern.App.Documents;
+
 namespace Tern.App.Shell;
 
-public enum ActivityState { Active, Completed, Canceled, Failed, Queued, WaitingForUser }
+public enum ActivityState { Active, Completed, Canceled, Failed, Queued, WaitingForUser, AttentionRequired }
 public enum ActivitySeverity { Neutral, Success, Warning, Error }
 
 /// <summary>Local session feedback. Contains short operational details, never document bodies or provider payloads.</summary>
@@ -15,6 +17,7 @@ public sealed record ActivityItem(Guid Id, string Kind, string? Identity, string
     public DateTimeOffset? Finished { get; init; }
     public DateTimeOffset? RunningSince { get; init; }
     public bool IsActive => State is ActivityState.Active or ActivityState.Queued or ActivityState.WaitingForUser;
+    public bool CanDismiss => !IsActive && State != ActivityState.AttentionRequired;
     public bool IsIndeterminate => State == ActivityState.Active && Fraction is null;
     public bool CanCancel => State is ActivityState.Active or ActivityState.Queued && Cancel is not null;
     public double? Fraction => Completed is >= 0 && Total is > 0 && Completed <= Total ? (double)Completed.Value / Total.Value : null;
@@ -24,8 +27,32 @@ public sealed class ActivityFeed
 {
     private readonly Lock _gate = new();
     private readonly List<ActivityItem> _items = [];
+    // Live document actions survive history trimming and Dismiss All until the problem clears.
+    private readonly Dictionary<DocumentTab, ActivityItem> _notices = [];
     public event EventHandler? Changed;
-    public IReadOnlyList<ActivityItem> Items { get { lock (_gate) return _items.ToArray(); } }
+    public IReadOnlyList<ActivityItem> Items { get { lock (_gate) return [.. _items, .. _notices.Values]; } }
+
+    public void SetDocumentNotice(DocumentTab tab, string phase, ActivitySeverity severity, IReadOnlyList<BannerAction> actions)
+    {
+        var state = tab.IsLoadingContent ? ActivityState.Active : ActivityState.AttentionRequired;
+        var identity = DisplayText(tab.DisplayName, 512);
+        phase = DisplayText(phase, 4000);
+        lock (_gate)
+        {
+            if (_notices.TryGetValue(tab, out var current) && current.Phase == phase && current.Identity == identity
+                && current.Severity == severity && current.State == state
+                && current.Actions.Select(a => a.Label).SequenceEqual(actions.Select(a => a.Label))) return;
+            _notices[tab] = new ActivityItem(Guid.NewGuid(), "Document", identity, phase, state, severity, DateTimeOffset.UtcNow)
+                { Actions = actions.ToArray() };
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void ClearDocumentNotice(DocumentTab tab)
+    {
+        lock (_gate) if (!_notices.Remove(tab)) return;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
 
     public ActivityScope Begin(string kind, string? identity = null, Action? cancel = null, bool queued = false)
     {

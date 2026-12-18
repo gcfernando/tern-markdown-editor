@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Threading;
 using Tern.App.Shell;
@@ -17,35 +18,39 @@ internal sealed class ActivityPresenter : UserControl
 
     private readonly ActivityFeed _feed;
     private readonly StackPanel _rows = new() { [!StackPanel.SpacingProperty] = GuideParts.Space(12).ToBinding() };
-    private readonly TextBlock _pageLabel = new();
-    private readonly Button _older = new() { Content = "Older activity" };
-    private readonly Button _newer = new() { Content = "Newer activity" };
-    private int _page;
+    private const int PersistentScrollbarThreshold = 10;
+    private readonly TextBlock _summary = new();
+    private readonly ScrollViewer _cards = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     private int _refreshQueued;
     private bool _attached;
     private readonly Dictionary<Guid, (ActivityItem Item, Control Row, LoadingState Loading)> _cache = [];
     private readonly HashSet<Guid> _cancelRequested = [];
-    private readonly Control _navigation;
     private readonly StackPanel _empty;
-    private readonly ComboBox _filter = new() { ItemsSource = new[] { "All operations", "Running", "Failed" }, SelectedIndex = 0 };
+    private enum ActivityFilter { All, Information, Warning, Errors }
+    private readonly ComboBox _filter = new()
+    {
+        ItemsSource = Enum.GetValues<ActivityFilter>(),
+        SelectedItem = ActivityFilter.All,
+        HorizontalAlignment = HorizontalAlignment.Right
+    };
 
     public ActivityPresenter(ActivityFeed feed)
     {
         _feed = feed;
-        _older.Click += (_, _) => { _page++; Refresh(); };
-        _newer.Click += (_, _) => { _page = Math.Max(0, _page - 1); Refresh(); };
         _empty = GuideParts.Vertical(GuideParts.Title("No activity yet"),
             GuideParts.Body("Progress, completed operations and errors appear here as you work."));
-        AutomationProperties.SetName(_filter, "Show operations");
-        var navigation = GuideParts.ButtonRow(_newer, _older);
-        navigation.Children.Insert(0, _filter);
-        _navigation = navigation;
-        _filter.SelectionChanged += (_, _) => { _page = 0; Refresh(); };
-        var rows = new ScrollViewer { Content = _rows, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        AutomationProperties.SetName(_filter, "Filter session activity");
+        AutomationProperties.SetName(_cards, "Activity cards");
+        _cards.Content = _rows;
+        _filter.SelectionChanged += (_, _) =>
+        {
+            _cards.Offset = default;
+            Refresh();
+        };
         var content = new Grid { RowDefinitions = new("Auto,Auto,*"), [!Grid.RowSpacingProperty] = GuideParts.Space(8).ToBinding(),
-            Children = { _navigation, _pageLabel, rows } };
-        Grid.SetRow(_pageLabel, 1);
-        Grid.SetRow(rows, 2);
+            Children = { _filter, _summary, _cards } };
+        Grid.SetRow(_summary, 1);
+        Grid.SetRow(_cards, 2);
         Content = content;
         AttachedToVisualTree += (_, _) => { _attached = true; _feed.Changed += Changed; Refresh(); };
         DetachedFromVisualTree += (_, _) => { _attached = false; _feed.Changed -= Changed; };
@@ -69,29 +74,31 @@ internal sealed class ActivityPresenter : UserControl
     private void Refresh()
     {
         var all = _feed.Items;
-        SetAndRaise(CanDismissAllProperty, ref _canDismissAll, all.Any(item => !item.IsActive));
-        var items = all.Where(item => _filter.SelectedIndex switch
+        SetAndRaise(CanDismissAllProperty, ref _canDismissAll, all.Any(item => item.CanDismiss));
+        // A grouped card represents its latest occurrence. Break equal timestamps by feed order.
+        var filter = _filter.SelectedItem;
+        var items = all.Reverse().Where(item => filter switch
         {
-            1 => item.IsActive,
-            2 => item.State == ActivityState.Failed,
+            ActivityFilter.Information => item.Severity is ActivitySeverity.Neutral or ActivitySeverity.Success,
+            ActivityFilter.Warning => item.Severity == ActivitySeverity.Warning,
+            ActivityFilter.Errors => item.Severity == ActivitySeverity.Error,
             _ => true
-        }).ToList();
-        _navigation.IsVisible = all.Count > 0;
-        _page = Math.Min(_page, Math.Max(0, (items.Count - 1) / 50));
-        _older.IsVisible = _newer.IsVisible = items.Count > 50;
-        _pageLabel.IsVisible = items.Count > 0;
-        _older.IsEnabled = (_page + 1) * 50 < items.Count; _newer.IsEnabled = _page > 0;
+        }).OrderByDescending(item => item.Finished ?? item.Started).ToArray();
+
+        var persistent = items.Length >= PersistentScrollbarThreshold;
+        // Keep the theme's non-overlay scrollbar so even short lists reserve space when they overflow.
+        _cards.VerticalScrollBarVisibility = persistent ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto;
+        _summary.IsVisible = items.Length > 0;
         var occurrences = items.Sum(item => item.Occurrences);
-        _pageLabel.Text = $"{occurrences} {(occurrences == 1 ? "occurrence" : "occurrences")} · {items.Count} {(items.Count == 1 ? "activity" : "activities")}";
-        if (items.Count > 50) _pageLabel.Text += $" · showing {_page * 50 + 1}–{Math.Min(items.Count, (_page + 1) * 50)}";
-        var visible = items.AsEnumerable().Reverse().Skip(_page * 50).Take(50).ToArray();
-        var desired = visible.Select(RowFor).ToArray();
-        foreach (var id in _cache.Keys.Where(id => !visible.Any(item => item.Id == id)).ToArray()) _cache.Remove(id);
+        _summary.Text = $"{occurrences} {(occurrences == 1 ? "occurrence" : "occurrences")} · {items.Length} {(items.Length == 1 ? "activity" : "activities")}";
+        var desired = items.Select(RowFor).ToArray();
+        var visible = items.Select(item => item.Id).ToHashSet();
+        foreach (var id in _cache.Keys.Where(id => !visible.Contains(id)).ToArray()) _cache.Remove(id);
         _cancelRequested.RemoveWhere(id => !all.Any(item => item.Id == id && item.IsActive));
-        if (items.Count == 0)
+        if (items.Length == 0)
         {
             _rows.Children.Clear();
-            _rows.Children.Add(all.Count == 0 ? _empty : GuideParts.Body("No operations match this filter."));
+            _rows.Children.Add(all.Count == 0 ? _empty : GuideParts.Body("No activities match this filter."));
             return;
         }
         for (var index = 0; index < desired.Length; index++)
@@ -149,6 +156,8 @@ internal sealed class ActivityPresenter : UserControl
         foreach (var action in item.Actions)
         {
             var button = new Button { Content = action.Label };
+            if (action.ToolTip is not null) ToolTip.SetTip(button, action.ToolTip);
+            if (action.AccessibleName is not null) AutomationProperties.SetName(button, action.AccessibleName);
             button.Click += (_, _) =>
             {
                 if (_feed.Items.Any(current => current.Id == item.Id && current.Actions.Contains(action))) action.Invoke();
@@ -168,7 +177,7 @@ internal sealed class ActivityPresenter : UserControl
             };
             actions.Children.Add(button);
         }
-        if (!item.IsActive)
+        if (item.CanDismiss)
         {
             var dismiss = new Button { Content = "Dismiss" };
             AutomationProperties.SetName(dismiss, "Dismiss " + item.Kind);

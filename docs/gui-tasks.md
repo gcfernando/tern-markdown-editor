@@ -122,7 +122,22 @@ In **File → Open Recent**, choose **More…** for a searchable window of recen
 
 Double-click a document tab name to rename it. Enter or moving focus away applies a valid changed name; Escape cancels before applying. Invalid or occupied names stay editable with a visible error border/message and status feedback.
 
-Open **Activity** to see operation names, progress and outcomes. Choose **Running** or **Failed** to filter the list, expand **Details** to read an error, and select **Close activity** to return to the note. Every status-bar message is also recorded there with its severity (Info, Success, Warning, Error). Select the status text in the status bar to open Activity. Info and Success messages stay for at least 6 seconds plus 60 ms per character and are never cleared while the pointer or keyboard focus is on the status text; Warning and Error messages stay until replaced. The message is announced politely by screen readers (assertively for errors). Background problems that need attention appear in a dismissible banner above the document, with action buttons such as Retry or Details when available. Cancellation appears only for operations with a real cancellation callback. History retains up to 50 completed/canceled entries and 100 failures, with the presenter paging 50 entries at a time. Save and recovery failures also remain on the affected note until resolved, independently of session history. Reduced motion retains immediate text feedback.
+Open **Activity** in the status bar to see **Session activity**. Choose **All**, **Information**, **Warning** or **Errors**. The newest activities appear first. Information includes queued work, progress, requests for a decision, cancellations and successful outcomes. Expand **Details** to read an error. The scrollbar stays visible when at least 10 cards match the filter.
+
+| Area | Examples in Session activity |
+| --- | --- |
+| Documents | Opening, saving, Save As, reloading, comparing changes, replacing the disk version, merging and retrying a restored tab |
+| File monitoring | A missing or inaccessible file, an external edit, an automatic reload or a monitoring failure |
+| Recovery | Scanning, reviewing, writing, retrying and restoring checkpoints |
+| Library and workspaces | Creating, importing, copying, renaming, moving and recycling items, opening folders and rebuilding the search index |
+| Search and links | Searching a document or workspace, previewing replacements, reviewing, applying or undoing link repairs and finding unlinked mentions |
+| Images and online documents | Access warnings, attachments, pasted images, link repair, URL requests, cached copies and downloads |
+| AI and related notes | Generation, approved edits, related passages, suggested links and Explore your notes |
+| Export and print | Export attempts, print preview, page rendering, PDF reader handoff and printing |
+
+For a missing file, choose **Details / save copy…**. For a restored tab that did not load, choose **Load document**. The actions stay available after **Dismiss All** until the issue clears or you close the tab. A separate warning records the missing filename even after you save again or close the tab. Repeated checks of the same missing file do not add more warnings.
+
+History groups repeated outcomes and retains up to 50 completed or canceled entries and 100 failures for the session. **Dismiss All** clears finished history. Choose **Close activity** to return to the note.
 
 For installation, use the actual application ZIP from a release, extract it and run `Tern.exe`. GitHub source archives are for building the source, not installation. Packaging, unsigned-publisher warnings, checksums and update/removal limits remain as described in the [release guide](releases.md); this source work makes no new signing or release claim.
 

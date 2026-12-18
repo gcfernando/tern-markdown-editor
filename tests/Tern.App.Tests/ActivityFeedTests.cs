@@ -6,6 +6,60 @@ namespace Tern.App.Tests;
 public sealed class ActivityFeedTests
 {
     [Fact]
+    public async Task Missing_file_open_records_failure_instead_of_success()
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("gone.md", "draft");
+        File.Delete(path);
+        Assert.Null(await f.Shell.OpenFileAsync(path));
+        var item = Assert.Single(f.Shell.Activities.Items, i => i.Kind == "Opening document");
+        Assert.Equal("gone.md", item.Identity);
+        Assert.Equal(ActivityState.Failed, item.State);
+        Assert.Equal(ActivitySeverity.Error, item.Severity);
+        Assert.False(string.IsNullOrWhiteSpace(item.Details));
+    }
+
+    [Fact]
+    public async Task Background_deletion_is_logged_once_per_disappearance_and_preserves_edits()
+    {
+        using var f = new ShellFixture();
+        var path = await f.WriteAsync("background.md", "draft");
+        var tab = (await f.Shell.OpenFileAsync(path))!;
+        tab.ApplyEdits([TextEdit.Insert(0, "my ")]);
+        var active = f.Shell.NewDocument();
+        for (var occurrence = 1; occurrence <= 2; occurrence++)
+        {
+            File.Delete(path);
+            await f.Shell.CheckForExternalChangesAsync();
+            await f.Shell.CheckForExternalChangesAsync(tab);
+            var warning = Assert.Single(f.Shell.Activities.Items, i => i.Severity == ActivitySeverity.Warning
+                && i.Phase.Contains("background.md is missing", StringComparison.Ordinal));
+            Assert.Equal(occurrence, warning.Occurrences);
+            Assert.Same(active, f.Shell.ActiveTab);
+            Assert.Equal("my draft", tab.CurrentText);
+            await File.WriteAllTextAsync(path, "draft");
+            await f.Shell.CheckForExternalChangesAsync(tab);
+        }
+    }
+
+    [Fact]
+    public void Document_failures_remain_in_history_after_recovery()
+    {
+        using var f = new ShellFixture();
+        var tab = f.Shell.NewDocument();
+        tab.SetAccessFailure(true);
+        tab.SetAccessFailure(false);
+        tab.ContentLoadError = "Load problem";
+        tab.ContentLoadError = null;
+        tab.AnalysisError = "Analysis problem";
+        tab.AnalysisError = null;
+        var items = f.Shell.Activities.Items;
+        Assert.Contains(items, i => i.Phase.Contains("is unavailable", StringComparison.Ordinal) && i.Severity == ActivitySeverity.Warning);
+        Assert.Contains(items, i => i.Details == "Load problem" && i.Severity == ActivitySeverity.Warning);
+        Assert.Contains(items, i => i.Details == "Analysis problem" && i.Severity == ActivitySeverity.Error);
+    }
+
+    [Fact]
     public async Task Save_progress_finishes_only_after_actual_post_write_index_work_and_never_offers_fake_cancel()
     {
         using var fixture = new ShellFixture();

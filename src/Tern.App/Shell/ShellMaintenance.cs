@@ -108,15 +108,17 @@ public sealed partial class ShellViewModel
 
     private DocumentOperation _documentOperation;
     private DocumentTab? _operationDocument;
-    public DocumentState ActiveDocumentState => ActiveTab is { IsContentPending: true } pending
+    public DocumentState ActiveDocumentState => GetDocumentState(ActiveTab);
+
+    public DocumentState GetDocumentState(DocumentTab? tab) => tab is { IsContentPending: true } pending
         ? pending.IsLoadingContent || pending.ContentLoadError is null ? DocumentState.Loading : DocumentState.Inaccessible
-        : DocumentStateResolver.Resolve(ActiveTab?.Session,
-        _documentOperation == DocumentOperation.Loading || ReferenceEquals(_operationDocument, ActiveTab)
+        : DocumentStateResolver.Resolve(tab?.Session,
+        (_documentOperation == DocumentOperation.Loading && ReferenceEquals(tab, ActiveTab)) || ReferenceEquals(_operationDocument, tab)
             ? _documentOperation : DocumentOperation.None,
-        ActiveTab?.Conflict?.Kind == Tern.Filesystem.ConflictKind.DeletedOnDisk
-            || ActiveTab?.Session is { HasFile: true, Baseline: null },
-        ActiveTab?.IsInaccessible == true,
-        ActiveTab?.IsChangedOnDisk == true);
+        tab?.Conflict?.Kind == Tern.Filesystem.ConflictKind.DeletedOnDisk
+            || tab?.Session is { HasFile: true, Baseline: null },
+        tab?.IsInaccessible == true,
+        tab?.IsChangedOnDisk == true);
 
     partial void OnActiveTabChanged(DocumentTab? value)
     {
@@ -136,6 +138,25 @@ public sealed partial class ShellViewModel
 
     private void OnDocumentMetadataChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        // Record the transition before a prompt can close the tab or a retry clears its live actions.
+        if (sender is DocumentTab document)
+        {
+            switch (e.PropertyName)
+            {
+                case nameof(DocumentTab.Conflict) when document.Conflict?.Kind == Tern.Filesystem.ConflictKind.DeletedOnDisk:
+                    Activities.Post($"{document.DisplayName} is missing from disk. It may have been deleted, moved or renamed.", ActivitySeverity.Warning);
+                    break;
+                case nameof(DocumentTab.IsInaccessible) when document.IsInaccessible:
+                    Activities.Post(document.DisplayName + " is unavailable — will retry when you return to it.", ActivitySeverity.Warning);
+                    break;
+                case nameof(DocumentTab.ContentLoadError) when document.ContentLoadError is { } problem:
+                    Activities.Post($"Could not load {document.DisplayName}.", ActivitySeverity.Warning, details: problem);
+                    break;
+                case nameof(DocumentTab.AnalysisError) when document.AnalysisError is { } error:
+                    Activities.Post($"Analysis failed for {document.DisplayName}.", ActivitySeverity.Error, details: error);
+                    break;
+            }
+        }
         if (e.PropertyName == nameof(DocumentTab.FilePath)) QueueSessionSave();
         if (sender is DocumentTab { FilePath: { } path } tab
             && (e.PropertyName == nameof(DocumentTab.LinkedImageFiles)

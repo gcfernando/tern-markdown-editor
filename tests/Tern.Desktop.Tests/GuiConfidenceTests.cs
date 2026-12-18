@@ -28,9 +28,77 @@ public sealed class GuiConfidenceTests
         Assert.Equal(ActivitySeverity.Neutral, protectedState.Severity);
         tab.RecoveryError = "Checkpoint unavailable";
         Assert.Equal(ActivitySeverity.Error, DocumentProtection.For(tab, DocumentState.NewModified).Severity);
-        Assert.True(fixture.Window.FindControl<Border>("DocumentProblem")!.IsVisible);
+        Assert.Null(fixture.Window.FindControl<Border>("DocumentProblem"));
+        var notice = Assert.Single(fixture.Shell.Activities.Items, item => item.Phase.StartsWith("Recovery failed", StringComparison.Ordinal));
+        Assert.Equal(ActivitySeverity.Error, notice.Severity);
+        fixture.Shell.NewDocument("Other");
+        fixture.Shell.Activities.DismissAll();
+        fixture.Window.ActivityButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        fixture.Window.UpdateLayout();
+        var details = Assert.Single(fixture.Window.GetVisualDescendants().OfType<Button>(),
+            b => Equals(b.Content, "Details / save copy…"));
+        details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Same(tab, fixture.Shell.ActiveTab);
+        fixture.Window.UpdateLayout();
+        Assert.Contains(fixture.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text?.Contains("Checkpoint unavailable") == true);
         tab.RecoveryError = null;
-        Assert.False(fixture.Window.FindControl<Border>("DocumentProblem")!.IsVisible);
+        Assert.DoesNotContain(fixture.Shell.Activities.Items, item => item.Id == notice.Id);
+    }
+
+    [AvaloniaFact]
+    public async Task Activity_records_external_deletion_while_editing_and_keeps_warning_after_recreation()
+    {
+        using var f = new DesktopFixture();
+        var path = Path.Combine(f.Docs, "physical-delete.md");
+        var tab = f.Shell.NewDocument("Saved");
+        f.Dialogs.SavePath = path;
+        Assert.True(await f.Shell.SaveTabAsAsync(tab));
+        tab.ApplyEdits([TextEdit.Insert(0, "Editing ")]);
+        f.Shell.Activities.DismissAll();
+        File.Delete(path);
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        while (tab.Session.Baseline is not null && deadline.Elapsed < TimeSpan.FromSeconds(10))
+            await Task.Delay(50);
+        Assert.Null(tab.Session.Baseline);
+        Assert.Equal("Editing Saved", tab.CurrentText);
+        Assert.False(File.Exists(path));
+        var warning = Assert.Single(f.Shell.Activities.Items, item => item.Severity == ActivitySeverity.Warning
+            && item.Phase.Contains("physical-delete.md is missing", StringComparison.Ordinal));
+        Assert.True(warning.CanDismiss);
+        await f.Window.CheckExternalChangesAsync(tab);
+        Assert.True(await f.Shell.SaveTabAsync(tab));
+        Assert.Equal(tab.CurrentText, await File.ReadAllTextAsync(path));
+        Assert.Equal(1, Assert.Single(f.Shell.Activities.Items, item => item.Id == warning.Id).Occurrences);
+        f.Window.ActivityButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        f.Window.UpdateLayout();
+        var activity = Assert.Single(f.Window.GetVisualDescendants().OfType<ActivityPresenter>());
+        Assert.Single(activity.GetVisualDescendants().OfType<ComboBox>()).SelectedIndex = 2;
+        f.Window.UpdateLayout();
+        Assert.Contains(activity.GetVisualDescendants().OfType<TextBlock>(),
+            t => t.Name == "OperationPhase" && t.Text?.Contains("physical-delete.md", StringComparison.Ordinal) == true);
+    }
+
+    [AvaloniaFact]
+    public async Task Activity_shows_one_live_warning_for_a_missing_file_and_updates_the_available_actions()
+    {
+        using var f = new DesktopFixture();
+        var path = Path.Combine(f.Docs, "note.md");
+        await File.WriteAllTextAsync(path, "Note");
+        var tab = (await f.Shell.OpenFileAsync(path))!;
+        tab.Conflict = new ConflictState(Tern.Filesystem.ConflictKind.DeletedOnDisk, null);
+        ActivityItem Notice() => Assert.Single(f.Shell.Activities.Items, i => i.State == ActivityState.AttentionRequired);
+        Assert.Equal("File missing. Your open text is kept.", Notice().Phase);
+        Assert.Equal(ActivitySeverity.Warning, Notice().Severity);
+        Assert.Equal("Details / save copy…", Assert.Single(Notice().Actions).Label);
+        Assert.Null(f.Window.FindControl<Border>("DocumentProblem"));
+        tab.Conflict = new ConflictState(Tern.Filesystem.ConflictKind.ModifiedOnDisk, null);
+        Assert.Equal(["Reload", "Details / save copy…"], Notice().Actions.Select(a => a.Label));
+        tab.ApplyEdits([new TextEdit(0, 0, "Draft")]);
+        Assert.Equal(["Compare…", "Reload", "Keep mine", "Details / save copy…"], Notice().Actions.Select(a => a.Label));
+        tab.Conflict = null;
+        Assert.DoesNotContain(f.Shell.Activities.Items, i => i.State == ActivityState.AttentionRequired);
     }
 
     [AvaloniaFact]

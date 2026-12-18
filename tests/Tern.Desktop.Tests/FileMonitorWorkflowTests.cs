@@ -21,6 +21,10 @@ public sealed class FileMonitorWorkflowTests
         Assert.Equal("My edit\nOriginal\n", dirty.CurrentText);
         Assert.True(dirty.IsDirty);
         Assert.Equal("Outside change\n", await File.ReadAllTextAsync(path));
+        Assert.Contains(fixture.Shell.Activities.Items, item => item.Severity == ActivitySeverity.Neutral
+            && item.Phase.Contains("was updated because the file changed on disk", StringComparison.Ordinal));
+        Assert.Contains(fixture.Shell.Activities.Items, item => item.Severity == ActivitySeverity.Warning
+            && item.Phase.Contains("changed on disk", StringComparison.Ordinal) && item.Phase.Contains("Session activity", StringComparison.Ordinal));
         Assert.True(FileChangeMonitor.IsWatchingDirectory(fixture.Docs));
 
         fixture.Dialogs.SaveChoice = SaveChoice.Discard;

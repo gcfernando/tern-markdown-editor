@@ -141,11 +141,10 @@ public sealed partial class ShellViewModel
         try
         {
             if (behavior == DuplicateOpenBehavior.NewTab)
-                return await SerializeIdentityAsync(() => OpenFileCoreAsync(path, encoding, activate, recordRecent,
-                    openNewCopy: true), DocumentOperation.Loading).ConfigureAwait(true);
+                return await OpenFileSerializedAsync(path, encoding, activate, recordRecent, openNewCopy: true).ConfigureAwait(true);
             var existing = await FindOpenTabAsync(path).ConfigureAwait(true);
             if (_disposed) return null;
-            if (existing is null) return await SerializeIdentityAsync(() => OpenFileCoreAsync(path, encoding, activate, recordRecent), DocumentOperation.Loading).ConfigureAwait(true);
+            if (existing is null) return await OpenFileSerializedAsync(path, encoding, activate, recordRecent).ConfigureAwait(true);
             var choice = await _dialogs.AskDuplicateOpenAsync(existing.DisplayName).ConfigureAwait(true);
             if (choice == DuplicateOpenChoice.Cancel || !Tabs.Contains(existing)) return null;
             if (choice == DuplicateOpenChoice.Replace && !await ConfirmCloseAsync([existing]).ConfigureAwait(true)) return null;

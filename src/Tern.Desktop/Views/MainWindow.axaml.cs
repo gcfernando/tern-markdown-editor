@@ -287,7 +287,11 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
             tab.AnalysisChanged -= OnTabAnalysisChanged;
         }
         _contexts.Clear();
-        foreach (var tab in _shell.Tabs) tab.PropertyChanged -= OnTabPropertyChanged;
+        foreach (var tab in _shell.Tabs)
+        {
+            tab.PropertyChanged -= OnTabPropertyChanged;
+            _shell.Activities.ClearDocumentNotice(tab);
+        }
         _shell.Tabs.CollectionChanged -= OnTabsChanged;
         _shell.OpenWorkspaces.CollectionChanged -= OnOpenWorkspacesChanged;
         _shell.Recent.Changed -= OnRecentChanged;
@@ -509,6 +513,7 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
             foreach (DocumentTab tab in e.OldItems)
             {
                 tab.PropertyChanged -= OnTabPropertyChanged;
+                _shell.Activities.ClearDocumentNotice(tab);
                 _treeTabPaths.Remove(tab);
                 ReleaseTabContext(tab);
             }
@@ -591,6 +596,11 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
             InvalidateLinkHealth();
             ScheduleTaskRefresh();
         }
+        if (e.PropertyName is nameof(DocumentTab.RecoveryError) or nameof(DocumentTab.LastSaveError)
+            or nameof(DocumentTab.IsChangedOnDisk) or nameof(DocumentTab.Conflict) or nameof(DocumentTab.IsInaccessible)
+            or nameof(DocumentTab.ContentLoadError) or nameof(DocumentTab.IsLoadingContent) or nameof(DocumentTab.IsContentPending)
+            or nameof(DocumentTab.DisplayName) or nameof(DocumentTab.IsDirty))
+            UpdateDocumentNotice(tab);
         if (_contexts.TryGetValue(tab, out var context)) MonitorTab(tab, context);
         if (e.PropertyName is nameof(DocumentTab.DisplayName) or nameof(DocumentTab.FilePath)) _tabNameLookup = null;
         if (e.PropertyName is nameof(DocumentTab.FilePath) or nameof(DocumentTab.LinkedImageFiles))

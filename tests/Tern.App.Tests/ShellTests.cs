@@ -538,6 +538,8 @@ public class ShellConflictTests
         Assert.Equal(0, f.Dialogs.ConflictPrompts);
         Assert.Equal(0, f.Dialogs.MergeWindows);
         Assert.Single(statuses, s => s.Contains("changed on disk"));
+        Assert.Equal(1, Assert.Single(f.Shell.Activities.Items, item => item.Severity == ActivitySeverity.Warning
+            && item.Phase.Contains("changed on disk", StringComparison.Ordinal)).Occurrences);
         Assert.True(tab.IsChangedOnDisk);
     }
 
@@ -645,6 +647,7 @@ public class ShellConflictTests
         f.Dialogs.MissingChoice = MissingFileChoice.Close;
         await f.Shell.CheckForExternalChangesAsync();
         Assert.DoesNotContain(tab, f.Shell.Tabs);
+        Assert.Contains(f.Shell.Activities.Items, i => i.Severity == ActivitySeverity.Warning && i.Phase.Contains("a.md is missing", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -658,6 +661,7 @@ public class ShellConflictTests
         await f.Shell.CheckForExternalChangesAsync();
         Assert.True(await f.Shell.SaveTabAsync(tab));
         Assert.Equal("a\n", await File.ReadAllTextAsync(path));
+        Assert.Contains(f.Shell.Activities.Items, i => i.Severity == ActivitySeverity.Warning && i.Phase.Contains("a.md is missing", StringComparison.Ordinal));
     }
 }
 

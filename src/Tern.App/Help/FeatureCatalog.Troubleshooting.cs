@@ -15,7 +15,7 @@ internal static class TroubleshootingCatalog
     [
         new("problem.diskConflict", "Changed on disk", "Troubleshooting",
             "Another program saved a different version while your note was open.", "Keep the affected tab open while you review both versions.", "",
-            TutorialSteps: ["If the banner offers Compare…, open it to see your unsaved text beside the disk version.",
+            TutorialSteps: ["Open Session activity. If the document offers Compare…, choose it to see your unsaved text beside the disk version.",
                 "To keep both, cancel the replacement and use Save As with a new filename.",
                 "Reload replaces the editor text with the disk version. Keep mine replaces the disk version with your text."])
         { ExpectedResult = "Saving a separate copy lets you inspect both versions before choosing which to keep.", Troubleshooting = "If Compare is unavailable and you have edits you need, use Save As with a different filename first." },

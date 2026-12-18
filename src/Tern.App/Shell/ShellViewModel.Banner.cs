@@ -1,7 +1,11 @@
 namespace Tern.App.Shell;
 
 /// <summary>An optional button on a notification banner, such as Retry, Rescan or Details.</summary>
-public sealed record BannerAction(string Label, Action Invoke);
+public sealed record BannerAction(string Label, Action Invoke)
+{
+    public string? ToolTip { get; init; }
+    public string? AccessibleName { get; init; }
+}
 
 /// <summary>A persistent, non-modal notice for a background problem (SB-01).</summary>
 public sealed record BannerState(string Text, StatusSeverity Severity, IReadOnlyList<BannerAction> Actions);

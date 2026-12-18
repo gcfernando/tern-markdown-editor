@@ -115,7 +115,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 activity.WaitForUser("The file changed on disk; review the conflict");
             else if (result is SaveConflict) activity.Fail("The file changed on disk. Review the conflict before saving.");
             else if (result is SaveCancelled) activity.Cancel("Canceled; the original document and attachments were kept.");
-            else if (result is false) activity.Cancel();
+            else if (result is false || (result is null && operation == DocumentOperation.Loading)) activity.Cancel();
             return result;
         }
         catch (OperationCanceledException) { activity.Cancel(); throw; }
@@ -407,7 +407,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
             && ReferenceEquals(ActiveTab, initial) && Tabs.Contains(initial) ? initial : null;
         var approvedRevision = placeholder?.Session.Revision;
         var opened = duplicateBehavior == DuplicateOpenBehavior.Activate
-            ? await SerializeIdentityAsync(() => OpenFileCoreAsync(path, encoding, activate, recordRecent, createdFile: createdFile), DocumentOperation.Loading).ConfigureAwait(true)
+            ? await OpenFileSerializedAsync(path, encoding, activate, recordRecent, createdFile: createdFile).ConfigureAwait(true)
             : await OpenExplicitFileAsync(path, encoding, activate, recordRecent, duplicateBehavior).ConfigureAwait(true);
         if (opened is not null && placeholder is not null && !ReferenceEquals(opened, placeholder)
             && Tabs.Contains(placeholder) && placeholder.Session.Revision == approvedRevision)
@@ -418,14 +418,23 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         return opened;
     }
 
-    private async Task<DocumentTab?> OpenFileCoreAsync(string path, TextEncodingKind? encoding, bool activate, bool recordRecent,
+    private async Task<DocumentTab?> OpenFileSerializedAsync(string path, TextEncodingKind? encoding, bool activate, bool recordRecent,
         bool openNewCopy = false, CreatedFileReceipt? createdFile = null, bool avoidAutomaticHydration = false)
+    {
+        using var activity = Activities.Begin("Opening document", Path.GetFileName(path));
+        return await SerializeIdentityAsync(() => OpenFileCoreAsync(activity, path, encoding, activate, recordRecent,
+            openNewCopy, createdFile, avoidAutomaticHydration), DocumentOperation.Loading, parentActivity: activity).ConfigureAwait(true);
+    }
+
+    private async Task<DocumentTab?> OpenFileCoreAsync(ActivityScope activity, string path, TextEncodingKind? encoding, bool activate,
+        bool recordRecent, bool openNewCopy, CreatedFileReceipt? createdFile, bool avoidAutomaticHydration)
     {
         if (_disposed || _sessionExitCommitted) return null;
         string full;
         try { full = Path.GetFullPath(path); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
+            activity.Fail(PlainProblem(ex));
             _dialogs.ShowMessage("Cannot open file", PlainProblem(ex));
             return null;
         }
@@ -480,6 +489,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException) when (_disposed) { return null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.ComponentModel.Win32Exception)
         {
+            activity.Fail(PlainProblem(ex));
             if (ex is (FileNotFoundException or DirectoryNotFoundException) && FileAvailabilityProbe.Probe(full) == FileAvailability.Missing)
             {
                 if (await _dialogs.AcknowledgeMissingFileAsync($"This file is missing. Check whether it was moved or renamed. Choose OK to remove its recent entry and saved version history.\n\n{full}")
@@ -910,7 +920,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
     {
         DiskCheckResult result;
         var wasChanged = tab.IsChangedOnDisk;
-        var wasInaccessible = tab.IsInaccessible;
         try
         {
             // Queued behind any save, move or rename of this document so a half-finished write is never mistaken for an outside change.
@@ -933,11 +942,6 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             SetStatus(tab.DisplayName + " was updated because the file changed on disk.", StatusSeverity.Info);
         }
-        else if (result == DiskCheckResult.Unreachable)
-        {
-            // Quiet by design: the save-state text says "Unavailable — will retry" and the next activation checks again.
-            if (!wasInaccessible) Activities.Post(tab.DisplayName + " is unavailable — will retry when you return to it.", ActivitySeverity.Warning);
-        }
         else if (result == DiskCheckResult.Conflict && tab.Conflict?.Kind == ConflictKind.DeletedOnDisk && _movedTargets.ContainsKey(tab))
         {
             if (ReferenceEquals(tab, ActiveTab)) ShowMovedBanner(tab);
@@ -948,8 +952,7 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         else if (result == DiskCheckResult.Conflict && tab.IsChangedOnDisk && !wasChanged)
         {
-            // Never a modal here (B-10, S-07): the tab badge and the document bar carry the decision until the user acts or saves.
-            SetStatus(tab.DisplayName + " changed on disk. Compare, reload or keep your version from the bar above the document.", StatusSeverity.Warning);
+            SetStatus(tab.DisplayName + " changed on disk. Review the available actions in Session activity.", StatusSeverity.Warning);
         }
     }
 
@@ -1145,7 +1148,11 @@ public sealed partial class ShellViewModel : ObservableObject, IDisposable
                 SetStatus("Copy saved. " + warning, StatusSeverity.Warning);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-        { _dialogs.ShowMessage("Copy failed", PlainProblem(ex)); }
+        {
+            var problem = PlainProblem(ex);
+            Activities.Post("Copy failed", ActivitySeverity.Error, details: problem);
+            _dialogs.ShowMessage("Copy failed", problem);
+        }
 
         return false;
     }

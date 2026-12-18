@@ -4,6 +4,8 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Tern.Desktop.Views;
 using Tern.App.Commands;
 using Tern.App.Shell;
 using Tern.Desktop.Editing;
@@ -15,6 +17,18 @@ namespace Tern.Desktop.Tests;
 
 public sealed class ForwardedArgumentsTests
 {
+    private static Button OpenRetry(DesktopFixture f)
+    {
+        f.Window.ActivityButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        f.Window.UpdateLayout();
+        var activity = Assert.Single(f.Window.GetVisualDescendants().OfType<ActivityPresenter>());
+        var buttons = activity.GetVisualDescendants().OfType<Button>().ToArray();
+        Assert.DoesNotContain(buttons, b => Equals(b.Content, "Details / save copy…"));
+        Assert.Contains(activity.GetVisualDescendants().OfType<TextBlock>(), t => t.Text?.Contains("could not be loaded") == true);
+        return Assert.Single(buttons, b => Equals(b.Content, "Load document"));
+    }
+
     [AvaloniaFact]
     public async Task Pending_tab_is_read_only_until_load_finishes_then_restores_its_caret_and_editing()
     {
@@ -41,8 +55,8 @@ public sealed class ForwardedArgumentsTests
             Assert.True(f.Window.Editor.IsReadOnly);
             Assert.False(f.Window.CanRunCommand(CommandIds.SaveAs));
             Assert.False(f.Window.CanRunCommand(CommandIds.ExportAs));
-            Assert.True(f.Window.FindControl<Border>("DocumentProblem")!.IsVisible);
-            Assert.Contains("Loading", f.Window.FindControl<TextBlock>("DocumentProblemText")!.Text);
+            Assert.Null(f.Window.FindControl<Border>("DocumentProblem"));
+            Assert.Contains(f.Shell.Activities.Items, item => item.IsActive && item.Phase.Contains("Loading the restored document"));
             f.Window.Editor.Focus();
             f.Window.KeyTextInput("must not replace file");
             Assert.Equal("Document 10", await File.ReadAllTextAsync(paths[10]));
@@ -72,12 +86,10 @@ public sealed class ForwardedArgumentsTests
         Dispatcher.UIThread.RunJobs();
         f.Window.UpdateLayout();
 
-        var retry = f.Window.FindControl<Button>("RetryRestoredDocumentButton")!;
+        var retry = OpenRetry(f);
         Assert.True(retry.IsVisible);
-        Assert.False(f.Window.FindControl<Button>("DocumentProblemDetails")!.IsVisible);
         Assert.True(f.Window.Editor.IsReadOnly);
         Assert.False(f.Window.CanRunCommand(CommandIds.SaveAs));
-        Assert.Contains("could not be loaded", f.Window.FindControl<TextBlock>("DocumentProblemText")!.Text);
         await File.WriteAllTextAsync(paths[10], "Returned file");
         retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var deadline = System.Diagnostics.Stopwatch.StartNew();
@@ -106,12 +118,11 @@ public sealed class ForwardedArgumentsTests
         var tab = Assert.Single(f.Shell.Tabs);
         Dispatcher.UIThread.RunJobs();
         f.Window.UpdateLayout();
-        var retry = f.Window.FindControl<Button>("RetryRestoredDocumentButton")!;
+        var retry = OpenRetry(f);
         Assert.True(tab.IsContentPending);
         Assert.True(retry.IsVisible);
         Assert.True(f.Window.Editor.IsReadOnly);
         Assert.False(f.Window.CanRunCommand(CommandIds.SaveAs));
-        Assert.Contains("could not be loaded", f.Window.FindControl<TextBlock>("DocumentProblemText")!.Text);
 
         await File.WriteAllTextAsync(path, "Returned workspace note");
         retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

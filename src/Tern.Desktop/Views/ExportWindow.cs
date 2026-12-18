@@ -298,6 +298,7 @@ public sealed class ExportWindow : Window
             if (string.IsNullOrWhiteSpace(_path.Text))
             {
                 _status.Text = "Export canceled; no output file was chosen.";
+                _activities.Post(_status.Text, ActivitySeverity.Neutral);
                 return false;
             }
         }
@@ -312,6 +313,7 @@ public sealed class ExportWindow : Window
         if (string.IsNullOrWhiteSpace(outputPath))
         {
             _status.Text = "Choose an output file first.";
+            _activities.Post(_status.Text, ActivitySeverity.Warning);
             return false;
         }
 
@@ -326,6 +328,7 @@ public sealed class ExportWindow : Window
         if (!string.Equals(Path.GetExtension(outputPath), "." + Extension, StringComparison.OrdinalIgnoreCase))
         {
             _status.Text = "Choose a ." + Extension + " output file for the selected format.";
+            _activities.Post(_status.Text, ActivitySeverity.Warning);
             return false;
         }
         _path.Text = outputPath;

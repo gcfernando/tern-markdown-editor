@@ -741,20 +741,6 @@
             <Button Content="Hide Quick Start tips" Click="OnDismissChecklistClick" />
           </WrapPanel>
         </Border>
-        <Border x:Name="DocumentProblem" IsVisible="False" Padding="10,6" Background="{DynamicResource Tern.ErrorBackground}">
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="{DynamicResource Tern.Space.8}">
-            <TextBlock x:Name="DocumentProblemText" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
-            <StackPanel x:Name="ChangedOnDiskActions" Grid.Column="1" Orientation="Horizontal" Spacing="{DynamicResource Tern.Space.4}" IsVisible="False">
-              <Button x:Name="ChangedCompareButton" Content="Compare…" Click="OnChangedCompareClick" ToolTip.Tip="Review your version and the disk version side by side" AutomationProperties.Name="Compare my version with the version on disk" />
-              <Button x:Name="ChangedReloadButton" Content="Reload" Click="OnChangedReloadClick" ToolTip.Tip="Replace the editor text with the version on disk" AutomationProperties.Name="Reload the version on disk" />
-              <Button x:Name="ChangedKeepMineButton" Content="Keep mine" Click="OnChangedKeepMineClick" ToolTip.Tip="Replace the file on disk with your version; the previous disk version may be kept in History unless this workspace is Private" AutomationProperties.Name="Keep my version and replace the file on disk" />
-            </StackPanel>
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{DynamicResource Tern.Space.4}">
-              <Button x:Name="RetryRestoredDocumentButton" Content="Load document" IsVisible="False" Click="OnRetryRestoredDocumentClick" />
-              <Button x:Name="DocumentProblemDetails" Content="Details / save copy…" Click="OnProtectionClick" />
-            </StackPanel>
-          </Grid>
-        </Border>
         <Border x:Name="RemoteImagesBanner" IsVisible="False" Padding="10,6" Background="{DynamicResource Tern.Panel}">
           <WrapPanel ItemSpacing="{DynamicResource Tern.Space.8}" LineSpacing="{DynamicResource Tern.Space.4}">
             <TextBlock x:Name="RemoteImagesText" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />

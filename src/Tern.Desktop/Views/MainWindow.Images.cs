@@ -38,6 +38,7 @@ public partial class MainWindow
         if (request.Action == Tern.PreviewView.ImageAction.ReviewAccess)
         {
             var reason = request.Resolution is Tern.Rendering.Resources.Blocked blocked ? blocked.Detail : "Review this image's source location.";
+            _shell.Activities.Post("Image access", ActivitySeverity.Warning, details: reason);
             _dialogs?.ShowMessage("Image access", reason + "\nTern keeps its resource restrictions. Edit the source or explicitly choose a local image to use another location.");
             GoToLine(request.Line, 0); return;
         }

@@ -38,8 +38,7 @@ public sealed partial class ShellViewModel
         RestoredOnlineOnlyOverride?.Invoke(path) ?? CloudFiles.IsOnlineOnly(path);
 
     private Task<DocumentTab?> OpenRestoredFileAsync(string path, bool activate) =>
-        SerializeIdentityAsync(() => OpenFileCoreAsync(path, null, activate, recordRecent: false,
-            openNewCopy: true, avoidAutomaticHydration: true), DocumentOperation.Loading);
+        OpenFileSerializedAsync(path, null, activate, recordRecent: false, openNewCopy: true, avoidAutomaticHydration: true);
 
     private static long RestoredEstimate(long fileBytes, long characters = -1)
     {

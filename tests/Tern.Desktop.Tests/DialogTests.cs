@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using PdfSharp.Pdf.IO;
 using Tern.App.Settings;
+using Tern.App.Shell;
 using Tern.Desktop.Views;
 using Tern.Domain.Merging;
 using Tern.Domain.Text;
@@ -292,20 +293,29 @@ public class DialogTests
     [AvaloniaFact]
     public async Task Export_reports_a_missing_path_and_an_unwritable_target_without_throwing()
     {
-        var window = new ExportWindow("doc.md", null, ExportSample, MarkdownProfile.Gfm, null, ExportFormat.Html);
+        var feed = new ActivityFeed();
+        var window = new ExportWindow("doc.md", null, ExportSample, MarkdownProfile.Gfm, null, ExportFormat.Html, activities: feed);
         window.Show();
 
+        window.PickOutputFile = _ => Task.FromResult<string?>(null);
+        Assert.False(await window.RequestExportAsync());
+        Assert.Contains(feed.Items, i => i.Severity == ActivitySeverity.Neutral && i.Phase == window.StatusText);
         Assert.False(await window.ExportAsync(" "));
         Assert.Contains("Choose an output file", window.StatusText, StringComparison.Ordinal);
+        Assert.Contains(feed.Items, i => i.Severity == ActivitySeverity.Warning && i.Phase == window.StatusText);
+        Assert.False(await window.ExportAsync(TempFile("wrong.pdf")));
+        Assert.Contains(feed.Items, i => i.Severity == ActivitySeverity.Warning && i.Phase == window.StatusText);
 
         var folder = TempFile("blocked.html");
         Directory.CreateDirectory(folder);
         Assert.False(await window.ExportAsync(folder));
         Assert.Contains("Export failed", window.StatusText, StringComparison.Ordinal);
+        Assert.Contains(feed.Items, i => i.State == ActivityState.Failed);
 
         var missingFolder = Path.Combine(Path.GetTempPath(), "tern-desktop-tests", "no-such-" + Guid.NewGuid().ToString("N"), "x.html");
         Assert.True(await window.ExportAsync(missingFolder));
         Assert.True(File.Exists(missingFolder));
+        Assert.Contains(feed.Items, i => i.State == ActivityState.Completed && i.Severity == ActivitySeverity.Success);
         window.Close();
     }
 
