@@ -45,7 +45,7 @@ defaults:
     values:
       title: "Tern — Markdown Editor for Windows"
       description: "Write and organize Markdown locally with native live preview, Mermaid diagrams, math, workspace search, recovery and PDF or HTML export."
-      image: /Images/main.png
+      image: /docs/images/welcome.png
   - scope:
       path: "docs/user-guide.md"
     values:

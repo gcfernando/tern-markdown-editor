@@ -48,43 +48,44 @@ try {
     $version = $metadata.Version
     if (-not $version) { throw 'Capture assembly version metadata is missing.' }
     $captionVersion = ($version -split '\+', 2)[0]
+    $images = [ordered]@{
+        'latest-gui\05-compact-midnight.png' = 'compact-midnight.png'
+        'gui-pack\insert-image-Paper.png' = 'insert-image-paper.png'
+        'gui-pack\insert-image-Midnight.png' = 'insert-image-midnight.png'
+        'gui-pack\merge-review-Paper.png' = 'merge-review-paper.png'
+        'gui-pack\recovery-details-Midnight.png' = 'recovery-details-midnight.png'
+        'gui-pack\export-warnings-Paper.png' = 'export-warnings-paper.png'
+        'gui-pack\export-warnings-Midnight.png' = 'export-warnings-midnight.png'
+        'search-upgrade\Midnight-Split.png' = 'search-midnight-split.png'
+        'search-upgrade\Paper-Reading.png' = 'search-paper-reading.png'
+        'v1.0.5\help-replay.png' = 'help-replay.png'
+        'v1.0.5\metadata-tags.png' = 'metadata-tags.png'
+        'v1.0.5\save-before-image.png' = 'save-before-image.png'
+        'v1.0.5\insert-link-web.png' = 'insert-link-web.png'
+        'v1.0.5\complete-print-preview.png' = 'complete-print-preview.png'
+        'v1.0.5\ask-and-learn-offline.png' = 'ask-and-learn-offline.png'
+    }
     $pages = [ordered]@{}
     foreach ($page in @('docs\gui-tasks.md', 'docs\search-improvements.md', 'docs\workflows-1.0.5.md')) {
         $original = [IO.File]::ReadAllBytes((Join-Path $repository $page))
         $text = [Text.Encoding]::UTF8.GetString($original)
         if ($text.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)) { $text = $text.Substring(1) }
-        $text = [regex]::Replace($text, '(!\[Tern v)[^\s\]]+( )', [System.Text.RegularExpressions.MatchEvaluator]{
+        # Only captures that this run replaces get a new version caption.
+        $text = [regex]::Replace($text, '!\[([^\]]*)\]\(images/([^)]+)\)', [System.Text.RegularExpressions.MatchEvaluator]{
             param($match)
-            $match.Groups[1].Value + $captionVersion + $match.Groups[2].Value
-        })
-        foreach ($caption in [regex]::Matches($text, '!\[([^\]]*)\]\(')) {
-            if (-not $caption.Groups[1].Value.StartsWith("Tern v$captionVersion ")) {
+            $name = $match.Groups[2].Value
+            if ($name -notin $images.Values) {
+                if (-not (Test-Path -LiteralPath (Join-Path $repository "docs\images\$name") -PathType Leaf)) {
+                    throw "Missing documentation screenshot: $name"
+                }
+                return $match.Value
+            }
+            if ($match.Groups[1].Value -cnotmatch '^Tern v[^\s\]]+ ') {
                 throw "Update screenshot version captions in $page for assembly version $captionVersion."
             }
-        }
+            return $match.Value -creplace '^!\[Tern v[^\s\]]+ ', "![Tern v$captionVersion "
+        })
         $pages[$page] = [pscustomobject]@{ Original = $original; Updated = [Text.UTF8Encoding]::new($false).GetBytes($text) }
-    }
-    $images = [ordered]@{
-        'latest-gui\01-paper-workspace.png' = 'gui\split-paper.png'
-        'latest-gui\01b-midnight-workspace.png' = 'gui\split-midnight.png'
-        'latest-gui\05-compact-midnight.png' = 'gui\compact-midnight.png'
-        'gui-pack\insert-image-Paper.png' = 'gui\insert-image-paper.png'
-        'gui-pack\insert-image-Midnight.png' = 'gui\insert-image-midnight.png'
-        'gui-pack\merge-review-Paper.png' = 'gui\merge-review-paper.png'
-        'gui-pack\recovery-details-Midnight.png' = 'gui\recovery-details-midnight.png'
-        'gui-pack\export-warnings-Paper.png' = 'gui\export-warnings-paper.png'
-        'gui-pack\export-warnings-Midnight.png' = 'gui\export-warnings-midnight.png'
-        'gui-pack\tutor-setup-Paper.png' = 'gui\tutor-setup-paper.png'
-        'gui-pack\tutor-setup-Midnight.png' = 'gui\tutor-setup-midnight.png'
-        'search-upgrade\Midnight-Split.png' = 'search\midnight-split.png'
-        'search-upgrade\Paper-Reading.png' = 'search\paper-reading.png'
-        'v1.0.5\help-replay.png' = 'gui\v105\help-replay.png'
-        'v1.0.5\starter-templates.png' = 'gui\v105\starter-templates.png'
-        'v1.0.5\metadata-tags.png' = 'gui\v105\metadata-tags.png'
-        'v1.0.5\save-before-image.png' = 'gui\v105\save-before-image.png'
-        'v1.0.5\insert-link-web.png' = 'gui\v105\insert-link-web.png'
-        'v1.0.5\complete-print-preview.png' = 'gui\v105\complete-print-preview.png'
-        'v1.0.5\ask-and-learn-offline.png' = 'gui\v105\ask-and-learn-offline.png'
     }
     $updates = [Collections.Generic.List[object]]::new()
     $evidence = foreach ($image in $images.GetEnumerator()) {

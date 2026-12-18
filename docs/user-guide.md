@@ -28,7 +28,7 @@ An empty named workspace offers **New note here**, **Import existing files** and
 
 Middle-click a tab to close it through the normal unsaved-changes confirmation. Right-click a tab or Library file for file actions and relative tab commands. **Reopen Closed Tab** is in **Go**.
 
-![Tern's Library, source editor, reading preview and outline in Split mode](images/gui/split-midnight.png)
+![Library on the left and a blank draft in Split view with Source and Reading side by side](images/split-view-dark.png)
 
 Use File, Edit, Format, View, Go and Help to discover actions. **+ Add** opens a form with a destination and name for physical files or folders. **New document** creates an unsaved draft. Quick Open (`Ctrl+K`) finds a note; Command Palette (`Ctrl+Shift+P`) finds an action. View → Reset Layout restores panes without changing notes, fonts or shortcuts.
 
@@ -63,6 +63,10 @@ The code block language picker starts at **Plain text**. Type a language or choo
 **Format → Paragraph style** and the toolbar offer all six Markdown heading levels. Selecting several paragraphs applies the same level to each.
 
 ## Tables, lists, paste and spelling
+
+If a table or checklist command is disabled, select the Markdown style in the status bar. Choose **Compare all** to see which styles support each feature in your current draft. Select **GitHub** or **Extended** and choose **Apply style**. Switching styles leaves the source text intact.
+
+![Markdown style chooser with Basic, GitHub and Extended options and a feature comparison for the active note](images/markdown-style-comparison.png)
 
 With the cursor in a Markdown table, use **Format → Table → Format Table** or press **Alt+Shift+F** to line up the Markdown pipes and spacing. The same Table menu has commands to insert or delete rows and columns, move columns, align and sort. The contextual toolbar and the Source context menu offer these commands too. **Tab / Shift+Tab** moves between cells; Tab after the final cell adds a row. Each modifying action is one Undo step.
 
@@ -142,6 +146,10 @@ Use **Settings → Editor** to clear favorite commands, recent commands or recen
 
 ### What Tern's messages mean
 
+Choose **Activity** in the status bar. Session activity shows the newest entries first. Choose **Information**, **Warning** or **Errors** to narrow the list. Switch back to **All** to see everything. Check the document named on the card before taking action.
+
+![Session activity with the All filter, a recovery checkpoint message and the Dismiss button](images/session-activity.png)
+
 - **Information (i):** something you may want to know.
 - **Success (✓):** what you asked for is done.
 - **Warning (!):** Tern needs your attention. Check the message and follow its next step.
@@ -150,6 +158,10 @@ Use **Settings → Editor** to clear favorite commands, recent commands or recen
 The **Activity** button in the status bar shows separate counts for errors (cross in a circle), warnings (triangle), and informational messages (circled i, including completed successes). Select it to read the full messages, see running work, and dismiss finished entries. **Dismiss** reduces the matching count by one.
 
 ## Appearance and readable interface text
+
+Use **View → Theme** to switch the appearance without changing the note. Compare [dark Split view](images/split-view-dark.png) with the light example below.
+
+![Light Split view with the Library and a new document beside its empty preview](images/split-view-light.png)
 
 **View → Theme → Follow System** follows Windows appearance changes while Tern is open, including its menus, editor and reading preview. Paper, Linen, Mist, Midnight, Graphite and Harbor stay the same until you change them. Checkboxes, radio buttons, progress indicators, print-preview canvas and Find highlights use the same theme palette.
 
@@ -336,6 +348,8 @@ Settings navigation has a fixed, task-based order rather than following the firs
 Applying these defaults never converts existing tabs, existing daily notes or restored text. Use **File → Encoding and line endings** to convert the current document explicitly. **Settings → Theme and accessibility → Theme** is the same saved preference as View's theme controls and is used at startup; Apply updates open windows. **Default view** is a startup preference, while workspace layouts can restore their own mode.
 
 ### Customize keyboard shortcuts
+
+![Keyboard shortcuts with Popular selected, a search field, Find by keys and Change buttons](images/keyboard-shortcuts.png)
 
 Open **Help → Keyboard Shortcuts**. Start with **Popular**, browse **All commands**, review **Customized** shortcuts or choose **Unassigned**. Search from Popular to look through all commands. Try a phrase such as `make PDF`, type `Ctrl+S`, or select **Find by keys** and press a combination to see what it does without running it.
 

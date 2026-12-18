@@ -4,11 +4,15 @@ Tern works with ordinary text files containing Markdown. Local notes need no acc
 
 Press `F1` to open the Help Center. Search for a task or the name of a button. Choose **Learning courses** to open Tern University. Read the full instructions or choose **One step at a time**. Reading a lesson leaves your notes unchanged. Choose **Try in a new note** to put an example in a separate draft.
 
-![Ask and learn explains connection setup while offline Guides remain available](images/gui/tutor-setup-paper.png)
+![The Write your first note lesson with numbered steps, Copy example and Try in a new note](images/help-center-lessons.png)
 
 ## 1. Write your first note
 
-Press `Ctrl+N` and type:
+On the welcome screen, choose **New Document** for a blank note. To try the editor with some text already in place, choose **Try a sample document**.
+
+![Your writing space with options for a new document, files, folders and templates](images/welcome.png)
+
+In the blank note, type the following Markdown. If you opened the sample, press `Ctrl+N` first.
 
 ```markdown
 # My first note
@@ -25,6 +29,8 @@ Press `Ctrl+O` and choose Markdown. Tern does not convert it into a private file
 ## 3. Open a Markdown link
 
 Choose Open from URL from File or **+ Add**. Use a public Markdown-file URL; a GitHub file link can be converted to raw content, while a repository folder or ordinary HTML page is not a note. **Open working copy** uses a complete local cache when available; **Fetch latest** requests a new copy; **Save portable copy…** asks for a destination. The result is editable and does not update its website. Check missing-asset notices before relying on offline access.
+
+![Open Markdown URL with options for a working copy, a fresh download or a portable copy](images/open-markdown-url.png)
 
 ## 4. Read without writing marks
 
@@ -99,11 +105,17 @@ Press **F1** and open the **Ask & learn** tab for questions about Tern itself. S
 
 ## 16. Add a table column
 
+If you need a table to practise on, choose **GitHub** or **Extended** in the status bar. Choose **Format → Table → Insert Table…**. Enter **3** rows and **3** columns, then choose **Insert table**. The first row contains the headings, leaving two rows for data.
+
+![Insert table preview showing three columns, a header and two rows of data](images/insert-table.png)
+
 In Source or Split, place the caret in the table cell next to the new column. Choose **Format → Table → Insert Column Right** or **Insert Column Left**. Fill in the new heading and cells, then check the table in Reading. Use Undo to reverse the insertion.
 
 ## 17. Start from a template
 
 Choose **File → New from Template…**, select a template, and choose **Use template**. Replace the sample fields in the new draft, then save it with a name and destination. The template and your other tabs stay available. See [templates and daily notes](user-guide.md#templates-and-daily-notes).
+
+![Meeting Notes selected with the topic, date, attendees and agenda ready to customize](images/starter-templates.png)
 
 ## 18. Search across your notes
 

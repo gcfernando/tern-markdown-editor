@@ -8,7 +8,15 @@ Choose **Active writing connection** in **Settings → AI connections**. **Write
 
 ## Add an API connection
 
-1. Choose **Manage AI connections**, then add a connection. The wizard initially selects the active connection’s service when available. Choose another from the alphabetical list if needed. Tern suggests an available name. If that name is already in use, it adds a number.
+In **Edit → Settings → AI connections**, open **Manage AI connections**. Choose **Add a new connection** and select **Next** to choose a service.
+
+![AI connections wizard with Add a new connection selected on the first step](images/add-ai-connection.png)
+
+To update an existing profile, choose **Manage a saved connection** instead. Find the intended connection and select **Edit**. Check the destination before entering a credential. The names shown here are examples.
+
+![Manage a saved connection showing Edit and Delete for each saved profile](images/manage-ai-connections.png)
+
+1. Check the selected service. Tern initially selects the active connection’s service when available. Choose another from the alphabetical list if needed. Tern suggests an available name. If that name is already in use, it adds a number.
 2. On **Connect**, open **Advanced** to review the generation endpoint and model discovery URL. Tern fills the discovery URL from the selected service configuration. For a custom endpoint, enter its documented same-origin model-list URL if it has one. The standard request timeout is **300 seconds**. You can enter a different timeout for this connection.
 3. Choose **Validate key** or **Check connection**, then open **Choose models**. The pickers use the model catalog returned by that connection. When the provider publishes role recommendations for models on your account, Tern uses those first. It can also reuse a previously verified role when the saved connections for the same service, destination and workspace agree and the current account still lists that model. Otherwise, Tern proposes a pair using reported text-generation support and input limits, or catalog order when those details are unavailable. A catalog containing only IDs gives Tern no quality or speed measurements. Review the selections, change either model or enter an exact model ID permitted by your account. **Use recommended pair** restores the proposed Fast and Smart models and returns Reasoning to **Provider default**. If discovery returned no eligible models, the wizard explains what to enter.
 4. **Reasoning** starts at **Provider default**. Leave it there to use each model’s own default. To override it, choose a setting supported by both selected models. An existing connection keeps its saved choice while it is supported. Changing models can reset an unavailable choice to **Provider default**. Open **How it works** for details about the two model roles.
@@ -61,6 +69,15 @@ For native Ollama connections, the explicit **Check connection** action also rea
 
 GitHub Copilot uses the same searchable Fast and Smart fields, Reasoning dropdown and **Use recommended pair** action. Validate key reads the available models through the configured CLI. MCP connections provide tools and have no Fast or Smart model selection. [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) · [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 
+## Review a writing request
+
+1. Open a writable note. Select a passage if you want to limit the edit to that text.
+2. Choose **Edit → Write with AI…** or press **F9**. Describe the change you want.
+3. Check **Text to share** and **Connection**. In the example below, **Entire document** would include the whole note. Choose **Instruction only** if the request needs no note text.
+4. Choose **Generate for review** only when ready to send. Read the proposed result before applying or inserting it. Save the note to keep the edit.
+
+![Write with AI showing the instruction field, Entire document scope and selected remote connection](images/write-with-ai.png)
+
 ## Add an MCP server
 
 From **Manage AI connections**, add an **MCP server**. Select the connection type supplied by the administrator or installation guide.
@@ -73,7 +90,11 @@ Choose **Next**, then **Validate**. This contacts the server or starts the local
 
 ## Use automatic MCP method selection
 
-Open **Edit → Connect with MCP**, select a server, and leave **Let Tern choose the best method** selected. Describe what you need and include any identifier or URL you already have. After you review the destination and consent, your selected AI compares the question with the server’s eligible method names, descriptions and expected inputs. Tern checks the arguments before running the method. The AI can use a result to choose a follow-up call. The Answer step shows which methods ran.
+Open **Edit → Connect with MCP…**, select your saved server and check the available methods. Leave **Let Tern choose the best method** selected if you want AI to suggest a method. Enter your question, choose **Next** and review the insertion options, destination and arguments before running the request.
+
+![Connect with MCP showing the server, Run without AI, method selection and question field](images/connect-with-mcp.png)
+
+Include any identifier or public URL the method needs in your question. After you review the destination and consent, your selected AI compares the question with the server’s eligible method names, descriptions and expected inputs. Tern checks the arguments before running the method. The AI can use a result to choose a follow-up call. The Answer step shows which methods ran.
 
 When an automatically or explicitly selected method has no read-only declaration, Tern shows the destination, method name and proposed arguments before the call. Choose **Run once** to send those values or **Cancel** to stop. Methods explicitly marked writable or destructive are excluded. **Reload methods** refreshes the catalog for the selected server.
 

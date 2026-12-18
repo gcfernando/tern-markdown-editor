@@ -1,6 +1,18 @@
 # Find and replace
 
-Use Find to locate text in the current note in Source, Split or Reading mode.
+Choose the search tool that matches what you know.
+
+| Looking for | Shortcut | What to do |
+| --- | --- | --- |
+| A file, heading or command | **Ctrl+K** | Start typing, then narrow the results by category. |
+| Words in this note | **Ctrl+F** | Find matches in Source, Split or Reading. |
+| Text across a workspace | **Ctrl+Shift+F** | Search the indexed workspace and open a match. |
+
+## Search across Tern
+
+Press **Ctrl+K**. Type part of a name or start with `#` for headings, `>` for commands or `@` for open tabs. Use the arrow keys to highlight a result and press Enter to open it. Press Escape to return without choosing anything.
+
+![Search Tern showing categories for files, headings, commands, open tabs and recent items](images/unified-search.png)
 
 
 ## Workspace preferences
@@ -21,9 +33,9 @@ Press **Ctrl+F**, type your search, and Tern selects a result near your current 
 - **Ctrl+H / Replace:** show replacement controls. Replace all is one undoable edit and does not save the file. Changed documents/options, closed Find, incomplete results and timed-out matching prevent inappropriate bulk replacements.
 - The counter shows **3 of 28**, **Wrapped**, explicit no-results/regex errors, or **+ (limited)** when the match limit is reached.
 
-![Tern v1.0.7 Midnight Split search with all matches and a result list](images/search/midnight-split.png)
+![Tern v1.0.7 Midnight Split search with all matches and a result list](images/search-midnight-split.png)
 
-![Tern v1.0.7 Paper Reading search with a distinct active match](images/search/paper-reading.png)
+![Tern v1.0.7 Paper Reading search with a distinct active match](images/search-paper-reading.png)
 
 ## Navigation and engine changes
 

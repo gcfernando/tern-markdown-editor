@@ -11,8 +11,8 @@ controls; see the [user guide](user-guide.md) for current behavior.
 3. The catalog contains Meeting Notes, Project Plan, Task Checklist, Daily Journal, README, Architecture Decision Record, Technical Design, Incident Postmortem, Release Notes and Project Status Report.
 4. **Hide Quick Start tips** hides teaching in Welcome and the editor, including after restart. Sample notes, templates and the guide remain available in the empty workspace. Its **Tern Quick Start…** shortcut reopens the full card.
 
-![Tern v1.0.7 shared replay design](images/gui/v105/help-replay.png)
-![Tern v1.0.7 template catalog and preview](images/gui/v105/starter-templates.png)
+![Tern v1.0.7 shared replay design](images/help-replay.png)
+![Starter templates with Meeting Notes selected and a preview of the new draft](images/starter-templates.png)
 
 ## Tags and metadata
 
@@ -20,13 +20,15 @@ controls; see the [user guide](user-guide.md) for current behavior.
 2. Edit the field or choose **Clear tags**. **Apply tags** edits the current note in memory and preserves unrelated supported metadata.
 3. **Save** (`Ctrl+S`) writes the file. **Edit metadata in Source** remains available, including complex metadata requiring manual edits.
 
-![Tern v1.0.7 tags dialog](images/gui/v105/metadata-tags.png)
+![Tern v1.0.7 tags dialog](images/metadata-tags.png)
 
 ## Links
 
 1. Choose **Format → Insert Link** and select **Web address**, **Local file** or **Heading in this document**.
 2. Enter a complete HTTP(S) address, save the note and choose an existing local file, or select an existing heading. Web validation does not fetch content.
 3. Enter optional link text and choose **Insert link** once validation succeeds. The label defaults to the destination or heading.
+
+![Tern v1.0.7 Insert link with Web address selected and a preview of the destination](images/insert-link-web.png)
 
 ## Images
 
@@ -35,7 +37,7 @@ controls; see the [user guide](user-guide.md) for current behavior.
 3. Choose the image and destination. If the destination exists, review its full path and explicitly choose **Replace file**, or **Cancel** to keep it. A file changed after confirmation is refused.
 4. Review Reading and save the Markdown. Undo removes the link; copied files remain on disk.
 
-![Tern v1.0.7 save before inserting an image](images/gui/v105/save-before-image.png)
+![Tern v1.0.7 save before inserting an image](images/save-before-image.png)
 
 ## Line endings
 
@@ -49,7 +51,7 @@ New blank notes, samples and templates use **CRLF**. Existing files retain detec
 4. Choose **Print…** to review the Windows printer dialog and submit only the selected formatted pages. Preparation alone submits nothing. A successful handoff means Windows accepted the job, not that physical pages were printed. **Open selected PDF…** instead hands those exact pages to an external PDF reader; use its print controls. Check driver margins and scaling before physical printing.
 5. Close and reopen the preview to capture later editor changes.
 
-![Tern v1.0.7 actual PDF pages and compact page selection](images/gui/v105/complete-print-preview.png)
+![Tern v1.0.7 actual PDF pages and compact page selection](images/complete-print-preview.png)
 
 ## Motion and Activity
 
@@ -77,4 +79,4 @@ Without an AI connection, the panel explains this before submission. **Find guid
 
 **Help → Learn Tern** or `F1` opens the installed guide without a network connection.
 
-![Tern v1.0.7 offline guide notice](images/gui/v105/ask-and-learn-offline.png)
+![Tern v1.0.7 offline guide notice](images/ask-and-learn-offline.png)

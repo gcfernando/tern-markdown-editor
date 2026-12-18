@@ -309,6 +309,8 @@ def package(publish: Path, output: Path, commit: str, require_signed: bool = Fal
     dependencies = json.loads((publish / "Tern.deps.json").read_text(encoding="utf-8"))
     validate_license_inventory(runtime, dependencies, assets_path or ROOT / "src/Tern.Desktop/obj/project.assets.json")
     records(publish, screen_contents=True)  # Check the build output before staging anything.
+    if not (ROOT / "docs/images").is_dir():
+        raise PackageError("Required packaged documentation is missing: docs/images")
     staging = output.parent / (output.name + "-payload")
     if staging.exists() or staging.resolve() in publish.resolve().parents:
         raise PackageError("Preserve existing staging; use separate fresh directories")
@@ -324,7 +326,6 @@ def package(publish: Path, output: Path, commit: str, require_signed: bool = Fal
         "REPOSITORY_STANDARDS.md",
         "CHANGELOG.md",
         "docs",
-        "Images",
     ):
         source = ROOT / name
         if not source.exists():

@@ -28,7 +28,7 @@ Apply these requirements to the UI, editing, search, integrations, persistence, 
 | `.github/workflows/` | Repository checks and verified application publication |
 | `.github/scripts/check_repository.py` | Dependency-free metadata check |
 | `src/`, `tests/`, `scripts/`, `tools/` | Application, tests and build helpers |
-| `docs/` and `Images/` | Written guides and supplied interface screenshots |
+| `docs/` and `docs/images/` | Written guides and supplied interface screenshots |
 
 Preserve source paths, the root solution, package boundaries, test fixtures and existing image filenames. Keep new guides with the existing documentation, use lowercase hyphenated ordinary filenames and conventional root names such as `README.md`. Generated output belongs in ignored artifact directories.
 

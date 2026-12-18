@@ -1,6 +1,6 @@
 # Current GUI task guide
 
-These controls and screenshots describe the current source checkout, not a newly published release. Captures use the actual Release-build Avalonia controls, synthetic notes, no credentials and no live AI requests. They establish headless layout evidence; native Windows keyboard, DPI, screen-reader and printer acceptance remain unverified.
+This guide combines screenshots from the 1.0.8 development build with version-labelled examples from automated layout tests. The automated examples use sample notes. They do not verify physical displays, assistive technology, live services or printers.
 
 ## Write and find in any mode
 
@@ -18,13 +18,13 @@ Find marks all matches and outlines the active result. It jumps to the current m
 
 See the [Find and replace upgrade](search-improvements.md) for search controls, screenshots and scope limits.
 
-![Tern v1.0.7 Midnight Split workspace with Library, Source, Reading, mode controls and document status](images/gui/split-midnight.png)
+![A blank note in dark Split view with the Library, Markdown source and Reading preview](images/split-view-dark.png)
 
-![Tern v1.0.7 Paper Split workspace showing the same controls in the light theme](images/gui/split-paper.png)
+![The same blank note and editing controls in a light theme](images/split-view-light.png)
 
 At compact sizes, secondary controls move into Options and document details. The Library scrolls so Shortcuts stays reachable. Hiding an inspector does not change its saved visibility preference.
 
-![Tern v1.0.7 compact Midnight layout at 900 by 560 logical units and UI scale two, with source and reading controls reachable](images/gui/compact-midnight.png)
+![Tern v1.0.7 compact Midnight layout at 900 by 560 logical units and UI scale two, with source and reading controls reachable](images/compact-midnight.png)
 
 ## Add or repair an image
 
@@ -34,9 +34,9 @@ Source has **Table** commands in Format, its context menu and a contextual toolb
 
 Save a draft first. Insert Local Image lets you choose a file and inspect its thumbnail, description (alt text), filename and copy destination. **Copy into document assets (portable)** suggests an assets folder. Uncheck it to link a known original. Clipboard pixels require a copy. Cancel preserves the note; a collision keeps your entered values so you can choose another name. Undo removes the source link and may leave a copied file on disk.
 
-![Tern v1.0.7 Paper image form with thumbnail, alt text, portable copy choice, filename and destination](images/gui/insert-image-paper.png)
+![Tern v1.0.7 Paper image form with thumbnail, alt text, portable copy choice, filename and destination](images/insert-image-paper.png)
 
-![Tern v1.0.7 Midnight image form with the same persistent labels and destination preview](images/gui/insert-image-midnight.png)
+![Tern v1.0.7 Midnight image form with the same persistent labels and destination preview](images/insert-image-midnight.png)
 
 A failed image shows only a known cause. **Locate image…** selects a replacement for a missing local file; only its source destination changes, as an undoable edit. **Retry image** uses the existing approved loader for a failed remote load. **Review image access…** explains the block and opens the source without relaxing resource permissions. Unsupported or corrupt images retain Edit image source. Stale previews and changed notes cannot receive old picker results.
 
@@ -62,7 +62,7 @@ A heading rename offers reviewed incoming-anchor updates. **Edit → Replace in 
 
 **Saved to file** means the file was saved. **Unsaved · recovery protected** means a checkpoint protects the current revision; it is not a disk save. A save or recovery failure stays visible. Open document save and recovery details to inspect the identity and error, Retry save, Retry recovery checkpoint or Save as.
 
-![Tern v1.0.7 Midnight recovery failure details with preserved draft text and explicit retry or save-copy actions](images/gui/recovery-details-midnight.png)
+![Tern v1.0.7 Midnight recovery failure details with preserved draft text and explicit retry or save-copy actions](images/recovery-details-midnight.png)
 
 **Review recovered work** appears at startup after an unclean exit. Lines that differ between the current disk file and the checkpoint are highlighted and counted. Press Enter to Restore as unsaved copy (the default); Save recovered copy… saves it straight away; Ask later keeps the checkpoint for the next start. Discard checkpoint is a red button on the left and needs a second confirmation ("Discard recovered text" / Keep, with Keep as the default). If some recovery files are unreadable, Tern asks once: Show files, Delete damaged files (only the unreadable files; readable checkpoints are never touched) or Keep (moves them to `recovery\damaged`). Either way the message does not return at the next start.
 
@@ -72,7 +72,7 @@ If the drive or network share holding an open file stops answering (sleep, VPN d
 
 External conflicts begin unreviewed. Compare Original saved text, Your current edits and Changed file on disk. Review every conflict before Accept merged text becomes available. Manual edits count only when you mark that conflict resolved; replacing manual text requires an explicit decision.
 
-![Tern v1.0.7 Paper merge review with named comparison panes, unreviewed conflict and disabled acceptance](images/gui/merge-review-paper.png)
+![Tern v1.0.7 Paper merge review with named comparison panes, unreviewed conflict and disabled acceptance](images/merge-review-paper.png)
 
 ## Export and inspect warnings
 
@@ -80,13 +80,15 @@ Choose HTML, PDF or Plain text and a separate destination. PDF exposes paper siz
 
 While exporting, **Cancel** stops actual parsing/rendering/writing at cancellation checkpoints and removes the temporary file without replacing an existing target. Closing the busy dialog requests cancellation rather than leaving an export running. After cancellation, choose Export to retry.
 
-![Tern v1.0.7 Paper export result showing a missing-image warning, created output and independent open or reveal actions](images/gui/export-warnings-paper.png)
+![Tern v1.0.7 Paper export result showing a missing-image warning, created output and independent open or reveal actions](images/export-warnings-paper.png)
 
-![Tern v1.0.7 Midnight export result retaining the full inspectable warning](images/gui/export-warnings-midnight.png)
+![Tern v1.0.7 Midnight export result retaining the full inspectable warning](images/export-warnings-midnight.png)
 
 **Print preview…** (`Ctrl+P`) shows the formatted PDF pages. Choose All, Current page or Pages, then **Print…** to choose a Windows printer and copies. **Open selected PDF…** is a secondary external-reader option. Merely opening the preview does not print.
 
 ## Open from URL
+
+![Open Markdown URL with the address field and Link details and limits](images/open-markdown-url.png)
 
 Opening the URL dialog makes no request. **Open working copy** uses a complete cached bundle when available; an incomplete bundle may be fetched again. **Fetch latest** explicitly requests a fresh copy. **Save portable copy…** lets you select the local Markdown and asset destination. Imported notes show URL/cache provenance; editing does not upload changes to the website.
 
@@ -96,9 +98,11 @@ Refresh uses captured note identity and revision. A newer edit blocks a stale re
 
 F1 opens Learn Tern. **Guides · offline** works without a provider. **Ask & learn** uses the text-generation connection shared across Tern, or installed guides when offline. Deleting that profile clears the selection; another provider is not silently chosen. Saved, previously checked and currently reachable are different states.
 
-![Tern v1.0.7 Paper tutor setup with the shared connection selector, question and send controls](images/gui/tutor-setup-paper.png)
+![Tern University showing the first writing lesson and its practice example](images/help-center-lessons.png)
 
-![Tern v1.0.7 Midnight tutor setup with the same question and offline guidance](images/gui/tutor-setup-midnight.png)
+For a question, switch to **Ask & learn**. Select **Use offline guides only** to keep it local. If you choose a service, check the selected connection and read **What is shared?** before submitting.
+
+![Ask and learn with the connection selector, offline option, suggested questions and destination notice](images/ask-and-learn.png)
 
 Tutor requests contain the current question and descriptions of candidate installed guides, not earlier questions or answers. Simple follow-ups may refer to the last guide locally. The selected connection's complete-request budget applies; an oversized question is rejected, not silently truncated. Notes, selections and file paths are not attached automatically, but anything typed or pasted into the question is sent when using a service. Changing provider starts a new conversation. Cancel, errors and deleted profiles preserve the typed question without adding a successful answer.
 
@@ -109,6 +113,10 @@ For writing, review the scope before generation: **Selected text** or **Instruct
 Choose **Edit → Write with AI** (default shortcut **F9**) to work on a note with a saved writing connection. For an MCP server, choose **Edit → Connect with MCP**. Use **Let Tern choose the best method** to ask a question with AI, or select **Run without AI** to choose a method and review its inputs yourself.
 
 ## Settings and activity
+
+Open **Edit → Settings → Theme and accessibility**. Choose a theme, check the interface text size and select **Apply**. Scaling the editor and preview text is a separate choice.
+
+![Settings showing Theme and accessibility, interface text size and reduced motion](images/theme-and-accessibility.png)
 
 Settings groups preferences in ten categories. **Writing and editing** includes Source/Reference whitespace and line-ending markers, a column ruler, visual line spacing, scrolling below the last line and whole-line Copy/Cut behavior. **Reading and views** adds the prose font-family choice. **Workspaces and search** shares the Find bar's saved match-case, whole-word and regular-expression choices and Library Tasks' group-by-file choice; query and replacement text are not saved as preferences. **Files and saving → Export defaults** edits the actual PDF/HTML defaults, resets one format, or stages forgetting remembered export folders. Plain text has no ineffective page/theme controls. Existing notes and exported files are not rewritten by these preferences.
 

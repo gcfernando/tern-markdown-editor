@@ -99,8 +99,8 @@ class PackageTests(unittest.TestCase):
         (self.source / "src/Tern.Desktop/obj/project.assets.json").write_text(
             '{"libraries":{}}'
         )
-        (self.source / "Images").mkdir()
-        (self.source / "Images/fixture.png").write_bytes(b"fixture image bytes")
+        (self.source / "docs/images").mkdir()
+        (self.source / "docs/images/fixture.png").write_bytes(b"fixture image bytes")
         (self.source / "tools").mkdir()
         (self.source / "tools/BuildRelease.ps1").write_text("# Source command\n")
         (self.source / "README.md").write_text(
@@ -205,6 +205,7 @@ class PackageTests(unittest.TestCase):
                 "https://gcfernando.github.io/tern-markdown-editor/documentation/", text
             )
             self.assertIn("licenses/dependency.txt", bundle.namelist())
+            self.assertEqual(bundle.read("docs/images/fixture.png"), b"fixture image bytes")
             self.assertIn("docs/review/oct29/maintained.md", bundle.namelist())
             self.assertFalse(any("/after/" in name for name in bundle.namelist()))
             self.assertEqual(
