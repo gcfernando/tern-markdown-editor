@@ -12,7 +12,8 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 60
+    # Tests took 52 minutes on windows-2025. Allow time for both publishes, MSI checks and uploads.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
