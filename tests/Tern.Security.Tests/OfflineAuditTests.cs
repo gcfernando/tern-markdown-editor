@@ -327,6 +327,9 @@ public class OfflineAuditTests
             foreach (var text in strings)
             {
                 var index = text.IndexOf("://", StringComparison.Ordinal);
+                // StylePreview renders these Markdown examples locally in the style explorer.
+                if (Path.GetFileNameWithoutExtension(path) == "Tern"
+                    && text is "[Read the guide](https://example.org)" or "Visit https://example.org") continue;
                 // Reviewed editable example in AI Connections; no request occurs on opening.
                 if (Path.GetFileNameWithoutExtension(path) == "Tern"
                     && text == "http://localhost:11434/v1/chat/completions") continue;

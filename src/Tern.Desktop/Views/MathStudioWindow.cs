@@ -103,10 +103,11 @@ internal sealed partial class MathStudioWindow : Window
         };
         var placement = Row(Strong("Placement"), inline, _display, Row(Strong("Align"), AlignmentPicker));
         var actions = new DialogActions(_insert, cancel, help);
-        _viewport.Content = _body;
+        // Placement can wrap to several rows at high text scales. Keep the actions visible.
+        _viewport.Content = GuideParts.Vertical(_body, placement);
         var heading = Row(GuideParts.Title(target.Existing ? "Edit equation" : "Create an equation"), badge);
         Content = GuideParts.FrameWithReachableFooter(this, GuideParts.Vertical(heading, nav, _help), _viewport,
-            GuideParts.Vertical(_message, placement, actions), 175);
+            GuideParts.Vertical(_message, actions), 175);
         Closed += (_, _) => _closed = true;
         KeyDown += (_, e) =>
         {

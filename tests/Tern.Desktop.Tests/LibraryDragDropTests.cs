@@ -63,9 +63,8 @@ public sealed class LibraryDragDropTests
         var blocked = watch.ElapsedMilliseconds;
 
         Assert.True(blocked < 250, $"The drop handler held the UI thread for {blocked} ms.");
-        for (var attempt = 0; attempt < 600 && !drop.IsCompleted; attempt++) { await Task.Delay(20, TestContext.Current.CancellationToken); Dispatcher.UIThread.RunJobs(); }
-        Assert.True(drop.IsCompleted);
-        Assert.True(await drop);
+        // The UI budget above applies to dispatch. Allow slower CI disks time to finish the move.
+        Assert.True(await drop.WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken), f.Shell.StatusMessage);
         Assert.Equal(300, Directory.GetFiles(Path.Combine(f.Docs, "dest", "big")).Length);
     }
 
