@@ -56,7 +56,8 @@ internal static class GuideParts
         Header = header, Content = content, HorizontalAlignment = HorizontalAlignment.Stretch,
         Classes = { "tern-details", "library-shortcuts" },
         HeaderTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((text, _) =>
-            new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center })
+            new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center })
     };
     public static Border Card(Control content) => new()
     {

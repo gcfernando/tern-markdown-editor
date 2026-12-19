@@ -25,10 +25,16 @@ public partial class MainWindow
 
         public PickerItem[] Filter(string query)
         {
+            // A code page is an identifier. CP 932 must not also select CP 20932.
+            var number = query.Trim().TrimEnd('·').TrimEnd();
+            if (number.StartsWith("CP", StringComparison.OrdinalIgnoreCase)) number = number[2..].TrimStart();
+            var exactPage = int.TryParse(number, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var page) && options.Any(o => o.CodePage == page);
             var words = query.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
             var rows = new List<PickerItem>();
             foreach (var option in options)
             {
+                if (exactPage && option.CodePage != page) continue;
                 var selected = current.Encoding == option.Kind && current.HasBom == option.HasBom;
                 var used = recent.Contains(Key(option));
                 var common = option.CodePage switch
@@ -42,10 +48,15 @@ public partial class MainWindow
                 if (!Advanced && words.Length == 0 && common is null && !used && !selected && option != options[0]) continue;
                 if (Advanced && Region is not null && Group(option) != Region) continue;
                 var title = (current with { Encoding = option.Kind, HasBom = option.HasBom }).EncodingDisplayName;
-                var keywords = title + " " + option.Name;
-                if (!words.All(word => keywords.Contains(word, StringComparison.OrdinalIgnoreCase))) continue;
+                if (!exactPage && words.Length > 0)
+                {
+                    var keywords = title + " " + option.Name;
+                    if (!words.All(word => keywords.Contains(word, StringComparison.OrdinalIgnoreCase))) continue;
+                }
                 var detail = Advanced || words.Length > 0 ? option.Name : common ?? Group(option);
-                if (reopen && TextEncodingIds.SupportsBom(option.Kind)) detail = option.Name + " · Signature detected on read";
+                if (exactPage) (title, detail) = (option.Name, title);
+                if (reopen && TextEncodingIds.SupportsBom(option.Kind))
+                    detail = (exactPage ? detail : option.Name) + " · Signature detected on read";
                 rows.Add(new PickerItem(title, detail, selected ? "✓ Current" : used ? "Recent" : "", option));
             }
             return rows.ToArray();

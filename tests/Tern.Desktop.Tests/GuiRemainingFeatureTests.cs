@@ -344,7 +344,11 @@ public sealed class GuiRemainingFeatureTests
         using var f = new DesktopFixture(); var original = f.Shell.NewDocument("Keep my original note");
         await f.Window.RunCommandAsync(CommandIds.Help);
         var help = Assert.Single(f.Window.OwnedWindows.OfType<HelpWindow>()); Pump(help);
-        Click(help.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Walk me through")));
+        Button GuideAction(string label) => Assert.Single(help.GetVisualDescendants().OfType<Button>(),
+            button => button.IsEffectivelyVisible && button.IsEffectivelyEnabled && Equals(button.Content, label));
+        Click(GuideAction("Learning courses"));
+        Pump(help);
+        Click(GuideAction("Walk me through"));
         Assert.Empty(f.Window.OwnedWindows);
         var practice = f.Shell.ActiveTab!; Assert.NotSame(original, practice); Assert.Null(practice.FilePath);
         var popup = f.Window.GetLogicalDescendants().OfType<Popup>().Single(p => p.IsOpen);

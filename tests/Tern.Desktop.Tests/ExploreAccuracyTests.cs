@@ -9,7 +9,7 @@ namespace Tern.Desktop.Tests;
 /// <summary>Copies the repository's own .md files, asks positive and false questions, and prints a score report.</summary>
 public sealed partial class ExploreAccuracyTests(ITestOutputHelper output)
 {
-    private static readonly string[] Skipped = ["bin", "obj", "artifacts", "TestMe", ".git", "node_modules", "Tern_Requirment"];
+    private static readonly string[] Skipped = ["bin", "obj", "artifacts", ".runtime", "TestMe", ".git", "node_modules", "Tern_Requirment"];
 
     [GeneratedRegex(@"^#{1,3}\s+(.+?)\s*#*\s*$", RegexOptions.Multiline)]
     private static partial Regex HeadingRegex();

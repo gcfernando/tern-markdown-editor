@@ -85,6 +85,9 @@ public sealed class SettingsNavigationTests
             nameof(AppSettings.KnowledgeAllowRemote),
             nameof(AppSettings.ReportTemplates),
             nameof(AppSettings.PromptForTypedCodeFence),
+            nameof(AppSettings.FavoriteCommands),
+            nameof(AppSettings.RecentCommands),
+            nameof(AppSettings.RecentEncodings),
             nameof(AppSettings.WorkspaceSearchPageSize),
             nameof(AppSettings.LibrarySearchPageSize)
         };

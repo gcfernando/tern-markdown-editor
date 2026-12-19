@@ -2,7 +2,7 @@ Before making a change
 Project-specific validation
 Tern documentation
 Start here
-Tern v1.0.7 handover
+Tern v1.0.8 handover
 Status at handover
 Download and run
 Configuration and local data

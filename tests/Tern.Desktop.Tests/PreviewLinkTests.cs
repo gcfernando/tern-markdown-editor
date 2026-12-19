@@ -62,6 +62,9 @@ public sealed class PreviewLinkTests
         f.Window.UpdateLayout();
         Dispatcher.UIThread.RunJobs();
         var preview = f.Window.PreviewControl;
+        Assert.True(preview.ScrollToAnchor("configuration-and-local-data"));
+        f.Window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
         var paragraphs = preview.GetVisualDescendants().OfType<SelectableTextBlock>()
             .Where(block => block.Inlines is not null).ToList();
         Rect BoundsOf(string prefix)
@@ -69,25 +72,27 @@ public sealed class PreviewLinkTests
             var block = Assert.Single(paragraphs, b => PlainText(b.Inlines!).StartsWith(prefix, StringComparison.Ordinal));
             return new Rect(block.TranslatePoint(default, preview)!.Value, block.Bounds.Size);
         }
-        var license = BoundsOf("Developed by");
-        var following = BoundsOf("The previous README");
-        var next = BoundsOf("The current GUI");
-        Assert.Equal(next.Top - following.Bottom, following.Top - license.Bottom, precision: 1);
+        var settings = BoundsOf("Press Ctrl+,");
+        var following = BoundsOf("AI and network features are optional.");
+        var next = BoundsOf("The Offline switch");
+        Assert.Equal(next.Top - following.Bottom, following.Top - settings.Bottom, precision: 1);
         Assert.DoesNotContain(paragraphs, b => PlainText(b.Inlines!).Contains("#benchmarks", StringComparison.Ordinal));
         if (!reading && Environment.GetEnvironmentVariable("TERN_PARITY_SCREENSHOTS") is { Length: > 0 } output)
         {
+            Assert.True(preview.ScrollToAnchor("license"));
+            f.Window.UpdateLayout();
             Directory.CreateDirectory(output);
             using var frame = f.Window.CaptureRenderedFrame();
             Assert.NotNull(frame);
             frame.Save(Path.Combine(output, "readme-license-preview.png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
         }
-        await ClickReadmeLink(f, source, "https://sourceforge.net/projects/tern/files/latest/download", null);
+        await ClickReadmeLink(f, source, "https://sourceforge.net/projects/tern/files/latest/download", "SourceForge");
         Assert.Equal("https://sourceforge.net/projects/tern/files/latest/download", Assert.Single(f.Launcher.Opened).AbsoluteUri);
         await ClickReadmeLink(f, source, "https://github.com/gcfernando/tern-markdown-editor/releases", "GitHub Releases");
         Assert.Equal("https://github.com/gcfernando/tern-markdown-editor/releases", f.Launcher.Opened[1].AbsoluteUri);
         Assert.Equal(f.Launcher.Opened, f.Dialogs.ExternalAsked);
 
-        await ClickReadmeLink(f, source, "docs/privacy.md", "network and privacy boundaries");
+        await ClickReadmeLink(f, source, "docs/privacy.md", "privacy and network access");
         await WaitFor(() => f.Shell.ActiveTab?.FilePath == Path.Combine(root.FullName, "docs", "privacy.md"));
         Assert.Equal(Path.Combine(root.FullName, "docs", "privacy.md"), f.Shell.ActiveTab!.FilePath);
         await f.Shell.OpenFileAsync(readme);
@@ -108,15 +113,17 @@ public sealed class PreviewLinkTests
         Assert.Equal(source, await File.ReadAllTextAsync(readme));
     }
 
-    private static async Task ClickReadmeLink(DesktopFixture f, string source, string destination, string? label)
+    private static async Task ClickReadmeLink(DesktopFixture f, string source, string destination, string label)
     {
-        var line = source[..source.IndexOf("](" + destination + ")", StringComparison.Ordinal)].Count(c => c == '\n') + 1;
+        var link = source.IndexOf($"[{label}]({destination})", StringComparison.Ordinal);
+        Assert.True(link >= 0, $"Missing link to {destination} with label {label}");
+        var line = source[..link].Count(c => c == '\n') + 1;
         f.Window.PreviewControl.ScrollToSourceLine(line);
         for (var i = 0; i < 4; i++) { f.Window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); }
         var blocks = f.Window.PreviewControl.GetVisualDescendants().OfType<SelectableTextBlock>();
-        var block = label is null ? blocks.First() : blocks.First(b => PlainText(b.Inlines!).Contains(label, StringComparison.Ordinal));
-        var start = label is null ? 0 : PlainText(block.Inlines!).IndexOf(label, StringComparison.Ordinal);
-        var rect = block.TextLayout.HitTestTextRange(start, label?.Length ?? 1).First();
+        var block = blocks.First(b => PlainText(b.Inlines!).Contains(label, StringComparison.Ordinal));
+        var start = PlainText(block.Inlines!).IndexOf(label, StringComparison.Ordinal);
+        var rect = block.TextLayout.HitTestTextRange(start, label.Length).First();
         var point = block.TranslatePoint(rect.Center, f.Window)!.Value;
         f.Window.MouseMove(point);
         f.Window.MouseDown(point, MouseButton.Left);

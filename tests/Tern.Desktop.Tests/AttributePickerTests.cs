@@ -47,8 +47,11 @@ public sealed class AttributePickerTests
         Assert.Equal(text, decoded.Text);
     }
 
-    [AvaloniaFact]
-    public async Task Searchable_codepage_picker_converts_japanese_without_changing_its_line_endings()
+    [AvaloniaTheory]
+    [InlineData("CP 932")]
+    [InlineData("cp932")]
+    [InlineData("932")]
+    public async Task Searchable_codepage_picker_converts_japanese_without_changing_its_line_endings(string query)
     {
         using var fixture = new DesktopFixture();
         const string text = "日本語\n";
@@ -57,7 +60,7 @@ public sealed class AttributePickerTests
         await Settle();
         fixture.Window.StatusEncoding.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Settle();
-        fixture.Window.Picker!.Input.Text = "CP 932";
+        fixture.Window.Picker!.Input.Text = query;
         await Settle();
         var row = Assert.Single(fixture.Window.Picker.Results.Items.OfType<PickerItem>());
         var option = Assert.IsType<EncodingOption>(row.Payload);

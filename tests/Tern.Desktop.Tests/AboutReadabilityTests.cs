@@ -16,7 +16,7 @@ public sealed class AboutReadabilityTests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Expanded_notices_wrap_and_scroll_while_close_remains_visible(bool compact)
+    public async Task Expanded_notices_wrap_and_scroll_while_close_remains_visible(bool compact)
     {
         using var fixture = new DesktopFixture();
         fixture.Shell.Settings.UiScale = compact ? 1.5 : 1;
@@ -65,7 +65,11 @@ public sealed class AboutReadabilityTests
         var lastPoint = last.TranslatePoint(default, window)!.Value;
         Assert.True(lastPoint.Y + last.Bounds.Height > 0 && lastPoint.Y < closePoint.Y);
         Capture(window, Path.Combine(folder, compact ? "about-compact-notices-end.png" : "about-notices-end.png"));
+        // A resized dialog saves its geometry before completing the close.
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.Closed += (_, _) => closed.TrySetResult();
         close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.False(window.IsVisible);
     }
 

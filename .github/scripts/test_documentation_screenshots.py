@@ -47,6 +47,8 @@ class DocumentationScreenshotsTests(unittest.TestCase):
         self.fake.write_text('''
 $ErrorActionPreference = 'Stop'
 $screenshots = Join-Path $env:TERN_TEST_OUTPUT 'screenshots'
+@{ Temp = $env:TEMP; Tmp = $env:TMP; Arguments = $args; Scratch = (Split-Path $env:TERN_TEST_OUTPUT) } |
+    ConvertTo-Json | Set-Content (Join-Path $PSScriptRoot 'capture-environment.json')
 foreach ($source in (Get-Content (Join-Path $PSScriptRoot 'sources.json') -Raw | ConvertFrom-Json)) {
     $path = Join-Path $screenshots $source
     New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
@@ -101,6 +103,18 @@ $global:LASTEXITCODE = 0
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         for page in PAGES:
             self.assertEqual(expected, (self.root / 'docs' / page).read_text(encoding='utf-8'))
+
+    def test_only_test_host_uses_public_temp_directory(self):
+        result = self.run_refresh()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        capture = json.loads((self.root / 'capture-environment.json').read_text(encoding='utf-8-sig'))
+        scratch = Path(capture['Scratch'])
+        args = capture['Arguments']
+        overrides = [args[i + 1] for i, arg in enumerate(args) if arg == '--environment']
+        for key in ('TEMP', 'TMP'):
+            self.assertNotEqual(capture[key.title()], str(scratch / 'temp'))
+            self.assertIn(f"{key}={scratch / 'temp'}", overrides)
+        self.assertFalse(scratch.exists())
 
     def test_supplied_screenshot_keeps_its_bytes_and_caption(self):
         image = self.root / 'docs/images/starter-templates.png'

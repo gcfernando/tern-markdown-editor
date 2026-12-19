@@ -14,8 +14,8 @@ $env:AVALONIA_TELEMETRY_OPTOUT = '1'
 $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Push-Location $repository
 try {
-    $build = [IO.Path]::GetFullPath($BuildRoot)
-    $output = [IO.Path]::GetFullPath($OutputDirectory)
+    $build = [IO.Path]::GetFullPath($BuildRoot, $repository)
+    $output = [IO.Path]::GetFullPath($OutputDirectory, $repository)
     if ((Test-Path -LiteralPath $build) -or (Test-Path -LiteralPath $output)) {
         throw 'Preserve existing release outputs. Choose fresh build and output directories.'
     }

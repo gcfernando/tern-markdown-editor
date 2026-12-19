@@ -194,7 +194,7 @@ public sealed class CopilotTextTests
     public async Task Send_request_uses_the_current_message_and_needs_no_separate_consent()
     {
         using var installed = new FakeExecutable(); using var fixture = new DesktopFixture(); var calls = 0;
-        var client = new CopilotTextClient((_, _) => { calls++; return Task.FromResult(new CopilotProcessResult(0, "unexpected")); });
+        var client = new CopilotTextClient((_, _, _) => { calls++; return Task.FromResult(new CopilotProcessResult(0, "unexpected")); }, DiscoverTestModel);
         var window = new CopilotConnectionWindow(client); window.Show(fixture.Window);
         try
         {
@@ -207,8 +207,7 @@ public sealed class CopilotTextTests
             Assert.Empty(window.GetVisualDescendants().OfType<CheckBox>());
             var connect = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Validate key"));
             connect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            for (var pass = 0; pass < 100 && calls < 1; pass++) { Dispatcher.UIThread.RunJobs(); await Task.Delay(10, TestContext.Current.CancellationToken); }
-            Dispatcher.UIThread.RunJobs(); await Task.Delay(30, TestContext.Current.CancellationToken); Dispatcher.UIThread.RunJobs();
+            await WaitForKeyAsync(window);
             for (var i = 0; i < 3; i++) window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Next")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             window.GetVisualDescendants().OfType<Expander>().Single(e => Equals(e.Header, "Try a message (optional)")).IsExpanded = true;
             window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
@@ -228,8 +227,8 @@ public sealed class CopilotTextTests
     public async Task Prompt_edits_keep_connection_validation_but_failed_retest_blocks_save()
     {
         using var installed = new FakeExecutable(); using var fixture = new DesktopFixture(); var calls = 0;
-        var client = new CopilotTextClient((_, _) => Task.FromResult(++calls <= 2
-            ? new CopilotProcessResult(0, "OK") : new CopilotProcessResult(3, "authentication failed")));
+        var client = new CopilotTextClient((_, _, _) => Task.FromResult(++calls <= 2
+            ? new CopilotProcessResult(0, "OK") : new CopilotProcessResult(3, "authentication failed")), DiscoverTestModel);
         var directory = System.IO.Path.GetDirectoryName(installed.Path)!;
         var window = new CopilotConnectionWindow(client, directory); window.Show(fixture.Window);
         try
@@ -244,8 +243,7 @@ public sealed class CopilotTextTests
             Button Button(string content) => window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, content));
             void Click(string content) => Button(content).RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
             Click("Validate key");
-            for (var pass = 0; pass < 100 && !window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.StartsWith("Key is valid.", StringComparison.Ordinal) == true); pass++)
-            { Dispatcher.UIThread.RunJobs(); await Task.Delay(10, TestContext.Current.CancellationToken); }
+            await WaitForKeyAsync(window);
             Click("Next"); Click("Next"); Click("Next"); Click("Validate connection");
             async Task Finish()
             {
@@ -270,6 +268,22 @@ public sealed class CopilotTextTests
             Assert.False(File.Exists(System.IO.Path.Combine(directory, "integration-connections.json")));
         }
         finally { window.Close(); }
+    }
+
+    private static Task<string> DiscoverTestModel(ProcessStartInfo _, CancellationToken token) =>
+        Task.FromResult("""{"models":[{"id":"test-model"}]}""");
+
+    private static async Task WaitForKeyAsync(Window window)
+    {
+        var next = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Next"));
+        for (var pass = 0; pass < 100 && !next.IsEnabled; pass++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+        Assert.True(next.IsEnabled);
+        Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+            t => t.Text?.StartsWith("Key is valid.", StringComparison.Ordinal) == true);
     }
 
     private sealed class FakeExecutable : IDisposable

@@ -18,17 +18,16 @@ try {
     if (Test-Path -LiteralPath $scratch) { throw 'The synthetic capture directory already exists.' }
     [void][IO.Directory]::CreateDirectory($scratch)
     $oldOutput = [Environment]::GetEnvironmentVariable('TERN_TEST_OUTPUT', 'Process')
-    $oldTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
-    $oldTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $testTemp = Join-Path $scratch 'temp'
     $captures = Join-Path $ResultsDirectory 'captures'
     $scratchCaptures = Join-Path $scratch 'captures'
     $copied = $false
     try {
         $env:TERN_TEST_OUTPUT = $scratchCaptures
-        $env:TEMP = Join-Path $scratch 'temp'
-        $env:TMP = $env:TEMP
-        [void][IO.Directory]::CreateDirectory($env:TEMP)
-        & $DotNetExecutable test 'tests\Tern.Desktop.Tests\Tern.Desktop.Tests.csproj' -c Release --no-restore --filter $filter --logger trx --results-directory $ResultsDirectory
+        # Only the test host needs a public temp path. Compiler servers can keep
+        # analyzer DLLs open after dotnet test exits and prevent scratch cleanup.
+        [void][IO.Directory]::CreateDirectory($testTemp)
+        & $DotNetExecutable test 'tests\Tern.Desktop.Tests\Tern.Desktop.Tests.csproj' -c Release --no-restore --filter $filter --logger trx --results-directory $ResultsDirectory --environment "TEMP=$testTemp" --environment "TMP=$testTemp"
         $testExitCode = $LASTEXITCODE
         if (Test-Path -LiteralPath $scratchCaptures) {
             [void][IO.Directory]::CreateDirectory($ResultsDirectory)
@@ -38,8 +37,6 @@ try {
     }
     finally {
         [Environment]::SetEnvironmentVariable('TERN_TEST_OUTPUT', $oldOutput, 'Process')
-        [Environment]::SetEnvironmentVariable('TEMP', $oldTemp, 'Process')
-        [Environment]::SetEnvironmentVariable('TMP', $oldTmp, 'Process')
         if ($copied) { [IO.Directory]::Delete($scratch, $true) }
         else { Write-Warning "Synthetic capture evidence remains at $scratch." }
     }
