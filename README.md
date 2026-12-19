@@ -16,7 +16,7 @@ Choose a Windows x64 application file from [GitHub Releases](https://github.com/
 
 | Choose | How to start |
 | --- | --- |
-| **Installer** | Run `Tern-1.0.7.msi` for the 1.0.7 release. It installs for your Windows account and preserves your default Markdown app. |
+| **Installer** | Run the `Tern-<version>.msi` installer from your downloaded release. It installs for your Windows account and preserves your default Markdown app. |
 | **Standalone** | Run `Tern.exe` directly. |
 | **Portable** | Extract all of `Tern-win-x64.zip` into one folder, then run `Tern.exe` from that folder. |
 
