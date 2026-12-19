@@ -48,6 +48,12 @@ def verify(path: Path, payload: Path) -> dict:
 
     try:
         properties = dict(rows("SELECT `Property`, `Value` FROM `Property`", 2))
+        embedded = rows("SELECT `FileName`, `Attributes` FROM `MsiEmbeddedUI`", 2)
+        if embedded != [["TernWizard.EmbeddedUI.dll", "3"]]:
+            raise RuntimeError("The Tern wizard must be embedded with basic UI support")
+        execute = dict(rows("SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`", 2))
+        if int(execute["TernSetupCommitted"]) <= int(execute["InstallFinalize"]):
+            raise RuntimeError("Cleanup must wait for the install transaction to commit")
         expected = json.loads((payload / "package-manifest.json").read_text())
         if properties.get("ProductVersion") != expected["version"]:
             raise RuntimeError("MSI version disagrees with portable payload")
@@ -124,7 +130,7 @@ def verify(path: Path, payload: Path) -> dict:
             raise RuntimeError("The wizard MSI must upgrade the earlier same-version candidate")
         return dict(status="passed", version=properties["ProductVersion"], files=len(files), registryValues=len(registry),
                     perUser=True, defaultAssociationUntouched=True, quotedMarkdownCommand=commands[0],
-                    wizard=route + ["ProgressDlg", "ExitDialog"], licenseAcceptanceRequired=True,
+                    embeddedWizard=embedded[0][0], wizard=route + ["ProgressDlg", "ExitDialog"], licenseAcceptanceRequired=True,
                     installedProgramsIcon=properties["ARPPRODUCTICON"], optionalShortcuts=True,
                     optionalLaunchOnFinish=True, rollbackProtectedSameVersionUpgrade=True,
                     typography="Segoe UI", brandedLicenseHeading=True,

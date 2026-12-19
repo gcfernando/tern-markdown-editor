@@ -2,6 +2,16 @@
 
 **Unreleased**
 
+## Windows setup and uninstall
+
+- The redesigned MSI wizard shows your progress through setup. Choose the installation folder and shortcuts on one page, then review your choices before installing. Your default Markdown app stays the same.
+- Reopen the same MSI to **Repair** or **Uninstall** Tern. Repair restores application files and keeps your settings and AI connections.
+- Uninstall defaults to **No, keep my data** so you can reuse your settings and connections if you reinstall Tern.
+- **Save your drafts and close Tern before deleting data.** Choose **Yes, delete all local Tern data**, then **Uninstall and delete data** to permanently remove settings, local metadata, history, indexes, caches, recovery copies, AI connections and Tern’s saved credentials from Windows Credential Manager for your Windows account.
+- Saved documents, workspace files and online provider accounts stay intact. If setup cannot verify cleanup, it lists the affected items and offers **Retry cleanup**.
+
+The unsigned test build was checked through the Review page. Installation, repair and removal were tested with a separate sample package. Cleanup tests used temporary files. Deletion of live AI credentials remains unverified.
+
 ## Help Center
 
 - Choose **Help → Learn Tern…** to search offline by task or control name, browse common questions or start a learning course.

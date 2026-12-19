@@ -1,6 +1,6 @@
 """Build the per-user Windows MSI from the verified portable payload (WiX 3.14.1)."""
 from pathlib import Path
-import argparse, hashlib, subprocess, uuid, xml.etree.ElementTree as E
+import argparse, hashlib, os, subprocess, uuid, xml.etree.ElementTree as E
 import re
 from collections import Counter
 from package_release import version, records
@@ -33,6 +33,8 @@ def setup_options(product, target, install, output):
     location=add(product,'Property',Id='INSTALLFOLDER',Secure='yes')
     add(location,'RegistrySearch',Id='PreviousInstallFolder',Root='HKCU',Key='Software\\Tern\\Installer',Name='InstallLocation',Type='raw',Win64='yes')
     add(product,'Property',Id='WIXUI_INSTALLDIR',Value='INSTALLFOLDER')
+    add(product,'Property',Id='TERNCHOSENFOLDER',Secure='yes')
+    add(product,'SetProperty',Id='INSTALLFOLDER',Value='[TERNCHOSENFOLDER]',After='AppSearch',Sequence='execute').text='TERNCHOSENFOLDER AND NOT Installed'
     add(product,'Property',Id='STARTMENUSHORTCUT',Value='1',Secure='yes')
     add(product,'Property',Id='DESKTOPSHORTCUT',Secure='yes')
     add(product,'Property',Id='WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT',Value='Launch Tern')
@@ -53,12 +55,33 @@ def setup_options(product, target, install, output):
     for id,directory,level,prop in [('StartMenu',menu,1,'STARTMENUSHORTCUT'),('Desktop',desktop,2,'DESKTOPSHORTCUT')]:
         feature=add(product,'Feature',Id=id+'Feature',Title=id+' shortcut',Level=level,AllowAdvertise='no')
         add(feature,'Condition',Level='1').text=prop+' = "1"'
-        add(feature,'Condition',Level='2').text='NOT '+prop
+        add(feature,'Condition',Level='2').text=prop+' <> "1"'
         component=add(directory,'Component',Id=id+'ShortcutComponent',Guid=str(uuid.uuid5(uuid.NAMESPACE_URL,'https://tern.local/msi/shortcut/'+id)).upper(),Win64='yes')
         add(component,'RegistryValue',Root='HKCU',Key='Software\\Tern\\Installer',Name=id+'Shortcut',Type='integer',Value='1',KeyPath='yes')
         add(component,'Shortcut',Id=id+'Shortcut',Name='Tern',Target='[INSTALLFOLDER]Tern.exe',WorkingDirectory='INSTALLFOLDER',Advertise='no',Icon='TernIcon.ico',IconIndex='0')
         if id=='StartMenu': add(component,'RemoveFolder',Id='RemoveTernStartMenuFolder',On='uninstall')
         add(feature,'ComponentRef',Id=id+'ShortcutComponent')
+
+def build_wizard(wix, folder):
+    repo = Path(__file__).resolve().parents[1]
+    ui = repo/'tools/installer'
+    sdk = wix.resolve()/'sdk'
+    framework = Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319'
+    assembly = folder/'TernWizard.dll'
+    embedded = folder/'TernWizard.EmbeddedUI.dll'
+    dtf = sdk/'Microsoft.Deployment.WindowsInstaller.dll'
+    config = folder/'EmbeddedUI.config'
+    config.write_text('<configuration><startup useLegacyV2RuntimeActivationPolicy="true">'
+                      '<supportedRuntime version="v4.0"/></startup></configuration>', encoding='utf-8')
+    assets = [ui/'Wizard.xaml', ui/'coast.png', repo/'src/Tern.Desktop/Assets/tern.png', repo/'LICENSE']
+    subprocess.run([framework/'csc.exe', '/nologo', '/target:library', '/optimize+', '/out:'+str(assembly),
+                    '/reference:'+str(dtf), '/reference:System.Xaml.dll', '/reference:System.Windows.Forms.dll',
+                    *['/reference:'+str(framework/'WPF'/name) for name in
+                      ('WindowsBase.dll', 'PresentationCore.dll', 'PresentationFramework.dll')],
+                    *['/resource:'+str(asset)+','+asset.name for asset in assets],
+                    ui/'Wizard.cs', ui/'Embedded.cs', ui/'Cleanup.cs'], check=True)
+    subprocess.run([sdk/'MakeSfxCA.exe', embedded, sdk/'x64/sfxca.dll', assembly, dtf, config], check=True)
+    return embedded
 
 def build(payload, output, wix):
     payload=payload.resolve();output=output.resolve()
@@ -84,6 +107,10 @@ def build(payload, output, wix):
     dirs={'':install}; feature=add(product,'Feature',Id='Complete',Title='Tern',Level='1')
     feature.set('Absent','disallow')
     setup_options(product,target,install,output)
+    embedded = build_wizard(wix, output.parent)
+    add(add(product, 'UI'), 'EmbeddedUI', Id='TernWizard', SourceFile=str(embedded), SupportBasicUI='yes')
+    add(product, 'CustomAction', Id='TernSetupCommitted', Property='TernFinished', Value='1')
+    add(add(product, 'InstallExecuteSequence'), 'Custom', Action='TernSetupCommitted', After='InstallFinalize').text='1'
     for path in sorted(payload.rglob('*')):
         if path.is_symlink(): raise RuntimeError('Links are not allowed in MSI payload')
         if not path.is_file(): continue

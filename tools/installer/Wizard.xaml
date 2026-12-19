@@ -1,0 +1,67 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Tern Setup"
+ FontFamily="Segoe UI" FontSize="15" Foreground="#13253d" WindowStyle="None" ResizeMode="NoResize"
+ Width="860" Height="568" WindowStartupLocation="CenterScreen" Background="Transparent" AllowsTransparency="True">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Background" Value="White"/>
+   <Setter Property="Foreground" Value="#21354c"/>
+   <Setter Property="BorderBrush" Value="#ccd6e0"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="FontSize" Value="14"/>
+   <Setter Property="Padding" Value="17,8"/>
+   <Setter Property="MinWidth" Value="98"/>
+   <Setter Property="Margin" Value="5,0"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border Name="Surface" Background="{TemplateBinding Background}" CornerRadius="7"
+       BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" Padding="{TemplateBinding Padding}">
+       <ContentPresenter Name="Label" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".83"/></Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".65"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#142941"/><Setter TargetName="Surface" Property="BorderThickness" Value="2"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False">
+        <Setter TargetName="Surface" Property="Background" Value="#e2e8ee"/>
+        <Setter TargetName="Surface" Property="BorderBrush" Value="#e2e8ee"/>
+        <Setter TargetName="Label" Property="TextElement.Foreground" Value="#526078"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+ </Window.Resources>
+ <Viewbox>
+ <Grid Width="860" Height="568">
+  <Grid.Clip><RectangleGeometry Rect="0,0,860,568" RadiusX="15" RadiusY="15"/></Grid.Clip>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="244"/><ColumnDefinition/></Grid.ColumnDefinitions>
+  <Grid Background="#12233c">
+   <Image Name="Coast" VerticalAlignment="Bottom" Width="244" Height="288"/>
+   <StackPanel Margin="32">
+    <StackPanel Orientation="Horizontal">
+     <Border CornerRadius="10" BorderBrush="#506178" BorderThickness="1"><Image Name="Logo" Width="39" Height="39"/></Border>
+     <TextBlock Text="Tern" Margin="12,0" FontSize="26" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    </StackPanel>
+    <StackPanel Name="Steps" Margin="0,30,0,0"/>
+   </StackPanel>
+  </Grid>
+  <Grid Grid.Column="1" Background="White">
+   <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="78"/></Grid.RowDefinitions>
+   <ScrollViewer Name="Scroll" VerticalScrollBarVisibility="Auto" Margin="44,46,32,8" Padding="0,0,12,0">
+    <StackPanel Name="Body"/>
+   </ScrollViewer>
+   <Button Name="Dismiss" Content="×" AutomationProperties.Name="Close" FontSize="21" MinWidth="34" Padding="0"
+     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10" BorderBrush="Transparent"/>
+   <Border Grid.Row="1" Background="#f7f9fb" BorderThickness="0,1,0,0" BorderBrush="#e6ebf0" Padding="26,19">
+    <DockPanel LastChildFill="False">
+     <Button Name="Cancel" Content="Cancel" Padding="5,8" Background="Transparent" BorderBrush="Transparent" MinWidth="56"/>
+     <StackPanel Name="Actions" DockPanel.Dock="Right" Orientation="Horizontal"/>
+    </DockPanel>
+   </Border>
+  </Grid>
+ </Grid>
+ </Viewbox>
+</Window>
