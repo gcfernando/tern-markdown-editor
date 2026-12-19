@@ -66,6 +66,11 @@ public partial class MainWindow
         var analysis = tab is null ? null : CurrentDocumentAnalysis(tab);
         var enabled = _shell.Settings.HybridSourceEnabled;
         _colorizer.HybridEnabled = enabled;
+        if (_colorizer.UseGfm != (tab?.Profile >= MarkdownProfile.Gfm))
+        {
+            _colorizer.UseGfm = tab?.Profile >= MarkdownProfile.Gfm;
+            force = true;
+        }
         if (!force && ReferenceEquals(_hybridAnalysis, analysis)) return;
         _hybridAnalysis = analysis;
         var items = new List<SourceDecoration>();
@@ -113,7 +118,7 @@ public partial class MainWindow
                 items.Add(new(image.Range.Start, image.Range.Length, image.Line,
                     () => new SourceImageThumbnail(resolver, image.Destination, image.Alt)));
             _hybridSource.SetContent(items, () => !_windowClosed && _shell.Settings.HybridSourceEnabled
-                && ReferenceEquals(tab, _shown) && tab.Session.IsCurrent(revision));
+                && ReferenceEquals(tab, _shown) && tab.Session.IsCurrent(revision) && tab.Profile == analysis.Profile);
         }
         else _hybridSource.SetContent([], () => false);
         RefreshHybridCaret();

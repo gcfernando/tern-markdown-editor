@@ -117,6 +117,7 @@ public static class CommandIds
     public const string TableSortAscending = "format.table.sortAscending";
     public const string TableSortDescending = "format.table.sortDescending";
     public const string TableFormat = "format.table.format";
+    public const string MathEquation = "format.mathEquation";
     public const string InsertImage = "insert.image";
     public const string Paragraph = "format.paragraph";
     public const string Heading1 = "format.heading1";
@@ -797,6 +798,7 @@ public sealed class CommandRegistry
         new(CommandIds.TableSortAscending, "Sort Rows Ascending", "Format"),
         new(CommandIds.TableSortDescending, "Sort Rows Descending", "Format"),
         new(CommandIds.TableFormat, "Format Table", "Format"),
+        new(CommandIds.MathEquation, "Math Equation…", "Format"),
         new(CommandIds.InsertCodeBlock, "Insert Code Block", "Insert"),
         new(CommandIds.FormatCodeBlock, "Format Code Block", "Format"),
         new(CommandIds.InsertRule, "Insert Horizontal Rule", "Insert"),

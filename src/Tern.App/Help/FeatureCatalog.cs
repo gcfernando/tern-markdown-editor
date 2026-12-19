@@ -135,6 +135,7 @@ public static partial class FeatureCatalog
 
     private static string Prerequisite(CommandDefinition c) => c.Id switch
     {
+        CommandIds.MathEquation => "Open an editable note. Select Extended Markdown in the status bar and choose Apply style.",
         CommandIds.OpenUrl => "Use a public HTTP or HTTPS Markdown/plain-text address or public GitHub file link with an internet connection. A server on this computer is also supported: start it first and use localhost, 127.0.0.1 or ::1. Sign-in-only files and other private network addresses are not supported.",
         CommandIds.LibraryRecent => "Available without an open document or workspace. Previously opened workspaces, saved files and URL references appear here.",
         CommandIds.LibraryFiles => "Open a folder or workspace to browse its tree. A workspace is not required: Open Folder browses an ordinary folder.",
@@ -184,6 +185,7 @@ public static partial class FeatureCatalog
 
     private static string Explain(CommandDefinition c) => c.Id switch
     {
+        CommandIds.MathEquation => "Create or edit a formula in Math Studio. Build visually, type a calculator expression, choose a formula from the library or enter LaTeX. Everything stays on your computer.",
         CommandIds.LibraryFiles => "Show All Files in the Library to browse open folders and workspaces, expand folders and open documents.",
         CommandIds.LibraryRecent => "Choose File → Open Recent → More… for the full list of recent local files in a separate window. Filter by name or path and select available files, then choose Open. File warnings and errors describe availability problems. More… is disabled when file history is empty. Use the Recent view in the Library for saved files, workspaces and URL references.",
         CommandIds.LibrarySearch => "Show the latest workspace Search results in the Library. Run Search in Workspace to enter a new text query.",

@@ -23,13 +23,16 @@ public static partial class Formatting
     [GeneratedRegex(@"^(?<indent>[ \t]*)[-*+][ \t]+(?!\[[ xX]\][ \t])")]
     private static partial Regex BulletPrefix();
 
+    [GeneratedRegex(@"^(?<indent>[ \t]*)[-*+][ \t]+")]
+    private static partial Regex PlainBulletPrefix();
+
     [GeneratedRegex(@"^(?<indent>[ \t]*)\d{1,9}[.)][ \t]+")]
     private static partial Regex NumberedPrefix();
 
     [GeneratedRegex(@"^(?<indent>[ \t]*)[-*+][ \t]+\[[ xX]\][ \t]+")]
     private static partial Regex TaskPrefix();
 
-    public static bool HasLinePrefix(string line, LinePrefix kind) => PatternFor(kind).IsMatch(line);
+    public static bool HasLinePrefix(string line, LinePrefix kind, bool taskLists = true) => PatternFor(kind, taskLists).IsMatch(line);
 
     public static int HeadingLevel(string line) => AtxPrefix().Match(line).Groups["hashes"].Length;
 
@@ -202,7 +205,7 @@ public static partial class Formatting
         return new EditResult(edits, from, end - from);
     }
 
-    public static EditResult ToggleLinePrefix(string text, int start, int length, LinePrefix kind)
+    public static EditResult ToggleLinePrefix(string text, int start, int length, LinePrefix kind, bool taskLists = true)
     {
         var lines = new LineIndex(text);
         var first = lines.LineOf(start);
@@ -217,7 +220,7 @@ public static partial class Formatting
             targets.Add((first, lines.LineStart(first), text[lines.LineStart(first)..lines.LineEnd(text, first)]));
         }
 
-        var pattern = PatternFor(kind);
+        var pattern = PatternFor(kind, taskLists);
         var allHave = targets.All(t => pattern.IsMatch(t.Content));
         var edits = new List<TextEdit>();
         var number = 1;
@@ -235,7 +238,7 @@ public static partial class Formatting
                 if (kind != LinePrefix.Numbered && match.Success) continue;
                 var indentLength = LeadingWhitespace(target.Content);
                 // Switching list types replaces the old marker rather than stacking markers.
-                var existing = kind != LinePrefix.Quote ? ExistingListPrefix(target.Content) : null;
+                var existing = kind != LinePrefix.Quote ? ExistingListPrefix(target.Content, taskLists) : null;
                 var removeLength = existing?.Length - existing?.Groups["indent"].Length ?? 0;
                 var prefix = kind switch
                 {
@@ -330,17 +333,18 @@ public static partial class Formatting
         return new EditResult(edits, newStart, newEnd - newStart);
     }
 
-    private static Regex PatternFor(LinePrefix kind) => kind switch
+    private static Regex PatternFor(LinePrefix kind, bool taskLists) => kind switch
     {
         LinePrefix.Quote => QuotePrefix(),
-        LinePrefix.Bullet => BulletPrefix(),
+        LinePrefix.Bullet => taskLists ? BulletPrefix() : PlainBulletPrefix(),
         LinePrefix.Numbered => NumberedPrefix(),
         _ => TaskPrefix(),
     };
 
-    private static Match? ExistingListPrefix(string content)
+    private static Match? ExistingListPrefix(string content, bool taskLists)
     {
-        foreach (var pattern in new[] { TaskPrefix(), BulletPrefix(), NumberedPrefix() })
+        foreach (var pattern in taskLists ? new[] { TaskPrefix(), BulletPrefix(), NumberedPrefix() }
+                                         : new[] { PlainBulletPrefix(), NumberedPrefix() })
         {
             var m = pattern.Match(content);
             if (m.Success)
@@ -377,7 +381,8 @@ public static partial class ListContinuation
     /// Returns the edit for pressing Enter at <paramref name="caret"/>, or null when the caret is not inside a list item
     /// or quote (the editor should then insert a plain newline).
     /// </summary>
-    public static EditResult? OnEnter(string text, int caret, string newline, IReadOnlyList<CodeBlockInfo>? codeBlocks = null)
+    public static EditResult? OnEnter(string text, int caret, string newline, IReadOnlyList<CodeBlockInfo>? codeBlocks = null,
+        bool taskLists = true)
     {
         if (codeBlocks is not null && codeBlocks.Any(b => b.IsFenced && caret > b.Range.Start && caret < b.Range.End))
         {
@@ -393,12 +398,14 @@ public static partial class ListContinuation
         var item = ItemPrefix().Match(content);
         if (item.Success)
         {
-            if (caret - lineStart < item.Length)
+            // In CommonMark a bracketed marker is literal content, even on an otherwise empty line.
+            var prefixLength = taskLists ? item.Length : item.Length - item.Groups["task"].Length;
+            if (caret - lineStart < prefixLength)
             {
                 return null;
             }
 
-            var restOfLine = content[item.Length..];
+            var restOfLine = content[prefixLength..];
             if (restOfLine.Trim().Length == 0 && caret >= lineEnd)
             {
                 // Enter on an empty item ends the list: drop the marker, keep any quote prefix.
@@ -410,7 +417,7 @@ public static partial class ListContinuation
                 ? $"{int.Parse(item.Groups["number"].Value, System.Globalization.CultureInfo.InvariantCulture) + 1}{item.Groups["delim"].Value}"
                 : item.Groups["bullet"].Value;
             var prefix = item.Groups["indent"].Value + item.Groups["quote"].Value + marker + item.Groups["space"].Value
-                + (item.Groups["task"].Success ? "[ ] " : string.Empty);
+                + (taskLists && item.Groups["task"].Success ? "[ ] " : string.Empty);
             var insert = newline + prefix;
             return new EditResult([TextEdit.Insert(caret, insert)], caret + insert.Length, 0);
         }

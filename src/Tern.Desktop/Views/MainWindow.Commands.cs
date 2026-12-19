@@ -138,6 +138,7 @@ public partial class MainWindow
             (TitleBar, SearchBox),
             (Sidebar, WorkspaceAddButton),
             ((Control)TabStrip.Parent!, tabEntry),
+            (EmptyText, EmptyText.IsVisible ? EmptyText.GetVisualDescendants().OfType<Button>().FirstOrDefault() : null),
             (FindBar, FindBox),
             (EditorHost, Editor.TextArea),
             (PreviewHost, BrowserReading.IsVisible && BrowserReading.IsReady ? BrowserReading : Preview),
@@ -203,7 +204,8 @@ public partial class MainWindow
             var analysis = CurrentDocumentAnalysis(_shown);
             var result = Editor.TextArea.Selection.IsEmpty
                 && (analysis is not null || HasNoPossibleFenceBefore(text, Editor.CaretOffset))
-                ? ListContinuation.OnEnter(text, Editor.CaretOffset, newline, analysis?.CodeBlocks) : null;
+                ? ListContinuation.OnEnter(text, Editor.CaretOffset, newline, analysis?.CodeBlocks,
+                    taskLists: _shown.Profile >= MarkdownProfile.Gfm) : null;
             if (result is not null)
             {
                 ApplyEdit(result);
@@ -275,11 +277,11 @@ public partial class MainWindow
             Editor.Focus();
         }
         if (id == CommandIds.ToggleTaskAtCaret) { await ToggleTaskAtCaretAsync(); return; }
+        if (id == CommandIds.MathEquation) { await EditEquationAsync(); return; }
         if (id == CommandIds.InsertCodeBlock) { await InsertCodeBlockAsync(); return; }
         if (id == CommandIds.FormatCodeBlock) { await FormatCurrentCodeBlockAsync(); return; }
         if (TableEditingService.Handles(id)) { await EditTableAsync(id); return; }
         if (id is CommandIds.OpenUrl or CommandIds.AskAI && !RequireNetwork()) return;
-        if (id is CommandIds.NewFile or CommandIds.OpenFile or CommandIds.OpenFolder or CommandIds.OpenUrl) _welcomeIsOpen = false;
         if (id is CommandIds.CloseWorkspace or CommandIds.CloseAllWorkspaces) RememberCurrentDocumentView();
         if (id == CommandIds.InsertTable)
         {
@@ -328,7 +330,7 @@ public partial class MainWindow
             case CommandIds.MoveDocument when _shell.ActiveTab?.FilePath is { } movePath: await MoveWithPickerAsync(movePath); break;
             case CommandIds.DuplicateDocument when _shell.ActiveTab?.FilePath is { } copyPath:
                 await RunRelocationAsync(() => _shell.DuplicatePathAsync(copyPath), "Cannot duplicate"); break;
-            case CommandIds.NewFile: _shell.NewDocument(); break;
+            case CommandIds.NewFile: CreateBlankDocument(); break;
             case CommandIds.NewFromTemplate: await ShowStarterTemplatesAsync(); break;
             case CommandIds.OpenTodaysNote: await _shell.OpenTodaysNoteAsync(); break;
             case CommandIds.OpenUrl:
@@ -493,7 +495,7 @@ public partial class MainWindow
         var text = Editor.Document.Text;
         var analysis = CurrentDocumentAnalysis(_shown);
         var result = FormattingService.Execute(id, text, Editor.SelectionStart, Editor.SelectionLength,
-            analysis, _shown.Session.Format.NewLineText, _shell.Settings.TabSize, _shell.Settings.InsertSpacesForTab);
+            analysis, _shown.Session.Format.NewLineText, _shell.Settings.TabSize, _shell.Settings.InsertSpacesForTab, _shown.Profile);
         if (result is null) return;
         ApplyEdit(result);
         Editor.Focus();

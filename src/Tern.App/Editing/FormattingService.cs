@@ -20,8 +20,11 @@ public static class FormattingService
 
     /// <summary>Returns the edits for a formatting command, or null when it does not apply (unknown command, no task on the line).</summary>
     public static EditResult? Execute(string commandId, string text, int selectionStart, int selectionLength, MarkdownAnalysis? analysis, string newline = "\n",
-        int indentationSize = 2, bool insertSpaces = true)
+        int indentationSize = 2, bool insertSpaces = true, MarkdownProfile? profile = null)
     {
+        profile ??= analysis?.Profile;
+        var taskLists = profile != MarkdownProfile.CommonMark;
+        if (!taskLists && DocumentCommandPolicy.RequiresGfm(commandId)) return null;
         var start = Math.Clamp(selectionStart, 0, text.Length);
         var length = Math.Clamp(selectionLength, 0, text.Length - start);
         var marker = commandId switch { CommandIds.Bold => "**", CommandIds.Italic => "*",
@@ -44,8 +47,8 @@ public static class FormattingService
             CommandIds.HeadingUp => Formatting.StyleParagraphs(text, start, length, -1, relative: true),
             CommandIds.HeadingDown => Formatting.StyleParagraphs(text, start, length, 1, relative: true),
             CommandIds.ToggleQuote => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Quote),
-            CommandIds.ToggleBullet => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Bullet),
-            CommandIds.ToggleNumbered => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Numbered),
+            CommandIds.ToggleBullet => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Bullet, taskLists),
+            CommandIds.ToggleNumbered => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Numbered, taskLists),
             CommandIds.ToggleTask => Formatting.ToggleLinePrefix(text, start, length, LinePrefix.Task),
             CommandIds.InsertCodeBlock => InsertBlock(text, start, length, newline, code: true),
             CommandIds.InsertRule => InsertBlock(text, start, 0, newline, code: false),

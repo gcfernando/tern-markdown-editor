@@ -14,7 +14,7 @@ internal enum DialogSizeFamily
     MainWindow, GitHistory, KnowledgeAssistant, RelatedDocuments, RetainedTasks, ReportPreview,
     CodeLanguage, RecentFiles, ReportTemplates, NewReportTemplate, EditReportTemplate, Reset,
     DiagramInspector, ImageInspector, CreateFolder, CreateWorkspace, RenameFolder, RenameDocument,
-    NewFileName, NewFolderName, Confirmation, DestructiveConfirmation
+    NewFileName, NewFolderName, Confirmation, DestructiveConfirmation, MathStudio
 }
 
 internal readonly record struct DialogSize(double Width, double Height, int? X = null, int? Y = null, bool Maximized = false)

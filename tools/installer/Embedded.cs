@@ -84,8 +84,9 @@ namespace TernSetup
             {
                 var action = record.GetString(1);
                 if (action == "TernSetupCommitted") committed = true;
-                var text = record.FieldCount >= 2 ? record.GetString(2) : "";
-                if (!String.IsNullOrWhiteSpace(text)) Report(text);
+                // MSI descriptions can contain unexpanded fields such as File: [1], Directory: [9].
+                // Only use the action identifier to choose user-facing text.
+                Report(ProgressText(action, wizard.Mode));
             }
             if (type == InstallMessage.Progress && record.FieldCount >= 2)
             {
@@ -108,6 +109,52 @@ namespace TernSetup
                 return (MessageResult)result;
             }
             return MessageResult.None;
+        }
+
+        internal static string ProgressText(string action, Operation mode)
+        {
+            switch (action)
+            {
+                case "FindRelatedProducts":
+                case "AppSearch":
+                    return "Checking for an existing Tern installation…";
+                case "CostInitialize":
+                case "FileCost":
+                case "CostFinalize":
+                    return "Checking available disk space…";
+                case "InstallValidate":
+                case "InstallInitialize":
+                case "ProcessComponents":
+                    return "Checking which files need to change…";
+                case "RemoveExistingProducts":
+                    return "Removing the previous version of Tern…";
+                case "CreateFolders":
+                    return "Preparing folders for Tern…";
+                case "InstallFiles":
+                    return mode == Operation.Repair ? "Restoring Tern’s application files…" : "Copying Tern’s application files…";
+                case "RemoveFiles":
+                    return "Removing Tern’s application files…";
+                case "RemoveFolders":
+                    return "Removing empty Tern folders…";
+                case "CreateShortcuts":
+                    return "Setting up Tern shortcuts…";
+                case "RemoveShortcuts":
+                    return "Removing Tern shortcuts…";
+                case "WriteRegistryValues":
+                case "RemoveRegistryValues":
+                case "RegisterProduct":
+                case "PublishProduct":
+                case "PublishFeatures":
+                case "UnpublishFeatures":
+                    return "Updating Windows settings for Tern…";
+                case "InstallFinalize":
+                case "TernSetupCommitted":
+                    return "Finishing up…";
+                default:
+                    if (mode == Operation.Remove) return "Uninstalling Tern…";
+                    if (mode == Operation.Repair) return "Repairing Tern…";
+                    return "Installing Tern…";
+            }
         }
 
         void Report(string action)

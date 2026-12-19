@@ -12,7 +12,24 @@ Tern edits ordinary Markdown files on Windows with a native preview. Start with 
 
 **Ask & learn** uses the installed guides. Check **Use offline guides only** and choose **Find guide steps** to keep a question local. For an AI connection, read **What is shared?** and check the destination before choosing **Send question**. Under **Related installed guides**, choose a follow-up such as **First step** or **Troubleshoot**, review the question and submit it. Choose **New question** to clear the previous topic.
 
+Choose **Write an equation with Math Studio** under **Popular questions**, or search for **$$**, **New matrix**, **Compare all** or **Retry cleanup**. You can also ask “How do I type my own formula?” or “Why is Math Equation disabled?” in **Ask & learn** with offline guides selected.
+
+## Install, repair or uninstall on Windows
+
+Open the Tern MSI, choose the installation folder and shortcuts, then check the review page before installing. Your default Markdown app stays unchanged. If application files are missing, close Tern and reopen the same MSI. Choose **Repair** to restore those files while keeping your settings and AI connections.
+
+To remove Tern, save any drafts you want to keep as files, close Tern and choose **Uninstall** in the same MSI.
+
+- **No, keep my data** is selected by default. Choose this if you plan to reinstall and want to reuse your preferences and connections.
+- **Yes, delete all local Tern data** makes cleanup permanent once you confirm **Uninstall and delete data**. This removes settings, local metadata, history, indexes, caches, recovery copies, AI connections and Tern’s saved credentials in Windows Credential Manager for your Windows account.
+
+Saved documents, workspace files and online provider accounts remain. If the wizard lists items it could not remove or verify, close any remaining Tern windows and choose **Retry cleanup**. Check the result before assuming cleanup is complete.
+
 ## Interface and modes
+
+When no tabs are open, **Your writing space** offers a new document, files, folders, templates and up to five recent local documents. Hover over a recent name to check its full path. Choose **New Document** or press **Ctrl+N** to begin a blank note. Closing the last tab returns you to this screen without closing your workspace.
+
+An empty note still has a tab, so clearing its text keeps the editor visible. To revisit the introduction with tabs open, press **Ctrl+Shift+P** and choose **Tern Quick Start…**.
 
 If you are stuck, look up the message or symptom in [Troubleshooting Tern](troubleshooting.md) or choose **Troubleshooting** on the Help Center home page.
 
@@ -78,6 +95,57 @@ Normal **Paste** (`Ctrl+V`) converts HTML headings, lists, links, emphasis, code
 
 Scrollbar grips share a rounded appearance in Source, Reading, lists and scrolling forms, with colours that follow the theme and visible hover and pressed states. Whole-notch mouse-wheel input in pixel-scrolling views moves smoothly over a short 100 ms interval. Fractional wheel input and native touchpad gestures keep their usual platform handling, and lists that scroll by item retain their native units and virtualization. Use Shift-wheel for horizontal scrolling over wide content. Reduce Motion or disabled system animations makes optional wheel motion immediate. Scrollbar dragging, keyboard movement, Find and navigation take control immediately; in synchronized Split view, the latest wheel gesture controls the paired panes. These changes affect the view only, leaving note text and Undo history intact.
 
+## Write an equation with Math Studio
+
+Open an editable note, select the Markdown style in the status bar and apply **Extended**. Place the cursor where you want the equation, or select a formula you already typed. Choose **Format → Math Equation…**. Math Studio works offline.
+
+### Build your first fraction
+
+1. In **Build visually**, choose **Fraction**. Type `25` in the top box and `100` in the bottom box. Press Tab to move between boxes.
+2. To put a square root around the top number, select `25` and choose **Root**. Click the part you want to change in the preview. **Whole equation** returns to the complete expression.
+3. Choose **Within a sentence** to follow the text or **On its own line** to choose **Left**, **Center** or **Right** under **Align**. Select **Insert equation**. Tern adds the Markdown delimiters. Use **Ctrl+Z** in the document to undo the insertion in one step.
+
+**Shortcut** — Type `$$` in an editable Extended Markdown note to open Math Studio. Inserting replaces the two characters. Cancel leaves them in place so you can keep typing. The shortcut skips code and closing delimiters.
+
+### Change an existing equation
+
+Put the cursor inside the equation in Source and choose **Format → Math Equation…**. You can also double-click a standalone equation in the native preview. Change a field and choose **Update equation**. This replaces the original in one undoable edit. If the note, style or selection changes while you work, reopen the editor and check the target again.
+
+For a nested expression, click the part in the preview and use **Edit inside**. **Back to enclosing part** moves out one level. **Add to end** lets you continue after the expression.
+
+### Placement and saved preferences
+
+Tern centers ordinary display equations. Left and right alignment are saved in a TeX comment such as `% tern-align: left` inside the equation. Tern uses that choice in reading preview, HTML and PDF. Other readers may ignore the comment. Use **On its own line** for multiple lines. The alignment applies to every line.
+
+Math Studio remembers its window size and position, the last tab you selected, placement, alignment, library topic and custom matrix dimensions. Cancel leaves the document unchanged and keeps your preferences. Formula text and search terms are excluded from these settings. Existing equations open with their own placement and alignment. The `$$` shortcut starts a standalone equation.
+
+### Type your own formula or start from an example
+
+**Type or paste** accepts calculator notation. Try `sqrt(x^2 + 1)/(x + 2)`, `sum(i=1,n,i^2)` or `integral(0,1,x^2,x)`. For an ambiguous expression like `1/2x`, choose the preview that matches your intention. Use parentheses to show exactly what belongs above and below a fraction.
+
+**Formula library** lets you search by name, topic or input, such as radius. Choose **Area of a circle**, select **Customize formula** and enter `12` in **Radius**. The preview shows the formula with 12 in place of r. Leave a field blank to keep its original symbol. Changing a value updates every matching occurrence in the template. Use **Back to formulas** to browse again.
+
+Choose **Edit individual parts** if you want to change only one occurrence. To try a different template, search the 100 formulas by a topic such as percentage. The **Help** button gives a short example for the current tab.
+
+| What you want | What to try |
+| --- | --- |
+| A power or square root | In **Type or paste**, try `x²`, `2**3` or `√9`. Choose an example to edit it. **Undo** restores your previous expression. |
+| A sum or integral | Choose **Sum** or **Integral** in **Build visually**. Fill the limits and expression. For a more complex example, type `integral(0,1,x^2/sqrt(1+x^2),x)` in **Type or paste**. |
+| A matrix | In **Build visually**, choose **New matrix…**. Enter 1–10 rows and 1–10 columns, choose **Create matrix** and use Tab to fill the cells. |
+| An equation from another note | Paste one equation with its dollar signs into **Type or paste**. Check the preview before inserting. |
+| A LaTeX command | Open **LaTeX** and enter `\frac{3}{4}` without dollar signs. Tern supports a subset of LaTeX. |
+
+### If you cannot insert or update
+
+- **Command unavailable** — Make sure the note is editable and apply **Extended** to the active tab. Selecting a style for preview alone leaves commands unchanged.
+- **An input is marked** — Read its message. Fill required boxes, match brackets and choose a preview for ambiguous input. Other fields remain editable. Keep each equation within 10,000 characters.
+- **A number is rejected** — The bottom of a fraction and **Total** in a percentage must be nonzero. A selection count cannot exceed the number available. Named inputs can also contain symbols or expressions.
+- **The result looks unexpected** — Check grouping, signs and units. Numeric checks apply to numbers entered directly. Tern formats expressions without calculating answers or verifying mathematical claims.
+
+If a box needs attention, read the message under it. You can continue filling the other boxes. The preview returns after you correct the entry. For a matrix larger than two by two, choose **New matrix…**, enter the number of rows and columns, and select **Create matrix**.
+
+To revise an equation, place the cursor inside its Markdown and choose **Format → Math Equation…** again. Choose **Update equation** to replace it, or **Cancel** to keep the original. For complex expressions, choose **On its own line** for full mathematical layout. Inline math in Reading uses compact text.
+
 ## Advanced Source and Outline
 
 With GitHub or Extended Markdown, select your task lines and choose **Format → Checklist**. Click `[ ]` in Source to complete a task or `[x]` to reopen it. You can also press **Ctrl+Enter** on the task line or click its checkbox in Reading. Use **Undo** to reverse the edit and **Save** to keep it.
@@ -136,9 +204,15 @@ Inspector **Links → Unlinked mentions** finds title/alias text in documents th
 
 **Ctrl+Shift+P** opens the Command Palette. Try “make PDF” or “save a copy”. Star a command to keep it in **Favorites**. The category list includes **Suggested**, **Recent commands** and individual command groups. Unavailable commands explain what they need. Selecting one keeps the palette open.
 
-After you apply **Basic**, Tern disables table commands, checklists, task toggling and strikethrough for that document. To enable them, select **GitHub** or **Extended** in the status bar and choose **Apply style**. You can still type or paste text in Basic.
+After you apply **Basic**, Tern disables table commands, checklists, task toggling, strikethrough and **Edit tags** for that document. You can still type or paste text. Pressing Enter after `- [x] Review` starts a regular bullet and leaves the original marker intact. Apply **GitHub** or **Extended** to enable these commands and YAML front matter. When you switch tabs, the menus follow the style applied to the active document.
 
-Select the current Markdown profile in the status bar to compare styles for this document. **Compare all** shows feature counts from your current source and the styles that support each feature. Selecting a feature jumps to its first occurrence and keeps your chosen style. For example, Basic shows table separators as text and task markers as ordinary list text. Select GitHub or Extended to see the same content as a table and checkboxes. A zero count means the feature was absent. **Apply style** changes only this document’s rendering. **Cancel** leaves the original style in place.
+Select the Markdown style in the status bar and choose **Compare all**. The Markdown Style Explorer shows Basic, GitHub and Extended side by side. **Current** marks the applied style. **Selected** marks the style under review. **Recommended** marks the simplest style that supports the features Tern found, including unsaved edits. **Use recommendation** selects it for review. If analysis is paused for a large note, run full analysis first.
+
+Choose **In this document** to check your draft or **Differences** to see where the styles differ. **Unsupported** appears when the selected style cannot format a feature in your draft. Select a row to preview its first match. **Go to line** closes the comparison and takes you there without applying a style. **Show example** uses sample text, and **Your document** returns to the draft. Blank notes start with examples.
+
+Choose **Apply Basic**, **Apply GitHub** or **Apply Extended** to change the current document’s style. **Back to chooser** keeps your selection for review. **Cancel** leaves the original style in place. Your source and the default for new files stay unchanged.
+
+Menus, shortcuts, toolbar buttons and the command palette follow the active tab. **Basic** disables the Table submenu, Paste as Table, Checklist, Toggle Task at Cursor, Strikethrough and Edit tags. **GitHub** and **Extended** support those tools. Only **Extended** enables Math Equation. Editing still requires a writable note and some actions require a specific position, such as a cursor inside a table.
 
 **Change Save Encoding** checks whether the selected encoding can preserve your characters. Search by name, language or code page, or choose **More encodings**. **Apply on next save** leaves the existing file untouched until you save. **Reopen with Encoding** compares the current text with a sample read from disk. Save or discard edits before reopening. Tern checks the full file before replacing the open text.
 

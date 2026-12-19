@@ -30,6 +30,8 @@ public partial class MainWindow
             RefreshMenuCommand(item);
             item.Click += OnMenuCommandClick;
             context.Items.Add(item);
+            // Context menus live outside the window's logical command tree.
+            if (id == CommandIds.PasteTable) _formatControls.Add(item);
         }
         var tableMenu = new MenuItem { Header = "Table", Icon = MenuIconExtension.Create("table") };
         AutomationProperties.SetName(tableMenu, "Table editing commands");
@@ -39,6 +41,7 @@ public partial class MainWindow
             RefreshMenuCommand(item);
             item.Click += OnMenuCommandClick;
             tableMenu.Items.Add(item);
+            _formatControls.Add(item);
         }
         context.Items.Add(new Separator());
         context.Items.Add(tableMenu);

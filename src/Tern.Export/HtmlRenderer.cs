@@ -284,7 +284,12 @@ internal sealed partial class HtmlRenderer(SafeResourceResolver resolver, ImageE
             return;
         }
 
-        _html.Append("<div class=\"math-block\">");
+        _html.Append(node.Alignment switch
+        {
+            TableAlignment.Left => "<div class=\"math-block a-left\">",
+            TableAlignment.Right => "<div class=\"math-block a-right\">",
+            _ => "<div class=\"math-block\">"
+        });
         HtmlText.Escape(_html, result.ToPlainUnicode());
         _html.Append("</div>\n");
     }

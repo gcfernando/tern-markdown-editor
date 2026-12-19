@@ -402,10 +402,12 @@ public sealed class Release105Tests
     public async Task Dismissal_is_persistent_on_every_surface_and_replay_does_not_reset_it()
     {
         using var f = new DesktopFixture();
-        f.Shell.NewDocument(); f.Window.ShowFirstUse(); Pump(f.Window);
+        f.Window.FocusHome(); Pump(f.Window);
+        Assert.Empty(f.Shell.Tabs);
         var dismiss = f.Window.EmptyText.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Hide Quick Start tips"));
         dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump(f.Window);
         Assert.True((await f.WaitForSettingsAsync(settings => settings.OnboardingDismissed)).OnboardingDismissed);
+        f.Shell.NewDocument();
         await f.Window.RunCommandAsync(CommandIds.Welcome); Pump(f.Window);
         Assert.True(new SettingsStore(f.Shell.Paths.SettingsDirectory).Load().OnboardingDismissed);
         var overlay = f.Window.OverlayLayer;
@@ -413,7 +415,7 @@ public sealed class Release105Tests
         overlay.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "Hide Quick Start tips")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert.False(overlay.IsVisible);
         Assert.False(f.Window.FirstNoteChecklist.IsVisible);
-        f.Window.ShowFirstUse();
+        f.Window.FocusHome();
         Assert.False(f.Window.EmptyText.IsVisible);
         Assert.True(await f.Shell.CloseTabAsync(f.Shell.ActiveTab!)); Pump(f.Window);
         Assert.True(f.Window.EmptyText.IsVisible);
@@ -449,7 +451,7 @@ public sealed class Release105Tests
     [AvaloniaFact]
     public async Task Every_starter_template_and_sample_uses_CRLF_from_the_shared_entry_point()
     {
-        using var f = new DesktopFixture(); f.Shell.NewDocument(); f.Window.ShowFirstUse(); Pump(f.Window);
+        using var f = new DesktopFixture(); f.Window.FocusHome(); Pump(f.Window);
         for (var i = 0; i < StarterTemplates.All.Count; i++)
         {
             if (i > 0) await f.Window.RunCommandAsync(CommandIds.Welcome);

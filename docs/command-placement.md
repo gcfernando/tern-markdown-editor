@@ -79,6 +79,7 @@ A dash indicates that the command has no default shortcut or menu access key.
 | `format.table.deleteColumn` | Format > Table > Delete Column | Delete Column | - | - |
 | `format.table.deleteRow` | Format > Table > Delete Row | Delete Row | - | - |
 | `format.table.format` | Format > Table > Format Table | Format Table | - | Alt+Shift+F |
+| `format.mathEquation` | Format > Math Equation… | Math Equation… | - | - |
 | `format.table.moveLeft` | Format > Table > Move Column Left | Move Column Left | - | - |
 | `format.table.moveRight` | Format > Table > Move Column Right | Move Column Right | - | - |
 | `format.table.rowAbove` | Format > Table > Insert Row Above | Insert Row Above | - | - |

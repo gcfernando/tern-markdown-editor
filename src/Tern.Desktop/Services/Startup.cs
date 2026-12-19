@@ -29,11 +29,7 @@ public static class Startup
         await OfferRecoveryAsync(window, shell);
         _ = MarkdownUrlCache.PruneAsync(MarkdownUrlCache.Root(shell.Paths.StateDirectory));
         if (!window.IsVisible) return;
-        if (shell.Tabs.Count == 0)
-        {
-            shell.NewStartupDocument();
-            window.ShowFirstUse();
-        }
+        if (shell.Tabs.Count == 0) window.FocusHome();
     }
 
     public static async Task OpenArgumentsAsync(MainWindow window, ShellViewModel shell, IReadOnlyList<string> args)

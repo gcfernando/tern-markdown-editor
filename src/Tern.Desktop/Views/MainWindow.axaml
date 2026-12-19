@@ -214,6 +214,7 @@
             <Separator />
             <MenuItem Header="{DynamicResource Tern.Command.format.table.format}" Tag="format.table.format" Click="OnMenuCommandClick" />
           </MenuItem>
+          <MenuItem Header="{DynamicResource Tern.Command.format.mathEquation}" Tag="format.mathEquation" Click="OnMenuCommandClick" />
           <Separator />
           <MenuItem Icon="{views:MenuIcon text_collapse}" Header="Section">
             <MenuItem Header="{DynamicResource Tern.Command.nav.foldSection}" Tag="nav.foldSection" Click="OnMenuCommandClick" />
@@ -1033,7 +1034,7 @@
           <Button x:Name="StatusEncoding" Classes="flat" Padding="4,0" VerticalAlignment="Center" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Click="OnEncodingClick" AutomationProperties.Name="Change encoding" />
           <Button x:Name="StatusLineEnding" Classes="flat" Padding="4,0" VerticalAlignment="Center" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Click="OnLineEndingClick" AutomationProperties.Name="Line endings" />
           <Button x:Name="StatusProfile" Classes="flat" Padding="4,0" VerticalAlignment="Center" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Click="OnProfileClick" AutomationProperties.Name="Current document Markdown profile" />
-          <Button Classes="flat" Padding="4,0" Click="OnProtectionClick" AutomationProperties.Name="Document save and recovery details">
+          <Button x:Name="StatusProtection" Classes="flat" Padding="4,0" Click="OnProtectionClick" AutomationProperties.Name="Document save and recovery details">
             <TextBlock x:Name="StatusSaved" VerticalAlignment="Center" Foreground="{DynamicResource Tern.Muted}" TextTrimming="CharacterEllipsis" AutomationProperties.Name="Save state" />
           </Button>
         </WrapPanel>

@@ -30,19 +30,36 @@ internal abstract class MathBox
 internal sealed class MathTextBox : MathBox
 {
     private readonly FormattedText _text;
+    private readonly double _offset;
 
-    public MathTextBox(string text, Typeface typeface, double size)
+    public MathTextBox(string text, Typeface typeface, double size, double? axis = null)
     {
         _text = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, size, Brushes.Black);
         Width = _text.WidthIncludingTrailingWhitespace;
         Ascent = _text.Baseline;
         Descent = Math.Max(0, _text.Height - _text.Baseline);
+        // Advance width alone misses italic overhangs. Centre the painted glyphs in the
+        // same box used for fractions, matrices, hit testing and the selection outline.
+        if (text.Length > 0 && !char.IsWhiteSpace(text[0]) && !char.IsWhiteSpace(text[^1])
+            && _text.BuildGeometry(default)?.Bounds is { Width: > 0, Height: > 0 } ink)
+        {
+            Width = Math.Max(Width, ink.Width);
+            _offset = (Width - ink.Width) / 2 - ink.X;
+            // Line leading varies by face. Only the visible ink belongs in a stacked
+            // expression, otherwise the space above and below the bar is unequal.
+            _baseline = axis is double center ? ink.Center.Y + center : _text.Baseline;
+            Ascent = Math.Max(0, _baseline - ink.Top);
+            Descent = Math.Max(0, ink.Bottom - _baseline);
+        }
+        else _baseline = _text.Baseline;
     }
+
+    private readonly double _baseline;
 
     public override void Draw(DrawingContext context, Point origin, MathPaint paint)
     {
         _text.SetForegroundBrush(paint.Brush);
-        context.DrawText(_text, new Point(origin.X, origin.Y - Ascent));
+        context.DrawText(_text, new Point(origin.X + _offset, origin.Y - _baseline));
     }
 }
 

@@ -670,7 +670,7 @@ public sealed class QuickPicker : Border, IDismissibleOverlay
         _list.ScrollIntoView(_list.SelectedIndex);
     }
 
-    private void AcceptSelected()
+    internal void AcceptSelected()
     {
         if (State is PickerPresentationState.Results or PickerPresentationState.Error && _isCurrent?.Invoke() != false && _list.SelectedItem is PickerItem item)
         {

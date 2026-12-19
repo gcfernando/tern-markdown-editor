@@ -5,6 +5,11 @@
         xmlns:edit="using:AvaloniaEdit">
   <Styles.Resources>
     <x:Boolean x:Key="Tern.Scroll.SharedAppearance">True</x:Boolean>
+    <StreamGeometry x:Key="Tern.Icon.StyleBasic">M3,1 H13 V15 H3 Z M6,5 H10 M6,8 H10 M6,11 H8</StreamGeometry>
+    <StreamGeometry x:Key="Tern.Icon.StyleGitHub">M5,4 L1,8 L5,12 M11,4 L15,8 L11,12 M9,2 L7,14</StreamGeometry>
+    <StreamGeometry x:Key="Tern.Icon.StyleExtended">M1,5 L8,1 L15,5 L8,9 Z M1,8 L8,12 L15,8 M1,11 L8,15 L15,11</StreamGeometry>
+    <StreamGeometry x:Key="Tern.MenuIcon.equation">M3,2 H17 V6 H15 V4 H6 L12,10 L6,16 H15 V14 H17 V18 H3 V16 L9,10 L3,4 Z</StreamGeometry>
+    <StreamGeometry x:Key="Tern.Icon.StyleSupported">M2,8 L6,12 L14,4</StreamGeometry>
     <StreamGeometry x:Key="Tern.Icon.Close">M2,2 L14,14 M2,14 L14,2</StreamGeometry>
     <StreamGeometry x:Key="Tern.Icon.Trash">M2,4 H14 M6,2 H10 M4,4 L5,14 H11 L12,4 M7,6 V12 M9,6 V12</StreamGeometry>
     <StreamGeometry x:Key="Tern.Icon.NewDocument">M3,1 H10 L14,5 V15 H3 Z M10,1 V5 H14 M6,10 H12 M9,7 V13</StreamGeometry>

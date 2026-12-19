@@ -18,9 +18,11 @@ public static class DocumentCommandPolicy
         || id.StartsWith("format.table.", StringComparison.Ordinal);
 
     public static string? ProfileRestriction(string id, DocumentCommandContext context) =>
-        context.Profile == MarkdownProfile.CommonMark && RequiresGfm(id)
-            ? "Unavailable in Basic Markdown. Switch to GitHub or Extended in the status bar."
-            : null;
+        id == CommandIds.MathEquation && context.Profile != MarkdownProfile.Extended
+            ? "Math equations require Extended Markdown. Select Extended in the status bar and choose Apply style."
+            : context.Profile == MarkdownProfile.CommonMark && RequiresGfm(id)
+                ? "Unavailable in Basic Markdown. Switch to GitHub or Extended in the status bar."
+                : null;
 
     // Retained for existing hosts; opening a file never creates a pending conversion.
     public static bool RequiresCrlfSave(DocumentSession document) => false;

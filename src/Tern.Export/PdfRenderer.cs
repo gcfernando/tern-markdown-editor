@@ -1065,7 +1065,7 @@ internal sealed class PdfRenderer : IDisposable
         var text = result.IsError ? result.Source : result.ToPlainUnicode();
         var atoms = new List<Atom>();
         AddText(atoms, text, new TextStyle(false, !result.IsError, result.IsError, false, false, false, 0, 0));
-        ParagraphAtoms(atoms, _size * 1.1, result.IsError ? ErrorColor : _color, TableAlignment.Center);
+        ParagraphAtoms(atoms, _size * 1.1, result.IsError ? ErrorColor : _color, node.Alignment);
         _gap = _blockGap;
     }
 

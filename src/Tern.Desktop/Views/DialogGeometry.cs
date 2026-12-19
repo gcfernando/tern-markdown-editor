@@ -261,7 +261,7 @@ internal sealed class DialogGeometry
                 {
                     // Avalonia retains a canceled Close(result). Clear it so a later
                     // title-bar close cannot accidentally apply an abandoned choice.
-                    if (_window is MergeWindow)
+                    if (_window is MergeWindow or MathStudioWindow)
                     {
                         _clearingResult = true;
                         try { _window.Close(null); }

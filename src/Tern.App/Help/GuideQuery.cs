@@ -11,6 +11,25 @@ public static class GuideQuery
             && ControlLabels.TryGetValue(string.Join(' ', words.Where(w => w is not ("find" or "button" or "option" or "called" or "click" or "locate" or "control"))), out guide))
             return guide;
         bool Has(params string[] values) => values.Any(words.Contains);
+        if (Has("uninstall", "uninstalling") || Has("delete", "remove") && Has("local") && Has("data")) return "controls.uninstall";
+        if (Has("msi", "installer", "installing") || Has("repair", "install") && words.Count == 1) return "controls.setup";
+        if (Has("writing") && Has("space") || Has("start") && Has("screen")) return "controls.writing";
+        if (Has("format", "formatting", "commands") && Has("disabled", "greyed", "unavailable") && !Has("table", "tables", "math")) return "controls.stylecommands";
+        if (Has("double") && Has("dollar") || Has("dollars") && Has("two")) return "controls.mathedit";
+        if (Has("math", "maths", "equation", "equations", "formula", "formulas", "fraction", "denominator", "matrix", "latex", "integral", "percentage"))
+        {
+            if (Has("settings", "preferences", "remember")) return "controls.mathsettings";
+            if (Has("align", "alignment", "center", "centre", "left", "right", "inline", "multiline")) return "controls.mathlayout";
+            if (Has("zero", "invalid", "error", "denominator", "validation", "wrong") || Has("insert") && Has("disabled")) return "controls.mathvalidate";
+            if (Has("disabled", "unavailable", "greyed")) return "controls.stylecommands";
+            if (Has("edit", "update", "reopen", "change")) return "controls.mathedit";
+            if (Has("matrix", "sum", "integral")) return "controls.mathadvanced";
+            if (Has("latex")) return "controls.mathlatex";
+            if (Has("library", "percentage", "radius", "template")) return "controls.mathlibrary";
+            if (Has("type", "paste", "calculator", "own")) return "controls.mathtype";
+            if (Has("fraction", "root", "build", "nested")) return "controls.mathbuild";
+            return Tern.App.Commands.CommandIds.MathEquation;
+        }
         if (Has("tabs", "tab") && Has("close", "forget", "right") || Has("copy") && Has("path")) return "controls.tabmenu";
         if (Has("git") && Has("filter", "author", "older")) return "controls.gitfilter";
         if (Has("retry") && Has("explore") || Has("retained") && Has("task", "tasks")) return "controls.retained";
@@ -95,7 +114,23 @@ public static class GuideQuery
         Add("shortcutkeys", "Shortcut recorder", "Record shortcut", "Inactive shortcuts", "Keyboard shortcuts editor");
         Add("dismiss", "Dismiss All", "Dismiss activity");
         Add("about", "Licenses and privacy", "Guides and licenses", "Third-party licences");
-        Add("styles", "Compare all", "Compare a feature", "Apply style", "Current document Markdown profile");
+        Add("styles", "Compare all", "Compare a feature", "Apply style", "Current document Markdown profile",
+            "Markdown Style Explorer", "Use recommendation", "In this document", "Show example", "Back to chooser",
+            "Apply Basic", "Apply GitHub", "Apply Extended", "Differences", "Unsupported");
+        Add("setup", "Windows installer", "Repair Tern", "Install Tern");
+        Add("uninstall", "Uninstall", "No, keep my data", "Yes, delete all local Tern data", "Uninstall and delete data", "Retry cleanup");
+        Add("writing", "Your writing space", "Tern Quick Start");
+        Add("stylecommands", "Disabled formatting commands");
+        Add("mathbuild", "Build visually", "Fraction", "Root", "Power", "Subscript", "Brackets", "More symbols",
+            "Add to end", "Edit inside", "Back to enclosing part", "Whole equation");
+        Add("mathtype", "Type or paste", "Calculator notation", "1/2x");
+        Add("mathlibrary", "Formula library", "Area of a circle", "Customize formula", "Edit individual parts", "Back to formulas");
+        Add("mathadvanced", "Sum", "Integral", "Matrix", "New matrix", "Create matrix");
+        Add("mathlatex", "LaTeX");
+        Add("mathlayout", "Within a sentence", "On its own line", "Align equation");
+        Add("mathedit", "$$", "Insert equation", "Update equation");
+        Add("mathvalidate", "Equation validation", "Zero denominator");
+        Add("mathsettings", "Math Studio settings");
         Add("examples", "Show this tool", "Walk me through", "Skip tutorial", "Exit walkthrough", "Return to guides", "Try a sample document");
         Add("helpactions", "Copy feedback template", "One step at a time", "Mark completed", "Show me where", "Try in a new note");
         Add("smallhelp", "Show guidance", "How to use", "Learn how to use");
@@ -190,7 +225,7 @@ public static class GuideQuery
         // These button names consist entirely of words normally removed from questions.
         if (string.Equals(text?.Trim(), "Show me where", StringComparison.OrdinalIgnoreCase)) return ["show", "me", "where"];
         if (string.Equals(text?.Trim(), "How to use", StringComparison.OrdinalIgnoreCase)) return ["how", "to", "use"];
-        var words = Tokens(text, cancellationToken);
+        var words = Tokens(text?.Replace("$$", " double dollar ", StringComparison.Ordinal), cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (words.Contains("ai", StringComparer.Ordinal) && words.Any(w => w is "benefit" or "benefits" or "advantage" or "advantages" or "disadvantage" or "disadvantages"))
             return ["ai"];

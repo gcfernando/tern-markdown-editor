@@ -73,6 +73,7 @@ internal sealed class HelpCenterHome : UserControl
             Topic("Write and save my first note", "beginner.write"),
             Topic("Create a checklist and mark tasks done", "help.checklist"),
             Topic("Insert a table", CommandIds.InsertTable),
+            Topic("Write an equation with Math Studio", CommandIds.MathEquation),
             Topic("Add a picture", "beginner.images"),
             Topic("Export a PDF", "beginner.pdf"),
             Topic("Change a keyboard shortcut", "help.shortcuts")));

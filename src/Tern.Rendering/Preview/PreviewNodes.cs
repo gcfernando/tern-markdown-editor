@@ -157,7 +157,10 @@ public sealed record FootnoteNode(SourceLocation Source, string Label, int Numbe
 public sealed record FootnoteSectionNode(SourceLocation Source, IReadOnlyList<FootnoteNode> Items) : BlockNode(Source);
 
 /// <summary>A display math block. Render it with <see cref="Tern.Rendering.Mathematics.MathText.Render"/>.</summary>
-public sealed record MathBlockNode(SourceLocation Source, string Latex) : BlockNode(Source);
+public sealed record MathBlockNode(SourceLocation Source, string Latex) : BlockNode(Source)
+{
+    public TableAlignment Alignment { get; init; } = TableAlignment.Center;
+}
 
 /// <summary>A diagram fence such as <c>mermaid</c>. Parse it with <see cref="Tern.Rendering.Mermaid.MermaidDiagram.TryParse"/>.</summary>
 public sealed record DiagramNode(SourceLocation Source, string DiagramType, string DiagramSource) : BlockNode(Source);

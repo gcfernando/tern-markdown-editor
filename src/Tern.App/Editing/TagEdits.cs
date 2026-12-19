@@ -9,6 +9,8 @@ public static class TagEdits
 {
     public static TextEdit? Create(string source, MarkdownAnalysis analysis, string input, string newline)
     {
+        // Basic treats YAML as document text. Inserting a new block could duplicate existing metadata.
+        if (analysis.Profile < MarkdownProfile.Gfm) return null;
         var tags = input.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
             .Select(t => t.TrimStart('#')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (tags.Any(t => t.Length > 80 || !t.All(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '/' or ' '))) return null;

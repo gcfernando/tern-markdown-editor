@@ -2,6 +2,14 @@
 
 ## Help Center review for 1.0.8 development
 
+### December 19 writing and setup update
+
+The default registry now provides **426 installed articles** covering **139 commands** and **106 Controls and tools guides**, among other topics. The 13 additional workflow guides cover installation and repair, optional uninstall cleanup, the start screen, disabled formatting commands and nine Math Studio tasks. The Math Equation command has its own guide.
+
+`HelpInteractionTests` checks all **457 control labels and search phrases** in both local Help paths. It also checks ten questions about setup, writing and equations, including “What does $$ do?” and “Why is Insert equation disabled?”. These checks compare the first reference result and the first step returned by offline Ask & learn. They do not measure the accuracy of online answers.
+
+### December 18 baseline
+
 The installed catalog was inspected with the default command registry. A topic can cover several controls, such as the Open, Done and All task filters. These counts describe the catalog and its connections to the application.
 
 | Area | Scope checked | Evidence |

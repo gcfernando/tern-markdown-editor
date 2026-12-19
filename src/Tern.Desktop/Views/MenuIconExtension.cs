@@ -106,6 +106,7 @@ public sealed class MenuIconExtension(string name) : MarkupExtension
             CommandIds.TableSortAscending => "text_sort_ascending",
             CommandIds.TableSortDescending => "text_sort_descending",
             CommandIds.TableFormat => "table_settings",
+            CommandIds.MathEquation => "equation",
             CommandIds.FoldSection => "chevron_up_down",
             CommandIds.MoveSectionUp => "arrow_up",
             CommandIds.MoveSectionDown => "arrow_down",

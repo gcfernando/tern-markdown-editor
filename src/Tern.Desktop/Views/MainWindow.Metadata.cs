@@ -11,9 +11,12 @@ namespace Tern.Desktop.Views;
 public partial class MainWindow
 {
     private bool _editingMetadata;
+    private bool CanEditTags() => !_shell.IsBusy && _shown is
+        { IsReadOnly: false, IsContentPending: false, Profile: >= Tern.Markdown.MarkdownProfile.Gfm };
+
     private async void OnEditTagsClick(object? sender, RoutedEventArgs e)
     {
-        if (_editingMetadata || _shown is not { IsReadOnly: false } tab) return;
+        if (_editingMetadata || _shown is not { } tab || !CanEditTags()) return;
         _editingMetadata = true;
         try
         {

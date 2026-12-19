@@ -644,9 +644,15 @@ internal sealed class BlockFactory
             return SourceBox(node.Latex, "Math error: " + result.ErrorMessage);
         }
 
-        var math = new MathControl { MathFontSize = _fontSize * 1.25, Result = result, HorizontalAlignment = HorizontalAlignment.Center };
+        var alignment = node.Alignment switch
+        {
+            TableAlignment.Left => HorizontalAlignment.Left,
+            TableAlignment.Right => HorizontalAlignment.Right,
+            _ => HorizontalAlignment.Center
+        };
+        var math = new MathControl { MathFontSize = _fontSize * 1.25, Result = result, HorizontalAlignment = alignment };
         AutomationProperties.SetName(math, "Math formula: " + node.Latex);
-        var host = new FitScroller(math) { HorizontalAlignment = HorizontalAlignment.Center };
+        var host = new FitScroller(math) { HorizontalAlignment = alignment };
         var wrapper = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
         wrapper.Children.Add(host);
         return wrapper;

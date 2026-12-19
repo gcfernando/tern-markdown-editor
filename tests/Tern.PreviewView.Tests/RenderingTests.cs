@@ -36,6 +36,82 @@ public class RenderingTests
         """;
 
     [AvaloniaFact]
+    public void Multiline_math_repositions_shorter_rows_when_alignment_changes()
+    {
+        var (window, view) = Harness.Show(Harness.Build("$$\n123456789\\\\1\n$$\n"));
+        try
+        {
+            var math = Assert.Single(Harness.All<MathControl>(view));
+            math.MathFontSize = 34;
+            var width = math.ContentSize.Width;
+            math.MathFontSize = 51;
+            Assert.True(math.ContentSize.Width > width * 1.4);
+            var positions = new List<int>();
+            foreach (var direction in new[] { Avalonia.Layout.HorizontalAlignment.Left,
+                Avalonia.Layout.HorizontalAlignment.Center, Avalonia.Layout.HorizontalAlignment.Right })
+            {
+                math.HorizontalAlignment = direction;
+                using var frame = Harness.Capture(window);
+                Assert.NotNull(frame);
+                var area = Harness.RegionOf(math, window);
+                var row = area.Y + area.Height * 3 / 4;
+                var ink = Enumerable.Range(0, area.Width).Where(x => Harness.NonBackgroundPixels(
+                    frame, new PixelRect(area.X + x, row - 5, 1, area.Bottom - row + 5)) > 0).ToArray();
+                Assert.NotEmpty(ink);
+                positions.Add(ink[0]);
+            }
+            Assert.True(positions[0] + 30 < positions[1] && positions[1] + 30 < positions[2], string.Join(", ", positions));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Percentage_fraction_has_even_clearance_around_the_rule()
+    {
+        var (window, view) = Harness.Show(Harness.Build("$$\n\\frac{x}{y}\n$$\n"));
+        try
+        {
+            var math = Assert.Single(Harness.All<MathControl>(view));
+            foreach (var size in new[] { 34, 51 })
+            {
+                math.MathFontSize = size;
+                using var frame = Harness.Capture(window);
+                Assert.NotNull(frame);
+                var area = Harness.RegionOf(math, window);
+                var gaps = new List<int>();
+                int previous = -1;
+                for (int y = area.Y; y < area.Bottom; y++)
+                {
+                    if (Harness.NonBackgroundPixels(frame, new PixelRect(area.X, y, area.Width, 1)) == 0) continue;
+                    if (previous >= 0 && y > previous + 1) gaps.Add(y - previous - 1);
+                    previous = y;
+                }
+                Assert.Equal(2, gaps.Count);
+                Assert.InRange(Math.Abs(gaps[0] - gaps[1]), 0, 2);
+                Assert.All(gaps, gap => Assert.InRange(gap, 2, size / 5));
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void MathBlock_Alignment_moves_the_rendered_equation_across_the_page()
+    {
+        var (window, view) = Harness.Show(Harness.Build(
+            "$$\n% tern-align: left\n\\frac{5}{3}\n$$\n\n$$\n\\frac{5}{3}\n$$\n\n$$\n% tern-align: right\n\\frac{5}{3}\n$$\n"));
+        try
+        {
+            var formulas = Harness.All<MathControl>(view).OrderBy(m => m.TranslatePoint(default, window)!.Value.Y).ToArray();
+            Assert.Equal(3, formulas.Length);
+            Assert.All(formulas, m => Assert.False(m.Result!.IsError));
+            var positions = formulas.Select(m => m.TranslatePoint(default, window)!.Value.X).ToArray();
+            Assert.True(positions[1] - positions[0] > 50 && positions[2] - positions[1] > 50, string.Join(", ", positions));
+            Assert.InRange(Math.Abs(positions[1] - (positions[2] + positions[0]) / 2), 0, 2);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void MathBlock_HasBoundsAndDrawsPixels()
     {
         var (window, view) = Harness.Show(Harness.Build("$$\n\\frac{a+b}{\\sqrt{c}} = \\sum_{i=0}^{n} x_i^2\n$$\n"));

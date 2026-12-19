@@ -5,6 +5,7 @@
 ## Windows setup and uninstall
 
 - The redesigned MSI wizard shows your progress through setup. Choose the installation folder and shortcuts on one page, then review your choices before installing. Your default Markdown app stays the same.
+- Installation, repair and uninstall now show plain-language progress messages such as “Removing Tern’s application files…” instead of Windows Installer placeholders like `[1]` and `[9]`.
 - Reopen the same MSI to **Repair** or **Uninstall** Tern. Repair restores application files and keeps your settings and AI connections.
 - Uninstall defaults to **No, keep my data** so you can reuse your settings and connections if you reinstall Tern.
 - **Save your drafts and close Tern before deleting data.** Choose **Yes, delete all local Tern data**, then **Uninstall and delete data** to permanently remove settings, local metadata, history, indexes, caches, recovery copies, AI connections and Tern’s saved credentials from Windows Credential Manager for your Windows account.
@@ -12,19 +13,29 @@
 
 The unsigned test build was checked through the Review page. Installation, repair and removal were tested with a separate sample package. Cleanup tests used temporary files. Deletion of live AI credentials remains unverified.
 
+## Your writing space
+
+- **Your writing space** appears only when no document tabs are open. If startup opens or restores no documents, Tern shows this screen without creating a blank tab.
+- Choose **New Document**, open files or a folder, or start from a template. **Recent documents** lists up to five local files with the date you last opened each one. Hover over a name to see its full path.
+- New documents receive keyboard focus so you can start typing immediately. If you create a document in Reading mode, Tern switches to Source.
+- Clearing all the text in a document keeps the editor visible. Closing the last tab brings back **Your writing space** and keeps your workspace open.
+- To review the tips while a document is open, press **Ctrl+Shift+P** and choose **Tern Quick Start…**.
+
 ## Help Center
 
 - Choose **Help → Learn Tern…** to search offline by task or control name, browse common questions or start a learning course.
 - Read all steps together or choose **One step at a time**. Course progress is stored locally. Where available, **Show me where** reveals the command in the main menu without running it.
-- **Controls and tools** includes 93 guides. Search for a button or shortcut such as **Inspect image**, **Review anchor updates**, **Retry saving** or **Shift+Insert**. The guides also cover tab gestures, workspace searches, report review, connection setup and print options.
-- All 412 installed topics explain what you need before you start, which steps to follow, what to expect and how to troubleshoot problems. Updated guides explain why checklists are unavailable in Basic Markdown and where to find Git revisions.
+- New **Controls and tools** guides cover Windows setup and cleanup, the start screen, disabled formatting commands and Math Studio. Search for a button or shortcut such as **Inspect image**, **Review anchor updates**, **Retry saving** or **Shift+Insert**. The guides also cover tab gestures, workspace searches, report review, connection setup and print options.
+- Installed topics explain what you need before you start, which steps to follow, what to expect and how to troubleshoot problems. Updated guides explain why checklists are unavailable in Basic Markdown and where to find Git revisions.
 - Offline search and **Ask & learn** now distinguish **Retry save** for a document from **Retry saving** for a kept Explore task. Searching for **Clear discarded drafts** explains that clearing also removes drafts hidden by the current filter.
 - In-dialog tips now explain how to count the header row when inserting a table, save a shortcut changed through Settings and choose between inserting or copying an MCP answer.
 - Recovery and Explore guides explain which copy each action keeps, when an action permanently discards work and how to cancel. The merge guide explains when **Rebuild result** replaces manual edits.
 - Guides and **Ask & learn** can explain why a command is unavailable in the current document. These checks stay on your computer. Choose **Use offline guides only** for local answers.
 - Open **Activity help** from Session activity. In an article, expand **I still need help** to copy a feedback template for the version and topic. Copying sends nothing.
 
-The [Help coverage report](BEGINNER_REVIEW_VALIDATION.md) records checks for 402 search phrases and control labels across both local Help paths, plus steps and tips for 27 dialog categories.
+The [Help coverage report](BEGINNER_REVIEW_VALIDATION.md) covers 426 installed articles, including 106 **Controls and tools** guides. The checks compare 457 search phrases and control labels across both local Help paths.
+
+Choose **Write an equation with Math Studio** under **Popular questions** or search for **$$**, **New matrix**, **Use recommendation** or **Retry cleanup**. Inside Math Studio, **Help** now explains the current tab.
 
 ## Keyboard shortcuts
 
@@ -53,11 +64,31 @@ The [Help coverage report](BEGINNER_REVIEW_VALIDATION.md) records checks for 402
 
 ## Markdown styles and feature comparison
 
-- Select the Markdown style in the status bar to compare **Basic (CommonMark)**, **GitHub (GFM)** and **Extended**. Tern recommends a style based on the current document, including unsaved edits.
-- **Compare all** shows how many times each of 15 features appears and which styles support it. Selecting a feature keeps your chosen style and jumps to the first match in the preview. Switch styles to see how the same content renders. If analysis is paused for a large note, run full analysis first.
-- **Apply style** changes only the current document’s rendering and available commands. Your source text and default style stay unchanged.
-- Applying **Basic** disables the Table submenu, **Paste as Table**, **Checklist**, **Toggle Task at Cursor** and **Strikethrough**. The same restrictions apply to toolbar buttons, context menus, the command palette and keyboard shortcuts. Disabled commands explain how to switch to **GitHub** or **Extended**.
-- You can still type and paste text in Basic. Table separators remain visible as text, and task markers such as `[ ]` appear in ordinary lists.
+- Select the Markdown style in the status bar and choose **Compare all** to open the resizable **Markdown Style Explorer**. Preview the same content side by side in **Basic (CommonMark)**, **GitHub (GFM)** and **Extended**.
+- **Current** marks the applied style. **Selected** marks the style you’re reviewing. When Tern detects Markdown features in your draft, including unsaved edits, it recommends the simplest style that supports them all. **Use recommendation** selects that style for review.
+- Browse all 15 features or choose **In this document**, **Differences** or **Unsupported** to narrow the list. Select a feature to preview its first match. **Go to line** takes you to the source without applying a style. If analysis is paused for a large note, run full analysis first.
+- Blank notes open with examples. In a draft, choose **Show example** to try sample text and **Your document** to return to your writing. Examples never insert text into your note.
+- **Apply** updates the active document’s preview and formatting commands. **Cancel** keeps the original style. Neither changes your source text or the default style for new documents.
+
+### Commands follow the active document’s style
+
+- Switching tabs updates menus, toolbar buttons, right-click menus, keyboard shortcuts and the command palette to match the active document. Previewing a different style leaves these controls unchanged.
+- **Basic** disables the **Table** submenu, **Paste as Table**, **Checklist**, **Toggle Task at Cursor**, **Strikethrough** and **Edit tags**. You can still type and paste text. Pressing Enter after `- [x] Review` starts a regular bullet. Converting the list to numbers preserves the literal `[x]` marker.
+- **GitHub** and **Extended** support those commands, clickable tasks, automatic links and YAML front matter. **Extended** also renders footnotes, definition lists, mathematics and alerts. **Format → Math Equation…** requires an editable Extended note. Read-only documents retain their editing restrictions.
+
+## Math Studio
+
+- Open **Format → Math Equation…** in an editable **Extended** note or type `$$` outside code for a standalone equation. **Cancel** keeps the two characters. Math Studio works offline.
+- **Build visually** combines fractions, roots, powers, subscripts, sums, integrals and matrices. Select a part in the preview to edit it or nest another structure inside it. **New matrix…** supports 1–10 rows and 1–10 columns.
+- **Type or paste** formats expressions such as `sqrt(x^2+1)/(x+2)`, `x²` and `√9`. For `1/2x`, choose between two previews. Paste one Markdown equation with its dollar signs or use **LaTeX** for supported commands.
+- Search the **Formula library** for any of 100 formulas by name, topic or input. **Customize formula** updates repeated values together. Leave a field blank to keep its original symbol or choose **Edit individual parts** to change one occurrence.
+- Messages beside the inputs flag missing parts, a zero denominator and invalid numeric entries such as a selection count greater than the number available. You can correct other boxes while insertion is disabled. Tern formats equations without evaluating expressions or checking mathematical claims.
+- Choose **Within a sentence** to follow the text or **On its own line** for **Left**, **Center** or **Right** alignment. Multiline equations follow the chosen alignment in preview, HTML and PDF. Other readers may ignore Tern’s alignment comment.
+- Fractions and percentage formulas have tighter spacing. Highlights leave room for digits, short entries use a single line and longer entries expand. The preview adjusts when the text size changes.
+- Reopen an equation from the cursor with **Math Equation…** or double-click a standalone equation in the native preview. **Insert equation** and **Update equation** each take one Undo.
+- Math Studio remembers window size and position, the last tab you selected, placement, alignment, library topic and custom matrix dimensions, even after **Cancel**. Existing equations keep their own placement and alignment. Preferences exclude formula text and searches.
+
+See [Write an equation with Math Studio](user-guide.md#write-an-equation-with-math-studio) for a first fraction, calculator examples and fixes for common errors.
 
 ## File encoding
 

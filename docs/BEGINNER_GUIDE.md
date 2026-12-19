@@ -8,7 +8,7 @@ Press `F1` to open the Help Center. Search for a task or the name of a button. C
 
 ## 1. Write your first note
 
-On the welcome screen, choose **New Document** for a blank note. To try the editor with some text already in place, choose **Try a sample document**.
+With no tabs open, **Your writing space** offers **New Document** for a blank note or **Try a sample document** for a practice note. If a tab is already open, press **Ctrl+N** for a new note or **Ctrl+Shift+P** and choose **Tern Quick Start…** for the introduction.
 
 ![Your writing space with options for a new document, files, folders and templates](images/welcome.png)
 
@@ -122,6 +122,20 @@ Choose **File → New from Template…**, select a template, and choose **Use te
 Open a named workspace and choose **Edit → Find in Workspace…**. Type one or two distinctive words. Use quotes for an exact phrase, or try a filter such as `title:launch` or `tag:project`. Select a matching result to open the note at that location. If results are incomplete, check the indexing status, workspace scope and exclusion rules.
 
 
+## 19. Choose a Markdown style
+
+Click the style at the bottom of your note and choose **Compare all**. Select **Differences** to see how styles handle the same text. Choose **Show example** to practise without changing your writing. **Use recommendation** selects a style for review. Choose **Apply GitHub** for tables and tasks or **Apply Extended** if you also need maths. **Cancel** keeps your current style.
+
+## 20. Write three quarters as a fraction
+
+1. Open a new note and apply **Extended** using the style at the bottom of the window.
+2. Type `$$` to open Math Studio. Choose **Build visually** and **Fraction**.
+3. Type `3`, press **Tab** and type `4`. Check that 3 appears above 4 in the preview.
+4. Choose **On its own line**, select **Left**, **Center** or **Right**, then choose **Insert equation**.
+5. To change it, put the cursor inside the equation in Source and choose **Format → Math Equation…**. Edit the number and choose **Update equation**.
+
+For a formula of your own, choose **Type or paste** and try `sqrt(9)`. The preview shows the square root sign. Tern formats the maths without solving it. See [Math Studio examples and troubleshooting](user-guide.md#write-an-equation-with-math-studio) for more.
+
 ### Version 1.0.4 workflows
 
 - **Find:** use Edit → Find to highlight matches in Source, Split or Reading. Move with Next/Previous or select a result to reveal it. Review replacements before applying them.
@@ -146,4 +160,4 @@ In Write with AI, highlight text before opening the panel to use the selection a
 
 In Review AI suggestion, compare the complete BEFORE and AFTER text. Use Back to improve the instruction, Copy result to copy the full suggestion, Apply changes to accept the proposal, or Close to keep your note unchanged. Insert result preserves the original text and adds the generated content. Applied edits remain unsaved and can be undone. Narrow screens stack the comparison vertically. Disclosure sections use the same themed appearance and keyboard focus cues throughout the app.
 
-For the current onboarding, templates, dialogs, printing and installation steps, see the [illustrated 1.0.5 workflows](workflows-1.0.5.md).
+See [Windows setup, repair and data removal](user-guide.md#install-repair-or-uninstall-on-windows) for current installer choices. The [illustrated 1.0.5 workflows](workflows-1.0.5.md) show earlier screens.

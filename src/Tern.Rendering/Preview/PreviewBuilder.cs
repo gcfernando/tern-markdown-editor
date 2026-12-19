@@ -593,7 +593,16 @@ public static class PreviewBuilder
                     target.Add(new HeadingNode(location, heading.Level, anchor, plain, BuildInlines(heading.Inline, location, depth)));
                     break;
                 case MathBlock math:
-                    target.Add(new MathBlockNode(location, math.Lines.ToString()));
+                    var (formula, alignment) = EquationEdit.ReadDisplay(math.Lines.ToString());
+                    target.Add(new MathBlockNode(location, formula)
+                    {
+                        Alignment = alignment switch
+                        {
+                            EquationAlignment.Left => TableAlignment.Left,
+                            EquationAlignment.Right => TableAlignment.Right,
+                            _ => TableAlignment.Center
+                        }
+                    });
                     break;
                 case FencedCodeBlock fenced:
                     target.Add(BuildFence(fenced, location));

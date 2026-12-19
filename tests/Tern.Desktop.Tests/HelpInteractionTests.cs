@@ -7,6 +7,26 @@ namespace Tern.Desktop.Tests;
 
 public sealed class HelpInteractionTests
 {
+    [Theory]
+    [InlineData("How do I uninstall Tern and keep my settings?", "controls.uninstall")]
+    [InlineData("How do I get back to Your writing space?", "controls.writing")]
+    [InlineData("Why is Math Equation disabled?", "controls.stylecommands")]
+    [InlineData("How do I type my own formula?", "controls.mathtype")]
+    [InlineData("How do I align a formula right?", "controls.mathlayout")]
+    [InlineData("What does $$ do?", "controls.mathedit")]
+    [InlineData("How do I create a matrix?", "controls.mathadvanced")]
+    [InlineData("Why is Insert equation disabled?", "controls.mathvalidate")]
+    [InlineData("Does Math Studio remember my settings?", "controls.mathsettings")]
+    [InlineData("How do I open Math Studio?", CommandIds.MathEquation)]
+    public void Writing_and_setup_questions_reach_the_same_offline_steps(string question, string expected)
+    {
+        var registry = CommandRegistry.CreateDefault();
+        var token = TestContext.Current.CancellationToken;
+        var guide = FeatureCatalog.Search(registry, question, token)[0];
+        Assert.Equal(expected, guide.Id);
+        Assert.Contains(guide.Steps[0], GuideQuestionPrompt.OfflineAnswer(registry, question, token));
+    }
+
     [Fact]
     public void Every_dialog_guidance_category_has_instructions_and_tips()
     {

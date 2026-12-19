@@ -28,6 +28,12 @@ public static partial class FeatureCatalog
 
     private static CommandGuide? CommandGuideFor(string id, string open) => id switch
     {
+        CommandIds.MathEquation => new(
+            ["In editable Extended Markdown, place the cursor at the insertion point or inside an existing equation.", open,
+             "In Build visually, choose Fraction and fill both boxes. Or use Type or paste for sqrt(x^2 + 1) / 2, Formula library for named inputs or LaTeX for commands.",
+             "Choose Within a sentence or On its own line. For a separate line, choose Left, Center or Right. Check the preview and select Insert equation or Update equation."],
+            "Tern makes one undoable edit. You can also type $$ outside code to start a standalone equation. Cancel keeps the typed characters.",
+            "Switch to Extended Markdown first. Fill any empty boxes and use parentheses to clarify grouping.", "$x^2$"),
         CommandIds.FoldSection => new(
             ["Open a note in Source or Split.",
              "Place the cursor on a heading or inside its section.",

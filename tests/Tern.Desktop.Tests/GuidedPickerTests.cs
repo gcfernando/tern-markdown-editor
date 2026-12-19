@@ -167,12 +167,18 @@ public sealed class GuidedPickerTests
         Assert.Equal(1, Feature("Task lists").Count);
         Assert.Equal(3, Feature("Tables").FirstLine);
         var compare = Assert.Single(picker.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, "Compare all"));
-        var flyout = Assert.IsType<Flyout>(compare.Flyout);
-        flyout.ShowAt(compare);
+        compare.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
-        var table = Assert.IsType<Grid>(Assert.IsType<ScrollViewer>(flyout.Content).Content);
-        Assert.Equal(selector.ItemCount, table.Children.OfType<Button>().Count());
-        Click(table, "Tables");
+        var explorer = Assert.Single(f.Window.OwnedWindows.OfType<MarkdownStyleExplorer>());
+        Click(explorer, "Unsupported (3)");
+        Assert.Equal(3, Rows(explorer).Length);
+        Click(explorer, "All features (15)");
+        Assert.Equal(selector.ItemCount, Rows(explorer).Length);
+        Rows(explorer).Single(b => Equals(b.Tag, Feature("Tables"))).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(Feature("Tables"), explorer.Feature);
+        await CheckTables(explorer, "style-document");
+        Click(explorer, "Back to chooser");
+        await Until(() => picker.IsVisible);
         Assert.Equal(Feature("Tables"), selector.SelectedItem);
         Assert.Equal(MarkdownProfile.CommonMark, ((PickerItem)picker.Results.SelectedItem!).Payload);
         await Until(() => preview.Document is not null);
@@ -195,6 +201,181 @@ public sealed class GuidedPickerTests
         Assert.Equal(text, tab.CurrentText);
         Assert.Equal(revision, tab.Session.Revision);
         Assert.Equal("# Notes", await File.ReadAllTextAsync(path));
+    }
+
+    private static Button[] Rows(Window window) =>
+        window.GetVisualDescendants().OfType<Button>().Where(b => b.Tag is ProfileFeature).ToArray();
+
+    private static async Task CheckTables(Window window, string name)
+    {
+        var panes = window.GetVisualDescendants().OfType<Tern.PreviewView.PreviewView>().ToArray();
+        Assert.Equal(3, panes.Length);
+        await Until(() => panes.All(p => p.Document != null));
+        Assert.Empty(panes[0].Document!.Blocks.OfType<TableNode>());
+        Assert.All(panes.Skip(1), p => Assert.Single(p.Document!.Blocks.OfType<TableNode>()));
+        window.UpdateLayout();
+        using var frame = window.CaptureRenderedFrame();
+        Assert.NotNull(frame);
+        frame.Save(Path.Combine(Screenshots.Folder, name + ".png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
+    }
+
+    [AvaloniaFact]
+    public async Task MarkdownStyleExplorer_blank_note_has_examples_and_cancel_preserves_style()
+    {
+        using var f = new DesktopFixture();
+        f.Shell.NewDocument();
+        var tab = f.Shell.ActiveTab!;
+        tab.SetProfile(MarkdownProfile.Extended);
+        f.Window.StatusProfile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var picker = f.Window.Picker!;
+        f.Window.UpdateLayout();
+        await Until(() => picker.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Compare all") && b.IsEnabled));
+        Click(picker, "Compare all");
+        Dispatcher.UIThread.RunJobs();
+        var explorer = Assert.Single(f.Window.OwnedWindows.OfType<MarkdownStyleExplorer>());
+        Assert.Equal(9, Rows(explorer).Length);
+        Assert.Equal("Tables", explorer.Feature.Name);
+        await CheckTables(explorer, "style-blank");
+        Click(explorer, "Next");
+        Assert.Equal("Task lists", explorer.Feature.Name);
+        Click(explorer, "Previous");
+        explorer.GetVisualDescendants().OfType<Button>().Single(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Select Basic")
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal(MarkdownProfile.CommonMark, explorer.Selected);
+        explorer.Width = 560;
+        explorer.Height = 520;
+        await CheckTables(explorer, "style-small");
+        Click(explorer, "Cancel");
+        await Until(() => f.Window.Picker == null);
+        Assert.Equal(MarkdownProfile.Extended, tab.Profile);
+        Assert.Empty(tab.CurrentText);
+    }
+
+    [Fact]
+    public void MarkdownStyleExplorer_examples_demonstrate_every_feature()
+    {
+        foreach (var feature in ProfileComparison.Inspect(""))
+            Assert.Contains(ProfileComparison.Inspect(StylePreview.Example(feature.Name).Source),
+                match => match.Name == feature.Name && match.Count > 0);
+    }
+
+    [AvaloniaFact]
+    public async Task MarkdownStyleExplorer_recommendation_requires_explicit_apply()
+    {
+        using var f = new DesktopFixture();
+        const string text = "Review ~~draft~~";
+        f.Shell.NewDocument(text);
+        var tab = f.Shell.ActiveTab!;
+        tab.SetProfile(MarkdownProfile.CommonMark);
+        var revision = tab.Session.Revision;
+        f.Window.StatusProfile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var picker = f.Window.Picker!;
+        f.Window.UpdateLayout();
+        await Until(() => picker.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Compare all") && b.IsEnabled));
+        Click(picker, "Compare all");
+        Dispatcher.UIThread.RunJobs();
+        var explorer = Assert.Single(f.Window.OwnedWindows.OfType<MarkdownStyleExplorer>());
+        Click(explorer, "Use recommendation");
+        Assert.Equal(MarkdownProfile.Gfm, explorer.Selected);
+        Assert.Equal(MarkdownProfile.CommonMark, tab.Profile);
+        Assert.False(f.Window.FormatTableMenu.IsEnabled);
+        Assert.False(f.Window.CanRunCommand(CommandIds.Strikethrough));
+        Click(explorer, "Apply GitHub");
+        await Until(() => f.Window.Picker == null);
+        Assert.Equal(MarkdownProfile.Gfm, tab.Profile);
+        Assert.True(f.Window.FormatTableMenu.IsEnabled);
+        Assert.True(f.Window.CanRunCommand(CommandIds.Strikethrough));
+        Assert.Equal(revision, tab.Session.Revision);
+        Assert.Equal(text, tab.CurrentText);
+    }
+
+    [AvaloniaFact]
+    public async Task MarkdownStyleExplorer_applied_style_controls_menus_and_tasks_per_tab()
+    {
+        using var f = new DesktopFixture();
+        const string text = "- [x] Review";
+        var github = f.Shell.NewDocument(text);
+        github.SetProfile(MarkdownProfile.Gfm);
+        var basic = f.Shell.NewDocument(text);
+        basic.SetProfile(MarkdownProfile.Extended);
+        await f.Window.RebuildPreviewAsync();
+        f.Window.StatusProfile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var picker = f.Window.Picker!;
+        f.Window.UpdateLayout();
+        await Until(() => picker.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Compare all") && b.IsEnabled));
+        Click(picker, "Compare all");
+        Dispatcher.UIThread.RunJobs();
+        var explorer = Assert.Single(f.Window.OwnedWindows.OfType<MarkdownStyleExplorer>());
+        explorer.GetVisualDescendants().OfType<Button>().Single(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Select Basic")
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(f.Window.FormatTableMenu.IsEnabled);
+        Assert.True(f.Window.CanRunCommand(CommandIds.ToggleTask));
+        Click(explorer, "Apply Basic");
+        await Until(() => f.Window.Picker == null);
+        Assert.Equal(MarkdownProfile.CommonMark, basic.Profile);
+        async Task Check(bool supported)
+        {
+            Dispatcher.UIThread.RunJobs();
+            await f.Window.RebuildPreviewAsync();
+            Assert.Equal(supported, f.Window.PreviewControl.CanToggleTasks);
+            Assert.Equal(supported, f.Window.FormatTableMenu.IsEnabled);
+            Assert.Equal(supported, f.Window.TableActions.IsEnabled);
+            Assert.Equal(supported, f.Window.EditTagsButton.IsEnabled);
+            Assert.Equal(supported, f.Window.CanRunCommand(CommandIds.ToggleTaskAtCaret));
+            Assert.True(f.Window.CanRunCommand(CommandIds.ToggleBullet));
+            var menu = f.Window.Editor.ContextMenu!;
+            menu.Open(f.Window.Editor);
+            try
+            {
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(supported, menu.Items.OfType<MenuItem>().Single(i => Equals(i.Tag, CommandIds.PasteTable)).IsEnabled);
+            }
+            finally { menu.Close(); }
+        }
+        await Check(false);
+        f.Shell.SelectTab(github, Tern.App.Shell.TabActivationReason.User);
+        await Check(true);
+        f.Shell.SelectTab(basic, Tern.App.Shell.TabActivationReason.User);
+        await Check(false);
+        f.Window.Editor.CaretOffset = text.Length;
+        f.Window.EditorControl.Focus();
+        f.Window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        f.Window.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        Assert.Equal(text + basic.Session.Format.NewLineText + "- ", basic.CurrentText);
+        Assert.Equal(text, github.CurrentText);
+    }
+
+    [Fact]
+    public void Basic_treats_task_markers_as_literal_list_content()
+    {
+        const string text = "- [x] ";
+        Assert.Equal(text + "\n- ", ListContinuation.OnEnter(text, text.Length, "\n", taskLists: false)!.ApplyTo(text));
+        Assert.Equal("[x] ", Formatting.ToggleLinePrefix(text, 0, text.Length, LinePrefix.Bullet, taskLists: false).ApplyTo(text));
+        Assert.Equal("1. [x] ", Formatting.ToggleLinePrefix(text, 0, text.Length, LinePrefix.Numbered, taskLists: false).ApplyTo(text));
+        Assert.Equal("- [x] Done\n- [ ] ", ListContinuation.OnEnter("- [x] Done", 10, "\n")!.ApplyTo("- [x] Done"));
+    }
+
+    [AvaloniaFact]
+    public async Task MarkdownStyleExplorer_go_to_first_match_leaves_current_style_unchanged()
+    {
+        using var f = new DesktopFixture();
+        const string text = "Shopping\n\n- [ ] Milk\n- [ ] Bread";
+        f.Shell.NewDocument(text);
+        var tab = f.Shell.ActiveTab!;
+        tab.SetProfile(MarkdownProfile.CommonMark);
+        f.Window.StatusProfile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var picker = f.Window.Picker!;
+        f.Window.UpdateLayout();
+        await Until(() => picker.GetVisualDescendants().OfType<Button>().Any(b => Equals(b.Content, "Compare all") && b.IsEnabled));
+        Click(picker, "Compare all");
+        Dispatcher.UIThread.RunJobs();
+        var explorer = Assert.Single(f.Window.OwnedWindows.OfType<MarkdownStyleExplorer>());
+        Click(explorer, "Use recommendation");
+        Click(explorer, "Go to line 3");
+        await Until(() => f.Window.Picker == null);
+        Assert.Equal(3, f.Window.Editor.TextArea.Caret.Line);
+        Assert.Equal(MarkdownProfile.CommonMark, tab.Profile);
+        Assert.Equal(text, tab.CurrentText);
     }
 
     [AvaloniaFact]

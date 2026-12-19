@@ -5,7 +5,6 @@ using Avalonia.Layout;
 using Tern.App.Documents;
 using Tern.App.Presentation;
 using Tern.Markdown;
-using Tern.Rendering.Preview;
 
 namespace Tern.Desktop.Views;
 
@@ -52,6 +51,7 @@ public partial class MainWindow
             return;
         }
         var source = tab.CurrentText;
+        var blank = string.IsNullOrWhiteSpace(source);
         var lifetime = new CancellationTokenSource();
         CancellationTokenSource? rendering = null;
         picker.DetachedFromVisualTree += (_, _) => { lifetime.Cancel(); lifetime.Dispose(); };
@@ -69,7 +69,7 @@ public partial class MainWindow
                     MarkdownProfile.Gfm => "GitHub and Extended",
                     _ => "Extended only"
                 };
-                var location = selected.FirstLine is int line ? $"First match on line {line}." : "No matches in this document.";
+                var location = selected.FirstLine is int line ? $"First match on line {line}." : "Example only.";
                 support.Text = $"{location} Supported by {supported}.";
                 message.Text = profile < selected.Minimum
                     ? $"This style does not support {selected.Name.ToLowerInvariant()}. Choose {selected.Minimum.DisplayName()} to preview this feature."
@@ -80,11 +80,8 @@ public partial class MainWindow
             rendering = work;
             try
             {
-                var document = await Task.Run(() => PreviewBuilder.Build(source, new PreviewOptions
-                {
-                    Profile = profile, MaxBuildTime = TimeSpan.FromSeconds(2),
-                    Resolver = new() { AllowDataImages = false, ImageExtensions = new HashSet<string>() }
-                }, null, work.Token), work.Token);
+                var sample = selected is { Count: 0 } ? StylePreview.Example(selected.Name).Source : source;
+                var document = await Task.Run(() => StylePreview.Build(sample, profile, work.Token), work.Token);
                 if (work.IsCancellationRequested || !Current()) return;
                 preview.Document = document;
                 preview.UpdateLayout();
@@ -102,58 +99,52 @@ public partial class MainWindow
             if (!Current()) return;
             var matches = features.Where(f => f.Count > 0).OrderByDescending(f => f.Minimum).ThenBy(f => f.FirstLine).ToArray();
             var best = matches.FirstOrDefault()?.Minimum ?? MarkdownProfile.CommonMark;
-            recommendation.Text = matches.Length == 0 ? "Basic Markdown is enough for plain text."
+            recommendation.Text = blank ? "Explore examples before you start writing. Nothing will be inserted."
+                : matches.Length == 0 ? "All three styles support your text."
                 : $"Recommended for this document — {best.DisplayName()}. Found " +
                     string.Join(", ", matches.Take(4).Select(f => f.ToString())) + ".";
             feature.ItemsSource = features.OrderByDescending(f => f.Count > 0).ToArray();
             list.SelectionChanged += (_, _) => Render();
             feature.SelectionChanged += (_, _) => Render();
-            compare.Flyout = ComparisonTable(features, selected =>
+            if (blank) feature.SelectedItem = features.First(f => f.Name == "Tables");
+            compare.Click += async (_, _) =>
             {
-                if (Equals(feature.SelectedItem, selected)) Render();
-                else feature.SelectedItem = selected;
-            });
+                if (!Current() || list.SelectedItem is not PickerItem { Payload: MarkdownProfile profile }) return;
+                var explorer = new MarkdownStyleExplorer(tab.DisplayName, source, features, tab.Profile, profile,
+                    feature.SelectedItem as ProfileFeature);
+                picker.IsVisible = false;
+                try
+                {
+                    var action = await explorer.ShowDialog<ExplorerAction>(this);
+                    if (!Current())
+                    {
+                        if (ReferenceEquals(_picker, picker)) HideOverlay();
+                        return;
+                    }
+                    if (action is ExplorerAction.Cancel or ExplorerAction.GoToLine)
+                    {
+                        HideOverlay();
+                        if (action == ExplorerAction.GoToLine && explorer.Feature.FirstLine is int line) GoToLine(line, 1);
+                        return;
+                    }
+                    list.SelectedIndex = (int)explorer.Selected;
+                    if (action == ExplorerAction.Apply) picker.AcceptSelected();
+                    else feature.SelectedItem = explorer.Feature;
+                }
+                catch (Exception ex) { if (Current()) message.Text = "Comparison unavailable. " + _shell.PlainProblem(ex); }
+                finally
+                {
+                    if (ReferenceEquals(_picker, picker))
+                    {
+                        picker.IsVisible = true;
+                        compare.Focus();
+                    }
+                }
+            };
             compare.IsEnabled = true;
-            Render();
+            if (!blank) Render();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception ex) { if (Current()) recommendation.Text = "Feature comparison unavailable. " + _shell.PlainProblem(ex); }
-    }
-
-    private static Flyout ComparisonTable(IReadOnlyList<ProfileFeature> features, Action<ProfileFeature> select)
-    {
-        var table = new Grid { ColumnDefinitions = new("*,Auto,Auto,Auto,Auto"), ColumnSpacing = 12 };
-        var flyout = new Flyout { Content = new ScrollViewer
-        {
-            Content = table, MaxHeight = 380, MaxWidth = 560,
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto
-        }};
-        void Cell(Control control, int column)
-        {
-            Grid.SetRow(control, table.RowDefinitions.Count - 1);
-            Grid.SetColumn(control, column);
-            control.VerticalAlignment = VerticalAlignment.Center;
-            table.Children.Add(control);
-        }
-        table.RowDefinitions.Add(new(GridLength.Auto));
-        var titles = new[] { "Select a feature", "Found", "Basic", "GitHub", "Extended" };
-        for (var i = 0; i < titles.Length; i++) Cell(GuideParts.Caption(titles[i]), i);
-        foreach (var feature in features)
-        {
-            table.RowDefinitions.Add(new(GridLength.Auto));
-            var button = new Button { Content = feature.Name, Classes = { "flat" } };
-            var supported = new List<string>();
-            foreach (var profile in Enum.GetValues<MarkdownProfile>())
-            {
-                var available = profile >= feature.Minimum;
-                if (available) supported.Add(titles[(int)profile + 2]);
-                Cell(new TextBlock { Text = available ? "✓" : "—", HorizontalAlignment = HorizontalAlignment.Center }, (int)profile + 2);
-            }
-            AutomationProperties.SetName(button, $"{feature.Name}, {feature.Count} found. Supported by {string.Join(", ", supported)}.");
-            button.Click += (_, _) => { flyout.Hide(); select(feature); };
-            Cell(button, 0);
-            Cell(GuideParts.Body(feature.Count.ToString(System.Globalization.CultureInfo.CurrentCulture)), 1);
-        }
-        return flyout;
     }
 }

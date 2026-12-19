@@ -32,6 +32,18 @@ public sealed partial class MarkdownColorizer : DocumentColorizingTransformer
     internal Action<TextDocument, int, int>? RepaintStateChanges { get; set; }
     internal Action<TextDocument>? RefreshStateRequested { get; set; }
     public bool HybridEnabled { get; set; }
+    internal bool UseGfm
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            _dirtyStart = 0;
+            _dirtyEnd = int.MaxValue;
+            _stale = true;
+        }
+    } = true;
     public int CaretLine { get; set; }
 
     [GeneratedRegex(@"^ {0,3}(#{1,6})(\s.*)?$")]
@@ -43,17 +55,26 @@ public sealed partial class MarkdownColorizer : DocumentColorizingTransformer
     [GeneratedRegex(@"^\s*(?:[-*+]|\d{1,9}[.)])\s(?:\[[ xX]\]\s)?")]
     private static partial Regex ListPrefix();
 
+    [GeneratedRegex(@"^\s*(?:[-*+]|\d{1,9}[.)])\s")]
+    private static partial Regex PlainListPrefix();
+
     [GeneratedRegex(@"`[^`\n]+`")]
     private static partial Regex InlineCode();
 
     [GeneratedRegex(@"\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~")]
     private static partial Regex Strong();
 
+    [GeneratedRegex(@"\*\*[^*\n]+\*\*|__[^_\n]+__")]
+    private static partial Regex PlainStrong();
+
     [GeneratedRegex(@"(?<![*\w])\*[^*\s][^*\n]*\*(?!\*)|(?<![_\w])_[^_\s][^_\n]*_(?![_\w])")]
     private static partial Regex Emphasis();
 
     [GeneratedRegex(@"!?\[[^\]\n]*\]\([^)\n]*\)|\[\[[^\]\n]+\]\]|<https?://[^>\s]+>|https?://[^\s)>]+")]
     private static partial Regex Link();
+
+    [GeneratedRegex(@"!?\[[^\]\n]*\]\([^)\n]*\)|\[\[[^\]\n]+\]\]|<https?://[^>\s]+>")]
+    private static partial Regex PlainLink();
 
     [GeneratedRegex(@"^ {0,3}(`{3,}|~{3,})")]
     private static partial Regex Fence();
@@ -164,13 +185,15 @@ public sealed partial class MarkdownColorizer : DocumentColorizingTransformer
             Paint(line, 0, text.Length, ThemeManager.SyntaxQuote, italic: true);
         }
 
-        var list = ListPrefix().Match(text);
+        var list = (UseGfm ? ListPrefix() : PlainListPrefix()).Match(text);
+        var strong = UseGfm ? Strong() : PlainStrong();
+        var link = UseGfm ? Link() : PlainLink();
         if (list.Success)
         {
             Paint(line, list.Index, list.Length, ThemeManager.Accent, bold: true);
         }
 
-        foreach (Match m in Strong().Matches(text))
+        foreach (Match m in strong.Matches(text))
         {
             Paint(line, m.Index, m.Length, ThemeManager.Text, bold: true);
         }
@@ -185,7 +208,7 @@ public sealed partial class MarkdownColorizer : DocumentColorizingTransformer
             Paint(line, m.Index, m.Length, ThemeManager.SyntaxCode);
         }
 
-        foreach (Match m in Link().Matches(text))
+        foreach (Match m in link.Matches(text))
         {
             Paint(line, m.Index, m.Length, ThemeManager.SyntaxLink);
         }
@@ -193,7 +216,7 @@ public sealed partial class MarkdownColorizer : DocumentColorizingTransformer
         {
             if (quote.Success) Paint(line, quote.Index, quote.Length, ThemeManager.Muted);
             if (list.Success) Paint(line, list.Index, list.Length, ThemeManager.Muted);
-            foreach (var expression in new[] { Strong(), Emphasis(), InlineCode() })
+            foreach (var expression in new[] { strong, Emphasis(), InlineCode() })
                 foreach (Match match in expression.Matches(text))
                 {
                     var width = match.Value.StartsWith("**", StringComparison.Ordinal) || match.Value.StartsWith("__", StringComparison.Ordinal)
@@ -201,7 +224,7 @@ public sealed partial class MarkdownColorizer : DocumentColorizingTransformer
                     Paint(line, match.Index, width, ThemeManager.Muted);
                     Paint(line, match.Index + match.Length - width, width, ThemeManager.Muted);
                 }
-            foreach (Match match in Link().Matches(text))
+            foreach (Match match in link.Matches(text))
                 for (var i = 0; i < match.Length; i++)
                     if (match.Value[i] is '[' or ']' or '(' or ')' or '!')
                         Paint(line, match.Index + i, 1, ThemeManager.Muted);
@@ -260,7 +283,7 @@ public sealed partial class MarkdownColorizer : DocumentColorizingTransformer
             i = 0;
             _frontMatterEnd = 0;
             var close = -1;
-            if (document.GetText(document.GetLineByNumber(1)).TrimEnd() == "---")
+            if (UseGfm && document.GetText(document.GetLineByNumber(1)).TrimEnd() == "---")
             for (var n = 2; n <= document.LineCount; n++)
             {
                 var t = document.GetText(document.GetLineByNumber(n)).TrimEnd();

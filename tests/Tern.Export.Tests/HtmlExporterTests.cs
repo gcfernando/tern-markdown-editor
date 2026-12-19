@@ -155,6 +155,15 @@ public sealed class HtmlExporterTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Math_alignment_is_exported_without_the_source_hint()
+    {
+        var html = Export("$$\n% tern-align: right\nx\n$$\n\n$$\n% tern-align: left\ny\n$$").Html;
+        Assert.Contains("class=\"math-block a-right\"", html);
+        Assert.Contains("class=\"math-block a-left\"", html);
+        Assert.DoesNotContain("tern-align:", html);
+    }
+
+    [Fact]
     public void RendersMathAsUnicodeText()
     {
         var html = Export("Inline $\\alpha \\leq \\beta$ and\n\n$$\n\\sum_{i=1}^{n} x_i\n$$\n").Html;

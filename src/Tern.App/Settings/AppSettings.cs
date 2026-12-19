@@ -7,6 +7,10 @@ using Tern.Domain.Text;
 
 namespace Tern.App.Settings;
 
+public sealed record MathStudioPreferences(string View = "Build", bool Display = true,
+    EquationAlignment Alignment = EquationAlignment.Center, string Topic = "All topics",
+    int Rows = 2, int Columns = 2);
+
 public enum ThemeChoice
 {
     Midnight,
@@ -94,6 +98,12 @@ public sealed class AppSettings
     public ExportPreferences ExportPreferences { get; set; } = new();
 
     public bool PromptForTypedCodeFence { get; set; } = true;
+
+    [JsonInclude]
+    internal MathStudioPreferences MathStudio { get; set; } = new();
+
+    public MathStudioPreferences GetMathStudioPreferences() => MathStudio;
+    public void RememberMathStudio(MathStudioPreferences preferences) => MathStudio = preferences;
     // Retain the saved value for compatibility with versions that expose this preference.
     public string DefaultCodeLanguage { get; set; } = "text";
     public int WorkspaceSearchPageSize { get; set; } = 40;
@@ -178,6 +188,13 @@ public sealed class AppSettings
     /// <summary>Clamps values that a hand-edited file could push to unusable extremes.</summary>
     public void Normalize()
     {
+        MathStudio ??= new();
+        MathStudio = MathStudio with
+        {
+            Alignment = Enum.IsDefined(MathStudio.Alignment) ? MathStudio.Alignment : EquationAlignment.Center,
+            Rows = Math.Clamp(MathStudio.Rows, 1, 10),
+            Columns = Math.Clamp(MathStudio.Columns, 1, 10)
+        };
         FavoriteCommands ??= [];
         RecentCommands ??= [];
         RecentEncodings ??= [];

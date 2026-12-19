@@ -249,8 +249,14 @@ public partial class MainWindow
         var context = CurrentCommandContext();
         foreach (var control in _commandControls.Snapshot())
             RefreshTrackedCommand(control, context);
-        var tableRestriction = DocumentCommandPolicy.ProfileRestriction(CommandIds.InsertTable, context);
+        var tableRestriction = DocumentCommandPolicy.DisabledReason(CommandIds.InsertTable, context);
         FormatTableMenu.IsEnabled = tableRestriction is null;
+        TableActions.IsEnabled = tableRestriction is null;
+        EditTagsButton.IsEnabled = CanEditTags();
+        ToolTip.SetTip(EditTagsButton, context.Profile == Tern.Markdown.MarkdownProfile.CommonMark
+            ? "Editing YAML tags requires GitHub or Extended. Change the Markdown style in the status bar."
+            : "Edit tags in this document’s YAML front matter.");
+        ToolTip.SetShowOnDisabled(EditTagsButton, true);
         ToolTip.SetTip(FormatTableMenu, tableRestriction);
         ToolTip.SetShowOnDisabled(FormatTableMenu, true);
         SourceButton.IsEnabled = SplitButton.IsEnabled = ReadingButton.IsEnabled = _shown is not null && !_shell.IsBusy;
@@ -264,9 +270,16 @@ public partial class MainWindow
     {
         if (_windowClosed || control.Tag is not string id || !_shell.Registry.TryGet(id, out var command)) return;
         control.IsEnabled = control.Classes.Contains("global-add") ? !_shell.IsBusy : CanRunCommand(id, context);
+        if (id == CommandIds.MathEquation)
+        {
+            ToolTip.SetTip(control, DocumentCommandPolicy.DisabledReason(id, context) ?? "Create or edit an equation with Math Studio.");
+            ToolTip.SetShowOnDisabled(control, true);
+            return;
+        }
         if (DocumentCommandPolicy.RequiresGfm(id))
         {
-            ToolTip.SetTip(control, DocumentCommandPolicy.ProfileRestriction(id, context) ?? CommandHint(id));
+            ToolTip.SetTip(control, control.IsEnabled ? CommandHint(id) :
+                DocumentCommandPolicy.DisabledReason(id, context) ?? TableCommandDisabledReason(id) ?? CommandHint(id));
             ToolTip.SetShowOnDisabled(control, true);
             return;
         }
@@ -387,7 +400,11 @@ public partial class MainWindow
 
     private void OnRecentChanged(object? sender, EventArgs e) => Dispatcher.UIThread.Post(() =>
     {
-        if (!_windowClosed) { PruneRecentHints(_shell.Recent.Files, _shell.Recent.Workspaces); ShowNav(_nav); if (IsOverlayOpen) _picker?.RefreshResults(); }
+        if (_windowClosed) return;
+        PruneRecentHints(_shell.Recent.Files, _shell.Recent.Workspaces);
+        if (EmptyText.IsVisible) RefreshHomeRecents();
+        ShowNav(_nav);
+        if (IsOverlayOpen) _picker?.RefreshResults();
     });
 
     private async Task RenameActiveDocumentAsync()

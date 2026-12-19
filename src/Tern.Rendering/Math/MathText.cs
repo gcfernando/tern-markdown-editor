@@ -16,7 +16,10 @@ public static class MathText
 
     /// <summary>Parses <paramref name="latex"/> into a formula tree.</summary>
     /// <param name="latex">The TeX source without surrounding dollar signs.</param>
-    public static MathResult Render(string? latex)
+    public static MathResult Render(string? latex) => Render(latex, null);
+
+    /// <summary>Reports source ranges inside editable brace groups without changing display semantics.</summary>
+    public static MathResult Render(string? latex, Action<MathGroup, int, int>? groupParsed)
     {
         var source = latex ?? string.Empty;
         if (source.Length > MaxLength)
@@ -24,7 +27,7 @@ public static class MathText
             return new MathResult(null, source, $"Formula is longer than {MaxLength} characters.", 0);
         }
 
-        var parser = new Parser(source);
+        var parser = new Parser(source, groupParsed);
         try
         {
             var root = parser.ParseDocument();
@@ -49,7 +52,7 @@ public static class MathText
         Environment,
     }
 
-    private sealed class Parser(string text)
+    private sealed class Parser(string text, Action<MathGroup, int, int>? groupParsed)
     {
         private int pos;
         private int depth;
@@ -250,12 +253,15 @@ public static class MathText
         {
             Enter();
             pos++;
+            var start = pos;
             var saved = style;
             var body = ParseExpression(Stop.Brace);
             style = saved;
             pos++;
             Leave();
-            return body is MathGroup ? body : new MathGroup([body]);
+            var group = body as MathGroup ?? new MathGroup([body]);
+            groupParsed?.Invoke(group, start, pos - start - 1);
+            return group;
         }
 
         private MathNode ParseAtom()
@@ -487,7 +493,7 @@ public static class MathText
                     throw Error("Missing ] in root index.");
                 }
 
-                var sub = new Parser(text[start..pos]) { depth = depth };
+                var sub = new Parser(text[start..pos], null) { depth = depth };
                 index = sub.ParseDocument();
                 pos++;
             }

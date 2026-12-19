@@ -12,7 +12,7 @@ namespace Tern.Markdown;
 
 public sealed record ProfileFeature(string Name, MarkdownProfile Minimum, int Count, int? FirstLine)
 {
-    public override string ToString() => $"{Name} ({Count})";
+    public override string ToString() => Count == 0 ? Name : $"{Name} ({Count})";
 }
 
 public static class ProfileComparison

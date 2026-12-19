@@ -1,12 +1,15 @@
 using Avalonia.Media;
+using Avalonia.Layout;
 using Tern.Rendering.Mathematics;
 
 namespace Tern.PreviewView;
 
 /// <summary>Turns the parsed formula tree from <c>Tern.Rendering.Mathematics</c> into drawable boxes.</summary>
-internal sealed class MathLayout(double baseSize)
+internal sealed class MathLayout(double baseSize, Action<MathNode, Avalonia.Rect>? record, HorizontalAlignment alignment)
 {
     private const string SerifFamily = "Cambria Math, STIX Two Math, Latin Modern Math, Times New Roman, Noto Serif, serif";
+    // Cambria Math has no italic face. Use a real italic face for variables.
+    private static readonly FontFamily ItalicSerif = new("Times New Roman, Cambria, Noto Serif, serif");
 
     private static readonly FontFamily Serif = new(SerifFamily);
     private static readonly FontFamily Sans = new("Segoe UI, Arial, Noto Sans, sans-serif");
@@ -14,11 +17,13 @@ internal sealed class MathLayout(double baseSize)
 
     private readonly double _baseSize = baseSize;
 
-    public static MathBox Build(MathNode root, double size) => new MathLayout(size).Layout(root, size, 0);
+    public static MathBox Build(MathNode root, double size, Action<MathNode, Avalonia.Rect>? record = null,
+        HorizontalAlignment alignment = HorizontalAlignment.Center) =>
+        new MathLayout(size, record, alignment).Layout(root, size, 0);
 
     private static Typeface TypefaceFor(MathStyle style) => style switch
     {
-        MathStyle.Italic => new Typeface(Serif, FontStyle.Italic),
+        MathStyle.Italic => new Typeface(ItalicSerif, FontStyle.Italic),
         MathStyle.Bold => new Typeface(Serif, FontStyle.Normal, FontWeight.Bold),
         MathStyle.Calligraphic => new Typeface(Serif, FontStyle.Italic, FontWeight.SemiBold),
         MathStyle.Fraktur => new Typeface(Serif, FontStyle.Italic, FontWeight.Bold),
@@ -45,7 +50,7 @@ internal sealed class MathLayout(double baseSize)
 
     private MathBox Layout(MathNode node, double size, int level)
     {
-        return node switch
+        MathBox box = node switch
         {
             MathRun run => LayoutRun(run, size, level),
             MathGroup group => LayoutGroup(group, size, level),
@@ -58,19 +63,44 @@ internal sealed class MathLayout(double baseSize)
             MathSpace space => new MathSpaceBox(space.Em * size),
             _ => new MathSpaceBox(0),
         };
+        return record is not null && node is MathGroup ? new EditableBox(box, node, record) : box;
     }
+
+    private sealed class EditableBox : MathBox
+    {
+        private readonly MathBox _box;
+        private readonly MathNode _node;
+        private readonly Action<MathNode, Avalonia.Rect> _record;
+        public EditableBox(MathBox box, MathNode node, Action<MathNode, Avalonia.Rect> report)
+        {
+            _box = box;
+            _node = node;
+            _record = report;
+            Width = box.Width;
+            Ascent = box.Ascent;
+            Descent = box.Descent;
+        }
+        public override void Draw(DrawingContext context, Avalonia.Point origin, MathPaint paint)
+        {
+            _record(_node, new Avalonia.Rect(origin.X, origin.Y - Ascent, Width, Height));
+            _box.Draw(context, origin, paint);
+        }
+    }
+
+    private static double Axis(double size) => size * 0.32;
 
     private static MathBox LayoutRun(MathRun run, double size, int level)
     {
         var effective = run.Kind == MathRunKind.BigOperator && level == 0 ? size * 1.35 : size;
-        var box = new MathTextBox(run.Text, TypefaceFor(run.Style), effective);
+        var centered = run.Kind == MathRunKind.Relation || run.Text is "+" or "−" or "-" or "×" or "÷" or "⋅" or "·" or "±";
+        var box = new MathTextBox(run.Text, TypefaceFor(run.Style), effective, centered ? Axis(size) : null);
         if (run.Kind != MathRunKind.BigOperator || level != 0)
         {
             return box;
         }
 
         // Large operators are centred on the math axis rather than sitting on the baseline.
-        var shift = (box.Height / 2) - (size * 0.28) - box.Descent;
+        var shift = (box.Height / 2) - Axis(size) - box.Descent;
         return new MathStackBox([(box, 0, shift)]);
     }
 
@@ -106,7 +136,14 @@ internal sealed class MathLayout(double baseSize)
                 previous = box;
             }
 
-            return new MathStackBox(items);
+            var width = items.Max(item => item.Item1.Width);
+            var factor = alignment switch
+            {
+                HorizontalAlignment.Left => 0d,
+                HorizontalAlignment.Right => 1d,
+                _ => 0.5
+            };
+            return new MathStackBox(items.Select(item => (item.Item1, (width - item.Item1.Width) * factor, item.Item3)));
         }
 
         return LayoutRow(group.Children, size, level);
@@ -138,25 +175,29 @@ internal sealed class MathLayout(double baseSize)
 
     private static double SpaceBetween(MathRunKind? previous, MathRunKind? next, MathNode previousNode)
     {
-        if (previousNode is MathSpace || previous is null || next is null)
+        if (previousNode is MathSpace)
         {
             return 0;
         }
 
         if (next == MathRunKind.Relation || previous == MathRunKind.Relation)
         {
-            return 0.28;
+            return 0.16;
         }
+
+        if (previous == MathRunKind.BigOperator && next is null) return 0.24;
+        if (previous is null && next != MathRunKind.Operator || next is null && previous != MathRunKind.Operator)
+            return 0;
 
         if (next == MathRunKind.Operator)
         {
-            return previous is MathRunKind.Operator or MathRunKind.Punctuation or MathRunKind.Delimiter ? 0 : 0.22;
+            return previous is MathRunKind.Operator or MathRunKind.Punctuation or MathRunKind.Delimiter ? 0 : 0.13;
         }
 
         if (previous == MathRunKind.Operator)
         {
             // A prefix sign such as the minus in "(-x)" binds tightly; only a binary operator gets space on both sides.
-            return 0.22;
+            return 0.13;
         }
 
         return previous switch
@@ -173,10 +214,10 @@ internal sealed class MathLayout(double baseSize)
         var partSize = level == 0 ? size : size * 0.85;
         var numerator = Layout(fraction.Numerator, partSize, level + 1);
         var denominator = Layout(fraction.Denominator, partSize, level + 1);
-        var axis = size * 0.28;
+        var axis = Axis(size);
         var thickness = fraction.HasRule ? Math.Max(1, size * 0.06) : 0;
-        var gap = size * 0.16;
-        var width = Math.Max(numerator.Width, denominator.Width) + (size * 0.3);
+        var gap = Math.Max(2, size * 0.14);
+        var width = Math.Max(numerator.Width, denominator.Width) + (size * 0.22);
         var numeratorBaseline = -(axis + (thickness / 2) + gap + numerator.Descent);
         var denominatorBaseline = -axis + (thickness / 2) + gap + denominator.Ascent;
         var items = new List<(MathBox, double, double)>
@@ -247,7 +288,7 @@ internal sealed class MathLayout(double baseSize)
 
     private static MathRowBox LayoutDelimitedBody(MathBox body, string left, string right, double size)
     {
-        var axis = size * 0.28;
+        var axis = Axis(size);
         // Fences are symmetric about the axis and a little taller than the content.
         var halfAbove = body.Ascent - axis;
         var halfBelow = body.Descent + axis;
@@ -334,7 +375,7 @@ internal sealed class MathLayout(double baseSize)
         }
 
         // Centre the block on the math axis: shift every row so the block's midpoint sits at the axis.
-        var axis = size * 0.28;
+        var axis = Axis(size);
         var shift = -((y / 2) + axis);
         var shifted = items.Select(i => (i.Item1, i.Item2, i.Item3 + shift)).ToList();
         var body = new MathStackBox(shifted).Padded((y / 2) + axis, (y / 2) - axis, totalWidth);

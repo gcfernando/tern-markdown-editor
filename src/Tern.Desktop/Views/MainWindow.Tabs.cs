@@ -30,7 +30,7 @@ public partial class MainWindow
             source.GetSelfAndVisualAncestors().TakeWhile(visual => !ReferenceEquals(visual, sender))
                 .Any(visual => visual is ListBoxItem or Button or Avalonia.Controls.Primitives.ScrollBar))
             return;
-        _shell.NewDocument();
+        CreateBlankDocument();
         e.Handled = true;
     }
 

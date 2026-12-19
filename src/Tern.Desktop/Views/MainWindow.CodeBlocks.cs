@@ -51,6 +51,23 @@ public partial class MainWindow
 
     private async void OnSourceTextEntered(object? sender, TextInputEventArgs e)
     {
+        if (e.Text is "$" or "$$")
+        {
+            if (_shown is not { Profile: MarkdownProfile.Extended, IsReadOnly: false } note) return;
+            var document = Editor.Document;
+            var version = document.Version;
+            // TextEntered can run before the editor finishes the caret and selection update.
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { }, Avalonia.Threading.DispatcherPriority.Background);
+            if (_windowClosed || !ReferenceEquals(_shown, note) || !ReferenceEquals(Editor.Document, document)
+                || !ReferenceEquals(version, document.Version) || Editor.SelectionLength != 0) return;
+            var offset = Editor.CaretOffset;
+            if (offset >= 2 && document.GetText(offset - 2, 2) == "$$")
+            {
+                try { await EditEquationAsync(typedMarker: true); }
+                catch (Exception ex) { if (!_windowClosed) _shell.ReportUnexpectedError("Insert equation", ex); }
+            }
+            return;
+        }
         if (e.Text == "[") { TryShowWikiCompletion(); return; }
         if (!_shell.Settings.PromptForTypedCodeFence || e.Text is not ("`" or "```") || _shown is not { IsReadOnly: false } tab || _choosingCodeLanguage) return;
         var caret = Editor.CaretOffset;

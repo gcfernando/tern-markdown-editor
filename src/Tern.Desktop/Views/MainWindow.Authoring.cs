@@ -21,6 +21,7 @@ public partial class MainWindow
     {
         if (sender is not MenuItem format || !ReferenceEquals(e.Source, format)) return;
         RefreshAuthoringState();
+        var supportsGfm = _shown?.Profile >= MarkdownProfile.Gfm;
         var lines = new List<string>();
         if (HasValidAuthoringSelection())
         {
@@ -35,11 +36,11 @@ public partial class MainWindow
             {
                 case CommandIds.Bold: item.IsChecked = AuthoringBold.IsChecked == true; break;
                 case CommandIds.Italic: item.IsChecked = AuthoringItalic.IsChecked == true; break;
-                case CommandIds.Strikethrough: item.IsChecked = MarkedSelection("~~"); break;
+                case CommandIds.Strikethrough: item.IsChecked = supportsGfm && MarkedSelection("~~"); break;
                 case CommandIds.InlineCode: item.IsChecked = MarkedSelection("`"); break;
                 case CommandIds.ToggleBullet: item.IsChecked = AllPrefix(LinePrefix.Bullet); break;
                 case CommandIds.ToggleNumbered: item.IsChecked = AllPrefix(LinePrefix.Numbered); break;
-                case CommandIds.ToggleTask: item.IsChecked = AllPrefix(LinePrefix.Task); break;
+                case CommandIds.ToggleTask: item.IsChecked = supportsGfm && AllPrefix(LinePrefix.Task); break;
                 case CommandIds.ToggleQuote: item.IsChecked = AllPrefix(LinePrefix.Quote); break;
             }
             foreach (var style in item.Items.OfType<MenuItem>())
@@ -49,7 +50,7 @@ public partial class MainWindow
                 if (level >= 0) style.IsChecked = lines.Count > 0 && lines.All(line => Formatting.HeadingLevel(line) == level);
             }
         }
-        bool AllPrefix(LinePrefix kind) => lines.Count > 0 && lines.All(line => Formatting.HasLinePrefix(line, kind));
+        bool AllPrefix(LinePrefix kind) => lines.Count > 0 && lines.All(line => Formatting.HasLinePrefix(line, kind, supportsGfm));
     }
 
     private void OnSourceWidthClick(object? sender, RoutedEventArgs e)

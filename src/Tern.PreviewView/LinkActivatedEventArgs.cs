@@ -59,6 +59,7 @@ public sealed class SourceLineEventArgs : EventArgs
 
     /// <summary>Whether the user explicitly asked to open the editable source.</summary>
     public bool EditSource { get; }
+    internal bool EditEquation { get; init; }
 }
 
 /// <summary>A request to copy an exact range from the current source, not a rendered fragment.</summary>

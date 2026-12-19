@@ -221,6 +221,7 @@ public partial class MainWindow
             RefreshLibraryContents();
             await ShowNavAsync("Files");
             _shell.StatusMessage = "New unsaved document. Save As chooses its location.";
+            FocusNewDocument();
             return;
         }
         var kind = id == CommandIds.CreateWorkspace ? CreateItemKind.Workspace : id == CommandIds.NewFolder ? CreateItemKind.Folder : CreateItemKind.File;

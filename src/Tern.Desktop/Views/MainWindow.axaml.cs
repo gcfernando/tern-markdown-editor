@@ -497,6 +497,7 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
     private void OnTabsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         _tabNameLookup = null;
+        if (e.Action != NotifyCollectionChangedAction.Move) UpdateHomeVisibility();
         if (e.Action == NotifyCollectionChangedAction.Move) { UpdateChrome(); return; }
         if (e.NewItems is not null)
         {
@@ -1074,7 +1075,7 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
             _renderedPreviewTab = tab;
             _renderedPreviewRevision = snapshot.Revision;
             _renderedPreviewProfile = options.Profile;
-            Preview.CanToggleTasks = !tab.IsReadOnly;
+            Preview.CanToggleTasks = !tab.IsReadOnly && options.Profile >= Tern.Markdown.MarkdownProfile.Gfm;
             RefreshPreviewFindHighlight();
             UpdateFirstNoteChecklist();
             context.ReadingLine = Math.Max(1, restoreLine);
@@ -1151,6 +1152,8 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
             {
                 if (e.EditSource && _shell.ViewMode == ViewMode.Reading) SetMode(ViewMode.Source);
                 GoToLine(e.Line, 0);
+                if (e.EditEquation && _shown.Profile == _renderedPreviewProfile && CanRunCommand(CommandIds.MathEquation))
+                    _ = OpenRenderedEquationAsync(e.Line);
             }
             else _shell.StatusMessage = "The preview changed. Wait for Reading to update, then try again.";
         };
@@ -1338,7 +1341,6 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
     private void FocusVisibleContent()
     {
         if (_windowClosed || _shown is null) return;
-        if (EmptyText.IsVisible) { EmptyText.GetVisualDescendants().OfType<Button>().FirstOrDefault()?.Focus(); return; }
         if (_shell.ViewMode == ViewMode.Reading)
         {
             if (!Preview.Focus()) ReadingOptionsButton.Focus();
@@ -1358,7 +1360,8 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
         ToolTip.SetTip(LocationBadge, online
             ? "This tab was opened from a URL. Save As creates a local file; changes are not uploaded."
             : "This tab is a local file or a new local document. Linked web images may still load from their source.");
-        EmptyText.IsVisible = !hasTab || _welcomeIsOpen && tab is { IsUntitled: true } && tab.Session.Buffer.Length == 0;
+        DocumentActions.IsVisible = hasTab;
+        StatusPosition.IsVisible = StatusProtection.IsVisible = hasTab;
         SetWelcomeDetailsVisibility();
         UpdateFirstNoteChecklist();
         ContentSplitter.IsVisible = hasTab && _shell.ViewMode == ViewMode.Split && !_previewSpaceSuppressed;
@@ -1416,7 +1419,25 @@ public sealed partial class MainWindow : Window, IDisposable, Tern.PreviewView.I
         }
     }
 
-    private void OnNewTabClick(object? sender, RoutedEventArgs e) => _shell.NewDocument();
+    private void OnNewTabClick(object? sender, RoutedEventArgs e) => CreateBlankDocument();
+
+    private void CreateBlankDocument()
+    {
+        _shell.NewDocument();
+        FocusNewDocument();
+    }
+
+    private void FocusNewDocument()
+    {
+        var tab = _shown;
+        if (_shell.ViewMode == ViewMode.Reading) SetMode(ViewMode.Source);
+        // The text area may still be waiting for its first layout after the home screen.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_windowClosed && ReferenceEquals(tab, _shown) && !IsOverlayOpen && !FindBar.IsVisible)
+                FocusVisibleContent();
+        }, DispatcherPriority.Loaded);
+    }
 
     private void OnModeClick(object? sender, RoutedEventArgs e)
     {

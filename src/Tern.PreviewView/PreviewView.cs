@@ -1009,7 +1009,8 @@ public sealed class PreviewView : Decorator
             DispatcherPriority.Background);
     }
 
-    private void OnDoubleTapped(object? sender, TappedEventArgs e) => RaiseSourceLine(e.Source);
+    private void OnDoubleTapped(object? sender, TappedEventArgs e) =>
+        RaiseSourceLine(e.Source, editEquation: e.Source is MathControl);
 
     private void OnPointerReleasedForLine(object? sender, PointerReleasedEventArgs e)
     {
@@ -1022,7 +1023,7 @@ public sealed class PreviewView : Decorator
 
     internal void RequestSourceEdit(Control source) => RaiseSourceLine(source, editSource: true);
 
-    private void RaiseSourceLine(object? source, bool editSource = false)
+    private void RaiseSourceLine(object? source, bool editSource = false, bool editEquation = false)
     {
         if (source is not Visual visual)
         {
@@ -1039,7 +1040,8 @@ public sealed class PreviewView : Decorator
 
             if (current is BlockHost host)
             {
-                SourceLineActivated?.Invoke(this, new SourceLineEventArgs(host.Slot.Node.Source.StartLine + Math.Max(0, relative), editSource));
+                SourceLineActivated?.Invoke(this, new SourceLineEventArgs(host.Slot.Node.Source.StartLine + Math.Max(0, relative), editSource)
+                    { EditEquation = editEquation });
                 return;
             }
         }

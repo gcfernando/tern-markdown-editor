@@ -35,6 +35,21 @@ public sealed class HelpCenterTests
         frame.Save(Path.Combine(Screenshots.Folder, "guided-help-" + name + ".png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
     }
 
+    [AvaloniaFact]
+    public void Popular_equation_question_opens_the_installed_math_guide()
+    {
+        using var f = new DesktopFixture();
+        var window = f.Window.CreateHelpWindow();
+        try
+        {
+            window.Show(f.Window);
+            Click(window, "Write an equation with Math Studio");
+            Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                t => t.IsEffectivelyVisible && t.Text?.Contains("Build visually", StringComparison.Ordinal) == true);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaTheory]
     [InlineData(1.0)]
     [InlineData(1.25)]

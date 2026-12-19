@@ -1274,7 +1274,6 @@ public partial class MainWindow
         RefreshOutline();
         TagsEmpty.IsVisible = analysisUnavailable is not null || panel.Tags.Count == 0;
         TagsEmpty.Text = analysisUnavailable ?? "No tags found. Add supported tag metadata to organize your document.";
-        EditTagsButton.IsEnabled = _shown is { IsReadOnly: false };
         RepairLinkButton.IsVisible = panel.Links.Any(link => link.IsBroken);
         var nextLinks = panel.Links.Select(l => new LinkRowView(l.Label, l.Destination, l.Line, l.IsBroken, l.IsExternal)
         { Source = l.Source, AnalysisRevision = _shown?.AnalysisRevision ?? -1,
@@ -1466,6 +1465,8 @@ public partial class MainWindow
                 if (item.Payload is Tern.Markdown.MarkdownProfile profile && ReferenceEquals(tab, _shown))
                 {
                     tab.SetProfile(profile);
+                    if (profile == MarkdownProfile.CommonMark) Preview.CanToggleTasks = false;
+                    RefreshHybridSource();
                     RefreshCommandAvailability();
                     UpdateStatus();
                     RebuildPreview();

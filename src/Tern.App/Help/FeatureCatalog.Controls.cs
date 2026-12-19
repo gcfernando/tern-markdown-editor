@@ -5,6 +5,8 @@ public static partial class FeatureCatalog
     // One article per workflow, including actions which have no palette command.
     private static IEnumerable<FeatureHelp> ControlGuides()
     {
+        foreach (var article in SetupAndWritingGuides()) yield return article;
+        foreach (var article in MathStudioGuides()) yield return article;
         yield return Control("clear", "Clear saved suggestions, favorites and image approvals",
             "These settings affect retained lists. Check which list is selected first.",
             "Open Edit → Settings. Search for Clear favorites, Clear recent commands or Clear recent encodings and choose the matching action.",
@@ -264,11 +266,11 @@ public static partial class FeatureCatalog
             "To keep a separate copy choose File → Save As… and select a different name in a writable folder. To recreate the missing original, confirm the destination before saving there.",
             "Check that the file exists in the intended folder before closing the tab.",
             "If the original reappears, compare its contents before replacing anything. Keep both versions when unsure.");
-        yield return Control("styles", "Basic, GitHub or Extended and Compare features",
+        yield return Control("styles", "Compare all styles in Markdown Style Explorer",
             "The current Markdown style controls preview and the availability of formatting commands. Switching styles preserves the text.",
-            "Open a note.",
-            "Click its current Markdown style in the bottom status bar. Choose a style to preview it.",
-            "Use Compare features to choose a feature and check its support against this note. Choose GitHub for tables and tasks, or Extended for additional features such as footnotes. Select Apply style.",
+            "Open a note, click its Markdown style in the status bar and choose Compare all. Current marks the applied style. Selected marks the one you are reviewing.",
+            "Choose In this document, Differences or Unsupported. Select a feature to see its first match. Go to line takes you there without applying a style. Show example and Your document switch between samples and your draft.",
+            "Choose Use recommendation to review the simplest style that supports your draft, or select Basic, GitHub or Extended. Choose Apply with the style name to confirm, or Cancel to keep the current style.",
             "The open note uses the selected style. To switch back repeat these steps. The new document default is separate.",
             "If a command stays disabled, switch to Source or Split and check that the note is writable. Table operations also need the cursor inside a table.");
         yield return Control("tabs", "Scroll tabs, list open documents and rename a tab",
