@@ -45,10 +45,10 @@ public static class MarkdownPipelines
         return Markdig.Markdown.Parse(text, pipeline, context);
     }
 
-    private static void ObserveCancellation(MarkdownParserContext? context)
+    private static CancellationToken GetCancellationToken(MarkdownParserContext? context)
     {
-        if (context?.Properties.TryGetValue(CancellationContextKey, out var value) == true && value is CancellationToken cancellationToken)
-            cancellationToken.ThrowIfCancellationRequested();
+        return context?.Properties.TryGetValue(CancellationContextKey, out var value) == true && value is CancellationToken token
+            ? token : default;
     }
 
     private static MarkdownPipeline Build(MarkdownProfile profile)
@@ -74,7 +74,16 @@ public static class MarkdownPipelines
 
         var pipeline = builder.Build();
         foreach (var parser in builder.BlockParsers)
-            parser.Closed += static (processor, _) => ObserveCancellation(processor.Context);
+        {
+            parser.Closed += static (processor, block) =>
+            {
+                var token = GetCancellationToken(processor.Context);
+                token.ThrowIfCancellationRequested();
+                // Markdig processes inline content in a separate pass after closing the blocks.
+                if (token.CanBeCanceled && block is Markdig.Syntax.LeafBlock { ProcessInlines: true })
+                    block.ProcessInlinesBegin += static (inline, _) => GetCancellationToken(inline.Context).ThrowIfCancellationRequested();
+            };
+        }
         return pipeline;
     }
 }
